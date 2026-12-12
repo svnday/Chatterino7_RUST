@@ -14,6 +14,7 @@ pub mod filters;
 pub mod general;
 pub mod highlights;
 pub mod ignores;
+pub mod moderation;
 pub mod nicknames;
 pub mod notifications;
 pub mod table;
@@ -183,6 +184,7 @@ pub struct SettingsDialog {
     external_view: PageView,
     about: about::AboutPage,
     notifications: notifications::NotificationsPage,
+    moderation: moderation::ModerationPage,
     accounts_table: table::EditableTable,
     /// The Accounts page's Add was clicked: open the login dialog.
     login_requested: bool,
@@ -211,6 +213,7 @@ impl Default for SettingsDialog {
             external_view: PageView::default(),
             about: about::AboutPage::default(),
             notifications: notifications::NotificationsPage::default(),
+            moderation: moderation::ModerationPage::default(),
             accounts_table: table::EditableTable::default(),
             login_requested: false,
         }
@@ -238,7 +241,11 @@ impl SettingsDialog {
         match preference {
             Preference::Accounts => self.selected = Tab::Accounts,
             Preference::Highlights => self.selected = Tab::Highlights,
-            Preference::ModerationActions => self.selected = Tab::Moderation,
+            Preference::ModerationActions => {
+                // `ModerationPage::selectModerationActions`
+                self.selected = Tab::Moderation;
+                self.moderation.tab = moderation::PageTab::ModerationButtons;
+            }
             Preference::StreamerMode => {
                 self.selected = Tab::General;
                 self.search = "Streamer Mode".to_owned();
@@ -350,6 +357,7 @@ impl SettingsDialog {
                     // on these pages.
                     Tab::About | Tab::Accounts => query.is_empty(),
                     Tab::LiveNotifications => notifications::filter(&query),
+                    Tab::Moderation => moderation::filter(&query),
                     _ => false,
                 };
                 page_matches || contains_ci(t.name, &query)
@@ -444,6 +452,7 @@ impl SettingsDialog {
                 }
                 Tab::About => self.about.show(ui, page_ctx),
                 Tab::LiveNotifications => self.notifications.show(ui, settings),
+                Tab::Moderation => self.moderation.show(ui, settings),
                 Tab::Accounts => {
                     if accounts::show(ui, &mut self.accounts_table, settings) {
                         self.login_requested = true;
