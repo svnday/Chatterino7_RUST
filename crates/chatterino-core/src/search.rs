@@ -4,6 +4,7 @@
 //! Ported from `widgets/helper/SearchPopup.cpp` (`parsePredicates`,
 //! `filter`) and `messages/search/*Predicate.cpp`.
 
+use std::borrow::Borrow;
 use std::collections::HashSet;
 use std::sync::{Arc, LazyLock};
 
@@ -21,14 +22,15 @@ static PREDICATE: LazyLock<fancy_regex::Regex> = LazyLock::new(|| {
 /// shared with their channels, not copied, so several channels' aren't in
 /// the order of their seqs: a view of them keys them by position
 /// ([`MessageIndex::key_by_position`](crate::message_view::MessageIndex::key_by_position)).
-pub fn snapshot(sources: &[&[&Arc<Message>]]) -> Vec<Arc<Message>> {
+pub fn snapshot<M: Borrow<Arc<Message>>>(sources: &[&[M]]) -> Vec<Arc<Message>> {
     if let [source] = sources {
-        return source.iter().map(|m| Arc::clone(m)).collect();
+        return source.iter().map(|m| Arc::clone(m.borrow())).collect();
     }
     let mut all: Vec<Arc<Message>> = Vec::new();
     let mut seen = HashSet::new();
     for source in sources {
         for m in *source {
+            let m: &Arc<Message> = m.borrow();
             // deduplicateMessages: the same channel in two splits.
             let key = m.id.clone().unwrap_or_else(|| {
                 format!(

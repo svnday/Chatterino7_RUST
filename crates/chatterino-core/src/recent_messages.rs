@@ -287,7 +287,13 @@ impl Channel {
     /// history before the current messages, keeping only as many of the
     /// newest as fit under the limit.
     pub fn add_messages_at_start(&mut self, messages: Vec<Message>) {
-        let space = self.limit.saturating_sub(self.messages.len());
+        // History is older than everything here; once messages went to
+        // disk there is no room before the hot ones.
+        let space = if self.cold.is_empty() {
+            self.limit.saturating_sub(self.messages.len())
+        } else {
+            0
+        };
         let skip = messages.len().saturating_sub(space);
         for mut msg in messages.into_iter().skip(skip).rev() {
             msg.seq = crate::prev_seq();
@@ -339,9 +345,7 @@ impl Channel {
                 }
             }
         }
-        while self.messages.len() > self.limit {
-            self.messages.pop_front();
-        }
+        self.trim();
         self.structure_changed();
         self.index_threads();
     }

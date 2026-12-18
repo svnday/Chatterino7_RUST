@@ -42,7 +42,7 @@ use crate::fonts::{self, FontSettings};
 use crate::images::ImageStore;
 use crate::quick_switcher::{self, QuickSwitcher};
 use crate::reply_thread_popup::{PopupContext, PopupEvent, ReplyThreadPopups};
-use crate::search_popup::{SearchPopups, Source};
+use crate::search_popup::{SearchPopups, Source, SourceMessages};
 use crate::settings_dialog::view::PageContext;
 use crate::settings_dialog::{Preference, SettingsDialog};
 use crate::split_input::{CompletionInput, InputAction, ReplyTarget, SplitInput};
@@ -1814,13 +1814,24 @@ impl ChatterinoApp {
                 Some(Source {
                     split: *id,
                     channel: &channel.name,
-                    messages: channel
-                        .messages
-                        .iter()
-                        .filter(|m| {
-                            passes_split_filters(records, &split.filters, exclude_self, me, live, m)
-                        })
-                        .collect(),
+                    messages: if split.filters.is_empty() {
+                        SourceMessages::Whole(channel)
+                    } else {
+                        let mut passing = Vec::new();
+                        channel.for_each_message(&mut |m| {
+                            if passes_split_filters(
+                                records,
+                                &split.filters,
+                                exclude_self,
+                                me,
+                                live,
+                                m,
+                            ) {
+                                passing.push(m.clone());
+                            }
+                        });
+                        SourceMessages::Some(passing)
+                    },
                 })
             })
             .collect();
@@ -2121,9 +2132,9 @@ impl ChatterinoApp {
             multi.filter(|_| self.find_split(split).is_some_and(|s| s.kind == "multi"))
         {
             let has = |name: &&String| {
-                self.state.channel(name).is_some_and(|c| {
-                    c.threads.contains_key(id) || c.messages.iter().any(|m| m.has_id(id))
-                })
+                self.state
+                    .channel(name)
+                    .is_some_and(|c| c.threads.contains_key(id) || c.find_message(id).is_some())
             };
             if let Some(found) = multi.children.iter().find(has) {
                 return Some(found.clone());
@@ -2149,13 +2160,9 @@ impl ChatterinoApp {
             return;
         };
         let message = channel
-            .messages
-            .iter()
-            .rev()
-            .find(|m| m.has_id(id))
-            .map(|m| &**m)
-            .or_else(|| channel.threads.get(id).map(|t| &*t.root));
-        let Some(target) = message.and_then(ReplyTarget::new) else {
+            .find_message(id)
+            .or_else(|| channel.threads.get(id).map(|t| t.root.clone()));
+        let Some(target) = message.as_deref().and_then(ReplyTarget::new) else {
             return;
         };
         let input = self.inputs.entry(split).or_default();
@@ -4077,6 +4084,11 @@ fn disk_cache(runtime: &Handle) -> DiskCache {
         }
     };
     let _ = std::fs::create_dir_all(&dir);
+    // Channels with a big scrollback limit keep their older messages in
+    // a file here instead of in memory; without it they keep them all.
+    if let Err(err) = chatterino_core::cold::enable(&dir.join("Scrollback")) {
+        tracing::warn!(%err, "can't keep scrollback on disk; keeping it in memory");
+    }
     let cpp = Paths::cpp_root().map(|root| root.join("Cache"));
     let cache = DiskCache::new(dir, cpp);
     let old = cache.clone();

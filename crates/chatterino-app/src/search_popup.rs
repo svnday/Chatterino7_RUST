@@ -21,7 +21,17 @@ const VIEW_ID_BASE: u64 = u64::MAX / 4;
 pub struct Source<'a> {
     pub split: u64,
     pub channel: &'a str,
-    pub messages: Vec<&'a Arc<Message>>,
+    pub messages: SourceMessages<'a>,
+}
+
+/// The messages of a [`Source`].
+pub enum SourceMessages<'a> {
+    /// Everything the channel has. A popup on one such source shares
+    /// the channel's scrollback, including the part kept on disk, which
+    /// is then only read as the popup searches it.
+    Whole(&'a Channel),
+    /// The messages that passed the split's filters.
+    Some(Vec<Arc<Message>>),
 }
 
 struct Popup {
@@ -50,7 +60,25 @@ pub struct SearchPopups {
 /// `SearchPopup::buildSnapshot`: the sources' messages, shared with their
 /// channels.
 fn build_snapshot(sources: &[Source<'_>]) -> Vec<Arc<Message>> {
-    let sources: Vec<&[&Arc<Message>]> = sources.iter().map(|s| s.messages.as_slice()).collect();
+    // A whole channel's messages on disk are read for this.
+    let whole: Vec<Vec<Arc<Message>>> = sources
+        .iter()
+        .map(|s| {
+            let mut all = Vec::new();
+            if let SourceMessages::Whole(channel) = &s.messages {
+                channel.for_each_message(&mut |m| all.push(Arc::clone(m)));
+            }
+            all
+        })
+        .collect();
+    let sources: Vec<&[Arc<Message>]> = sources
+        .iter()
+        .zip(&whole)
+        .map(|(s, whole)| match &s.messages {
+            SourceMessages::Whole(_) => whole.as_slice(),
+            SourceMessages::Some(messages) => messages.as_slice(),
+        })
+        .collect();
     search::snapshot(&sources)
 }
 
@@ -64,9 +92,21 @@ impl SearchPopups {
         let names: Vec<String> = sources.iter().map(|s| s.channel.to_owned()).collect();
         let multi = sources.len() > 1;
         let mut snapshot = Channel::new(if multi { "multichannel" } else { first.channel });
-        // Messages from several channels aren't in the order of their
-        // seqs; the view keys them by position instead (`view.search`).
-        snapshot.messages = build_snapshot(sources).into();
+        if let [
+            Source {
+                messages: SourceMessages::Whole(channel),
+                ..
+            },
+        ] = sources
+        {
+            snapshot.share_messages_of(channel);
+        } else {
+            // Messages from several channels aren't in the order of their
+            // seqs; the view keys them by position instead
+            // (`view.search`). All of them are in memory here, shared
+            // with their channels except the ones those keep on disk.
+            snapshot.messages = build_snapshot(sources).into();
+        }
         let mut view = ChatView::default();
         view.search = Some(multi);
         let query = initial.trim().to_owned();
@@ -204,17 +244,17 @@ mod tests {
             Source {
                 split: 1,
                 channel: "a",
-                messages: vec![&a1, &a2],
+                messages: SourceMessages::Some(vec![a1.clone(), a2.clone()]),
             },
             Source {
                 split: 2,
                 channel: "b",
-                messages: vec![&b1],
+                messages: SourceMessages::Some(vec![b1.clone()]),
             },
             Source {
                 split: 3,
                 channel: "a",
-                messages: vec![&a1, &a2],
+                messages: SourceMessages::Some(vec![a1.clone(), a2.clone()]),
             },
         ];
         let ids: Vec<_> = build_snapshot(&sources)
@@ -232,7 +272,7 @@ mod tests {
             &[Source {
                 split: 1,
                 channel: "forsen",
-                messages: vec![&a1],
+                messages: SourceMessages::Some(vec![a1.clone()]),
             }],
             "  from:x ",
         );
@@ -252,12 +292,12 @@ mod tests {
                 Source {
                     split: 1,
                     channel: "a",
-                    messages: vec![&a1, &a2],
+                    messages: SourceMessages::Some(vec![a1.clone(), a2.clone()]),
                 },
                 Source {
                     split: 2,
                     channel: "b",
-                    messages: vec![&b1],
+                    messages: SourceMessages::Some(vec![b1.clone()]),
                 },
             ],
             "",

@@ -129,8 +129,10 @@ impl Flow {
 
 #[derive(Debug, Clone, Copy)]
 struct Entry {
-    /// Position in the channel, counted from where it was when the index
-    /// was last rebuilt (`MessageLog::popped` plus the deque index).
+    /// For a hot message: its position in the channel, counted from where
+    /// it was when the index was last rebuilt (`MessageLog::popped` plus
+    /// the deque index). For a cold one: its number in the channel's
+    /// [`ColdLog`](crate::cold::ColdLog).
     pos: u64,
     /// The view's key for the message: its seq, or `pos` in an index
     /// keyed by position.
@@ -139,9 +141,17 @@ struct Entry {
 }
 
 /// The messages a view shows, in order, with their heights.
+///
+/// Messages the channel keeps on disk are here too, as a number and a
+/// height each, so scrolling through them needs nothing read until they
+/// come into view. Reading them all happens only to build the index or
+/// when the filter changes.
 #[derive(Debug, Default)]
 pub struct MessageIndex {
+    /// Cold messages first (`cold` of them), then hot ones.
     entries: VecDeque<Entry>,
+    /// How many entries at the front are cold messages.
+    cold: usize,
     /// Number of the front entry, counted since the last rebuild; blocks
     /// cover fixed ranges of these numbers.
     head: u64,
@@ -150,10 +160,13 @@ pub struct MessageIndex {
     total: f64,
     /// What the index was built from.
     log: Option<MessageLog>,
-    /// Channel messages seen (front dropped + still there).
+    /// Hot channel messages seen (front dropped + still there).
     seen_len: usize,
     filter: Option<u64>,
     hidden_before: u64,
+    /// Set by [`Self::hide_before`]: what's shown has to be worked out
+    /// again from every message.
+    stale: bool,
     by_position: bool,
 }
 
@@ -180,12 +193,14 @@ impl MessageIndex {
     /// popup's snapshot of several channels, which shares their messages
     /// and so can't renumber them. Keys then follow the order shown, which
     /// text selection goes by. Only for channels that never get messages
-    /// put in at the front or the middle, which would shift the keys.
+    /// put in at the front or the middle, which would shift the keys, and
+    /// that keep every message in memory: such a snapshot is filled with
+    /// the messages themselves (the ones its channels keep on disk are
+    /// read for it), so nothing of it is cold.
     pub fn key_by_position(&mut self, on: bool) {
         if self.by_position != on {
             self.by_position = on;
-            self.entries.clear();
-            self.log = None;
+            self.forget_heights();
         }
     }
 
@@ -199,13 +214,25 @@ impl MessageIndex {
         }
     }
 
-    /// The message with `key`, whether shown or not.
-    pub fn message_by_key<'a>(&self, channel: &'a Channel, key: u64) -> Option<&'a Arc<Message>> {
+    /// The key of the message with this id, whether shown or not, if the
+    /// message is at hand ([`Channel::find_message`]).
+    pub fn key_of_id(&self, channel: &Channel, id: &str) -> Option<u64> {
+        if self.by_position {
+            let i = channel.messages.iter().rposition(|m| m.has_id(id))?;
+            Some(channel.message_log().popped + i as u64)
+        } else {
+            channel.find_message(id).map(|m| m.seq)
+        }
+    }
+
+    /// The message with `key`, whether shown or not, in memory or on
+    /// disk.
+    pub fn message_by_key(&self, channel: &Channel, key: u64) -> Option<Arc<Message>> {
         if self.by_position {
             let i = key.checked_sub(channel.message_log().popped)?;
-            channel.messages.get(i as usize)
+            channel.messages.get(i as usize).cloned()
         } else {
-            channel.messages.iter().find(|m| m.seq == key)
+            channel.message_by_seq(key)
         }
     }
 
@@ -224,12 +251,28 @@ impl MessageIndex {
         self.entries.iter().map(|e| e.seq)
     }
 
-    /// The message shown as entry `i`.
-    pub fn message<'a>(&self, channel: &'a Channel, i: usize) -> Option<&'a Message> {
-        let popped = channel.message_log().popped;
+    /// How many of the shown messages are kept on disk.
+    pub fn cold_len(&self) -> usize {
+        self.cold
+    }
+
+    /// The message shown as entry `i`. One kept on disk is read with the
+    /// messages around it, which stay in memory while the view is there.
+    pub fn message(&self, channel: &Channel, i: usize) -> Option<Arc<Message>> {
         let e = self.entries.get(i)?;
+        if i < self.cold {
+            let m = channel.cold().get(e.pos)?;
+            if m.seq == e.seq {
+                return Some(m);
+            }
+            // A placeholder for a message that couldn't be read back.
+            let mut m = Message::clone(&m);
+            m.seq = e.seq;
+            return Some(Arc::new(m));
+        }
+        let popped = channel.message_log().popped;
         let m = channel.messages.get(e.pos.checked_sub(popped)? as usize)?;
-        (self.by_position || m.seq == e.seq).then_some(m)
+        (self.by_position || m.seq == e.seq).then(|| m.clone())
     }
 
     /// The entry whose key is `seq`, if shown.
@@ -237,8 +280,6 @@ impl MessageIndex {
         self.entries.iter().rposition(|e| e.seq == seq)
     }
 
-    /// Hides messages before `seq` (`ChannelView::clearMessages`); later
-    /// ones still show.
     /// Drops every known height, so the next sync estimates them again:
     /// for when messages laid out as nothing (hidden) may show again.
     pub fn forget_heights(&mut self) {
@@ -246,12 +287,15 @@ impl MessageIndex {
         self.blocks.clear();
         self.head = 0;
         self.total = 0.0;
+        self.cold = 0;
         self.log = None;
     }
 
+    /// Hides messages before `seq` (`ChannelView::clearMessages`); later
+    /// ones still show.
     pub fn hide_before(&mut self, seq: u64) {
         self.hidden_before = seq;
-        self.log = None;
+        self.stale = true;
     }
 
     /// Catches up with the channel: drops messages that left its front,
@@ -266,26 +310,69 @@ impl MessageIndex {
     ) -> f32 {
         let log = channel.message_log();
         let generation = filter.map(|(_, g)| g);
-        let incremental = self.log.is_some_and(|old| {
-            old.channel == log.channel
-                && old.structure == log.structure
-                && old.popped <= log.popped
-                && old.pushed <= log.pushed
-                && self.seen_len + (log.pushed - old.pushed) as usize
-                    - (log.popped - old.popped) as usize
-                    == channel.messages.len()
-        }) && self.filter == generation;
+        let same_view = !self.stale && self.filter == generation;
+        let incremental = same_view
+            && self.log.is_some_and(|old| {
+                let popped = log.popped.wrapping_sub(old.popped);
+                let moved = log.cold_end.wrapping_sub(old.cold_end);
+                old.channel == log.channel
+                    && old.structure == log.structure
+                    && old.popped <= log.popped
+                    && old.pushed <= log.pushed
+                    && old.cold_first <= log.cold_first
+                    && old.cold_end <= log.cold_end
+                    && self.seen_len + (log.pushed - old.pushed) as usize - popped as usize
+                        == channel.messages.len()
+                    // Every message that left the hot ones went cold, or
+                    // none did and nothing is cold.
+                    && (moved == popped || (moved == 0 && log.cold_first == log.cold_end))
+            });
         if !incremental {
-            self.rebuild(channel, filter, estimate);
+            self.rebuild(channel, filter, estimate, same_view);
             return 0.0;
         }
         let old = self.log.expect("checked above");
         let mut removed = 0.0;
-        while self.entries.front().is_some_and(|e| e.pos < log.popped) {
+        if log.cold_end > old.cold_end {
+            // The oldest hot messages went cold: the entries stay, under
+            // their cold numbers.
+            for e in self.entries.iter_mut().skip(self.cold) {
+                if e.pos >= log.popped {
+                    break;
+                }
+                e.pos = e.pos - old.popped + old.cold_end;
+                self.cold += 1;
+            }
+        }
+        while self.cold > 0 && self.entries.front().is_some_and(|e| e.pos < log.cold_first) {
             removed += self.pop_front();
+            self.cold -= 1;
+        }
+        if self.cold == 0 {
+            while self.entries.front().is_some_and(|e| e.pos < log.popped) {
+                removed += self.pop_front();
+            }
         }
         let new = (log.pushed - old.pushed) as usize;
         let start = channel.messages.len().saturating_sub(new);
+        let unseen_cold = (new - (channel.messages.len() - start)) as u64;
+        if unseen_cold > 0 && log.cold_end > old.cold_end {
+            // Messages that came and went cold since the last look.
+            let from = log.cold_end.saturating_sub(unseen_cold);
+            channel
+                .cold()
+                .for_each(from..log.cold_end, &mut |number, msg| {
+                    if self.shows(msg, filter) {
+                        let height = estimate(msg);
+                        self.push(Entry {
+                            pos: number,
+                            seq: msg.seq,
+                            height,
+                        });
+                    }
+                });
+            self.cold = self.entries.len();
+        }
         for (i, msg) in channel.messages.iter().enumerate().skip(start) {
             if self.shows(msg, filter) {
                 let h = estimate(msg);
@@ -306,19 +393,67 @@ impl MessageIndex {
         msg.seq >= self.hidden_before && filter.is_none_or(|(include, _)| include(msg))
     }
 
+    /// Builds the index again. With `same_view` (same filter, nothing
+    /// hidden since), entries of messages that were already cold are
+    /// kept as they are, so only the rest is looked at; otherwise every
+    /// cold message is read from disk.
     fn rebuild(
         &mut self,
         channel: &Channel,
         filter: Option<Filter<'_>>,
         estimate: &mut dyn FnMut(&Message) -> f32,
+        same_view: bool,
     ) {
-        // Keep the heights of messages that are still shown.
-        let known: HashMap<u64, f32> = self.entries.iter().map(|e| (e.seq, e.height)).collect();
         let log = channel.message_log();
-        self.entries.clear();
+        let old = self.log.filter(|old| {
+            same_view
+                && old.channel == log.channel
+                && old.cold_first <= log.cold_first
+                && old.cold_end <= log.cold_end
+        });
+        let entries = std::mem::take(&mut self.entries);
+        let kept_cold = if old.is_some() { self.cold } else { 0 };
+        // Keep the heights of the other messages that are still shown.
+        let known: HashMap<u64, f32> = entries
+            .iter()
+            .skip(kept_cold)
+            .map(|e| (e.seq, e.height))
+            .collect();
         self.blocks.clear();
         self.head = 0;
         self.total = 0.0;
+        self.cold = 0;
+        for e in entries.into_iter().take(kept_cold) {
+            if e.pos >= log.cold_first {
+                self.push(e);
+            }
+        }
+        // Cold messages not looked at yet; none if all are hidden.
+        let hidden = channel
+            .cold()
+            .max_seq()
+            .is_none_or(|seq| seq < self.hidden_before);
+        let from = match old {
+            _ if hidden => log.cold_end,
+            Some(old) => old.cold_end.max(log.cold_first),
+            None => log.cold_first,
+        };
+        channel
+            .cold()
+            .for_each(from..log.cold_end, &mut |number, msg| {
+                if self.shows(msg, filter) {
+                    let height = known
+                        .get(&msg.seq)
+                        .copied()
+                        .unwrap_or_else(|| estimate(msg));
+                    self.push(Entry {
+                        pos: number,
+                        seq: msg.seq,
+                        height,
+                    });
+                }
+            });
+        self.cold = self.entries.len();
         for (i, msg) in channel.messages.iter().enumerate() {
             if self.shows(msg, filter) {
                 let pos = log.popped + i as u64;
@@ -330,6 +465,7 @@ impl MessageIndex {
         self.log = Some(log);
         self.seen_len = channel.messages.len();
         self.filter = filter.map(|(_, g)| g);
+        self.stale = false;
     }
 
     fn block_of(&self, i: usize) -> usize {
@@ -493,7 +629,7 @@ pub fn settle(
         let mut changed = false;
         for i in range {
             let key = index.seq(i);
-            if let Some(h) = index.message(channel, i).and_then(|m| layout(key, m)) {
+            if let Some(h) = index.message(channel, i).and_then(|m| layout(key, &m)) {
                 changed |= index.set_height(i, h) != 0.0;
             }
         }
@@ -805,6 +941,67 @@ mod tests {
     }
 
     #[test]
+    fn position_keys_for_channels_with_messages_on_disk() {
+        // A search in two channels that keep most messages on disk: the
+        // snapshot holds them all in memory, in order of time.
+        let sources: Vec<Channel> = (0..2)
+            .map(|c| {
+                let mut channel = Channel::with_limit(&format!("c{c}"), 100);
+                channel.use_cold_storage(None, 4);
+                for i in 0..20 {
+                    let mut m = Message::system(&format!("{c} {i}"));
+                    m.time = chrono::DateTime::from_timestamp(i * 2 + c, 0)
+                        .unwrap()
+                        .into();
+                    channel.push(m);
+                }
+                assert_eq!(channel.messages.len(), 4);
+                channel
+            })
+            .collect();
+        let loaded: Vec<Vec<Arc<Message>>> = sources
+            .iter()
+            .map(|c| {
+                let mut all = Vec::new();
+                c.for_each_message(&mut |m| all.push(m.clone()));
+                all
+            })
+            .collect();
+        let slices: Vec<&[Arc<Message>]> = loaded.iter().map(Vec::as_slice).collect();
+        let mut snapshot = Channel::new("multichannel");
+        snapshot.messages = crate::search::snapshot(&slices).into();
+        assert_eq!(snapshot.messages.len(), 40);
+
+        let mut idx = MessageIndex::default();
+        idx.key_by_position(true);
+        idx.sync(&snapshot, None, &mut |_| 10.0);
+        assert_eq!(idx.cold_len(), 0);
+        assert_eq!(idx.seqs().collect::<Vec<_>>(), (0..40).collect::<Vec<_>>());
+        for key in 0..40u64 {
+            let text = format!("{} {}", key % 2, key / 2);
+            let shown = idx.message(&snapshot, key as usize).unwrap();
+            assert_eq!(shown.text, text.as_str().into());
+            let found = idx.message_by_key(&snapshot, key).unwrap();
+            assert!(Arc::ptr_eq(&shown, &found));
+        }
+        // The same keys after the sources moved on.
+        let mut sources = sources;
+        sources[0].push(Message::system("new"));
+        idx.sync(&snapshot, None, &mut |_| 10.0);
+        assert_eq!(idx.message_by_key(&snapshot, 3).unwrap().text, "1 1".into());
+
+        // By seq, a view of one such channel finds its messages on disk.
+        let mut idx = MessageIndex::default();
+        idx.sync(&sources[1], None, &mut |_| 10.0);
+        assert_eq!(idx.cold_len(), 16);
+        let seq = idx.seq(2);
+        assert_eq!(
+            idx.message_by_key(&sources[1], seq).unwrap().text,
+            "1 2".into()
+        );
+    }
+
+    #[test]
     fn estimates_wrap_long_messages() {
         let short = Message::system("hi");
         let long = Message::system(&"word ".repeat(100));
@@ -825,5 +1022,152 @@ mod tests {
         // Taller than the view: its top at the top.
         assert_eq!(reveal_start(150.0, 300.0, 100.0, 200.0), Some(150.0));
         assert_eq!(reveal_start(100.0, 300.0, 100.0, 200.0), None);
+    }
+
+    use crate::cold::tests::{channel as cold_channel, texts, user_message};
+
+    /// What an index shows, read through it.
+    fn shown(idx: &MessageIndex, c: &Channel) -> Vec<String> {
+        (0..idx.len())
+            .map(|i| {
+                let m = idx.message(c, i).expect("shown message");
+                assert_eq!(m.seq, idx.seq(i));
+                m.text.to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_view_follows_messages_onto_disk() {
+        let mut c = cold_channel("view", 600, 50);
+        let mut idx = MessageIndex::default();
+        let mut estimates = 0;
+        let mut dropped = 0.0;
+        for i in 0..2000 {
+            user_message(&mut c, i);
+            if i % 7 == 0 {
+                dropped += idx.sync(&c, None, &mut |_| {
+                    estimates += 1;
+                    10.0
+                });
+                // A height learned while the message was hot is kept.
+                idx.set_height(idx.len() - 1, 25.0);
+            }
+        }
+        dropped += idx.sync(&c, None, &mut |_| {
+            estimates += 1;
+            10.0
+        });
+        assert_eq!(estimates, 2000, "each message is estimated once");
+        assert_eq!(idx.len(), 600);
+        assert_eq!(idx.cold_len(), 550);
+        assert_eq!(shown(&idx, &c), texts(&c));
+        let tall = (0..idx.len()).filter(|&i| idx.height(i) == 25.0).count();
+        assert_eq!(tall, 86);
+        assert_eq!(idx.total_height(), 600.0 * 10.0 + 86.0 * 15.0);
+        assert_eq!(idx.top(600), idx.total_height());
+        // 1400 messages left: 200 of them tall.
+        assert_eq!(dropped, 1400.0 * 10.0 + 200.0 * 15.0);
+
+        // A fresh index reads everything from disk and agrees.
+        let mut fresh = MessageIndex::default();
+        fresh.sync(&c, None, &mut |_| 10.0);
+        assert_eq!(fresh.cold_len(), 550);
+        assert_eq!(shown(&fresh, &c), texts(&c));
+    }
+
+    #[test]
+    fn a_rebuild_keeps_what_it_knows_about_messages_on_disk() {
+        let mut c = cold_channel("rebuild", 1000, 50);
+        for i in 0..500 {
+            user_message(&mut c, i);
+        }
+        let mut idx = MessageIndex::default();
+        idx.sync(&c, None, &mut |_| 10.0);
+        idx.set_height(3, 40.0);
+        idx.set_height(480, 30.0);
+        for i in 500..520 {
+            user_message(&mut c, i);
+        }
+        // A replaced message changes the structure.
+        let last = c.messages.len() - 1;
+        c.replace_at(last, Message::system("replaced"));
+        let mut estimated = Vec::new();
+        idx.sync(&c, None, &mut |m| {
+            estimated.push(m.text.to_string());
+            10.0
+        });
+        // Only what the index hadn't seen was measured again.
+        assert_eq!(estimated.len(), 20);
+        assert_eq!(estimated[19], "replaced");
+        assert_eq!(idx.cold_len(), 470);
+        assert_eq!((idx.height(3), idx.height(480)), (40.0, 30.0));
+        assert_eq!(shown(&idx, &c), texts(&c));
+
+        // Filters see the messages on disk too.
+        let odd = |m: &Message| m.sender_login() == Some("odd");
+        idx.sync(&c, Some((&odd, 1)), &mut |_| 10.0);
+        assert_eq!(idx.len(), 259);
+        assert_eq!(idx.cold_len(), 235);
+        assert_eq!(idx.message(&c, 0).unwrap().text, "message 1".into());
+        // And follow along as before.
+        for i in 520..600 {
+            user_message(&mut c, i);
+        }
+        idx.sync(&c, Some((&odd, 1)), &mut |_| 10.0);
+        let all: Vec<String> = texts(&c)
+            .into_iter()
+            .filter(|t| t.ends_with(['1', '3', '5', '7', '9']))
+            .collect();
+        assert_eq!(shown(&idx, &c), all);
+
+        // Hiding what's shown hides the messages on disk as well.
+        idx.hide_before(c.messages[45].seq);
+        idx.sync(&c, None, &mut |_| 10.0);
+        assert_eq!((idx.len(), idx.cold_len()), (5, 0));
+    }
+
+    #[test]
+    fn a_view_survives_limit_changes_and_snapshots() {
+        let mut c = cold_channel("limits", 400, 50);
+        let mut idx = MessageIndex::default();
+        for i in 0..1000 {
+            user_message(&mut c, i);
+        }
+        idx.sync(&c, None, &mut |_| 10.0);
+        // A paused view shows the channel as it was.
+        let frozen = c.clone();
+        for i in 1000..1500 {
+            user_message(&mut c, i);
+        }
+        idx.sync(&frozen, None, &mut |_| 10.0);
+        assert_eq!(shown(&idx, &frozen), texts(&frozen));
+        assert_eq!(texts(&frozen)[0], "message 600");
+        idx.sync(&c, None, &mut |_| 10.0);
+        assert_eq!(shown(&idx, &c), texts(&c));
+        drop(frozen);
+
+        c.set_limit(120);
+        assert_eq!(idx.sync(&c, None, &mut |_| 10.0), 2800.0);
+        assert_eq!(shown(&idx, &c), texts(&c));
+        c.set_limit(20);
+        user_message(&mut c, 1500);
+        idx.sync(&c, None, &mut |_| 10.0);
+        assert_eq!((idx.len(), idx.cold_len()), (20, 0));
+        assert_eq!(shown(&idx, &c), texts(&c));
+        c.set_limit(300);
+        for i in 1501..1700 {
+            user_message(&mut c, i);
+        }
+        idx.sync(&c, None, &mut |_| 10.0);
+        assert_eq!((idx.len(), idx.cold_len()), (219, 169));
+        assert_eq!(shown(&idx, &c), texts(&c));
+
+        // A popup sharing the messages reads the same ones.
+        let mut popup = Channel::new("c");
+        popup.share_messages_of(&c);
+        let mut view = MessageIndex::default();
+        view.sync(&popup, None, &mut |_| 10.0);
+        assert_eq!(shown(&view, &popup), texts(&c));
     }
 }

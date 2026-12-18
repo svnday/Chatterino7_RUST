@@ -375,4 +375,62 @@ mod tests {
             IndicatorMode::PlatformBadgeIfUnselected
         );
     }
+
+    #[test]
+    fn a_remerge_keeps_what_went_to_disk() {
+        let mut a = Channel::with_limit("a", 1000);
+        let mut multi = MultiChannel::new(vec!["a".to_owned()], IndicatorMode::default(), 0);
+        multi.channel.set_limit(1000);
+        multi
+            .channel
+            .use_cold_storage(Some(crate::cold::tests::test_pool("multi")), 10);
+        for i in 0..30 {
+            a.push(msg("a", &format!("m{i}"), i));
+            multi.sync(|_| Some(&a));
+        }
+        assert_eq!(
+            (multi.channel.messages.len(), multi.channel.cold().len()),
+            (10, 20)
+        );
+        // The source keeps fewer messages than the merged view has seen.
+        a.set_limit(15);
+        // A replaced message makes the merged channel start over.
+        let last = a.messages.len() - 1;
+        a.replace_at(last, msg("a", "replaced", 29));
+        a.push(msg("a", "m30", 30));
+        multi.sync(|_| Some(&a));
+        let mut all = Vec::new();
+        multi
+            .channel
+            .for_each_message(&mut |m| all.push(m.text.to_string()));
+        let mut expected: Vec<String> = (0..29).map(|i| format!("m{i}")).collect();
+        expected.extend(["replaced".to_owned(), "m30".to_owned()]);
+        assert_eq!(all, expected);
+        assert_eq!(multi.channel.messages.len(), 10);
+    }
+
+    #[test]
+    fn a_remerge_adds_nothing_twice_when_times_are_equal() {
+        let mut c = Channel::with_limit("c", 5000);
+        c.use_cold_storage(Some(crate::cold::tests::test_pool("same-time")), 10);
+        let time = Local::now();
+        // Enough to fill several blocks on disk, all sent at one moment.
+        for i in 0..1000 {
+            let mut m = msg("a", &format!("m{i} {}", "padding ".repeat(20)), 0);
+            m.time = time;
+            c.push(m);
+        }
+        let mut all = Vec::new();
+        c.for_each_message(&mut |m| all.push(m.clone()));
+        assert_eq!(all.len(), 1000);
+        let mut newer = msg("a", "newer", 0);
+        newer.time = time + Duration::seconds(1);
+        newer.seq = crate::next_seq();
+        all.push(Arc::new(newer));
+        c.set_shared(all.clone());
+        let mut after = Vec::new();
+        c.for_each_message(&mut |m| after.push(m.seq));
+        let expected: Vec<u64> = all.iter().map(|m| m.seq).collect();
+        assert_eq!(after, expected);
+    }
 }

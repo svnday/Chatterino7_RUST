@@ -229,6 +229,7 @@ impl Channel {
             }
             Arc::make_mut(msg).disabled = true;
         }
+        self.cold.disable_all();
     }
 
     /// `Channel::addOrReplaceTimeout` / `addOrReplaceChannelTimeout`: greys
@@ -296,6 +297,10 @@ impl Channel {
                     Arc::make_mut(msg).disabled = true;
                 }
             }
+            // Deletion lines name a message (`msg:<id>`), not a user.
+            if !user.contains(':') {
+                self.cold.disable_user(user);
+            }
         }
         if add {
             self.push(message);
@@ -345,14 +350,23 @@ impl Channel {
     /// `IrcMessageHandler::handleClearMessageMessage`: greys out the
     /// message and says what was deleted.
     pub fn delete_message(&mut self, id: &str, options: &ModerationOptions) -> bool {
-        let Some(msg) = self.messages.iter_mut().find(|m| m.has_id(id)) else {
-            return false;
+        let deleted: Arc<Message> = match self.messages.iter_mut().find(|m| m.has_id(id)) {
+            Some(msg) => {
+                let changed = Arc::make_mut(msg);
+                changed.disabled = true;
+                changed.deleted = true;
+                msg.clone()
+            }
+            // An old message that went to disk: it is marked there, and
+            // only gets a line here if it is at hand without reading the
+            // file.
+            None => match self.cold.delete(id) {
+                Some(msg) => msg,
+                None => return false,
+            },
         };
-        let msg = Arc::make_mut(msg);
-        msg.disabled = true;
-        msg.deleted = true;
         if options.show_deletions {
-            let deletion = deletion_message(msg, options.deleted_message_length_limit);
+            let deletion = deletion_message(&deleted, options.deleted_message_length_limit);
             self.push(deletion);
         }
         true
