@@ -623,7 +623,8 @@ pub type MessageFilter<'a> = (&'a dyn Fn(&Message) -> bool, u64);
 
 /// Per-channel layout caches.
 pub struct ChatView {
-    /// Laid-out messages near the view, by split, then by message seq.
+    /// Laid-out messages near the view, by split, then by the key the
+    /// split's index gives the message (its seq, mostly).
     splits: HashMap<u64, HashMap<u64, Layout>>,
     /// Per split, which messages show and their heights.
     views: HashMap<u64, SplitView>,
@@ -932,6 +933,9 @@ impl ChatView {
         let cache = self.splits.entry(split).or_default();
         let select = self.selections.entry(split).or_default();
         let view = self.views.entry(split).or_default();
+        // A search in several channels shows their messages sorted by
+        // time, which isn't the order of their seqs.
+        view.index.key_by_position(self.search == Some(true));
         let channel: &Channel = view.frozen.as_deref().unwrap_or(channel);
         let reply_target = self.reply_target.as_deref();
 
@@ -1019,15 +1023,15 @@ impl ChatView {
                     (viewport.min.y, viewport.height()),
                     follow,
                     removed,
-                    &mut |msg| {
-                        let redo = cache.get(&msg.seq).is_none_or(|l| {
+                    &mut |seq, msg| {
+                        let redo = cache.get(&seq).is_none_or(|l| {
                             // A timeout or deletion changes how it looks.
                             l.key != key || l.state != (msg.disabled, msg.deleted)
                         });
                         if redo {
-                            cache.insert(msg.seq, ctx.layout(msg, key));
+                            cache.insert(seq, ctx.layout(msg, key));
                         }
-                        cache.get(&msg.seq).map(|l| l.height)
+                        cache.get(&seq).map(|l| l.height)
                     },
                 );
                 // Reply navigation: bring a newly picked target into view,
@@ -1067,9 +1071,10 @@ impl ChatView {
                     let target = channel
                         .messages
                         .iter()
+                        .enumerate()
                         .rev()
-                        .find(|m| m.has_id(id))
-                        .and_then(|m| view.index.find(m.seq));
+                        .find(|(_, m)| m.has_id(id))
+                        .and_then(|(i, m)| view.index.find(view.index.key(channel, i, m)));
                     let goal = target.and_then(|i| {
                         message_view::reveal_start(
                             view.index.top(i),
@@ -1171,7 +1176,7 @@ impl ChatView {
                             .items
                             .iter()
                             .find(|i| i.rect().translate(origin.to_vec2()).contains(p));
-                        hovered = Some((msg.seq, item));
+                        hovered = Some((seq, item));
                     }
                     let msg_rect = Rect::from_min_size(origin, vec2(width, layout.height));
                     // blendColors: the highlight's alpha over the background;
@@ -1207,7 +1212,7 @@ impl ChatView {
                         );
                     }
                     let selected = selection::last_index(&layout.sels);
-                    let selected = select.selection.range_in(msg.seq, selected);
+                    let selected = select.selection.range_in(seq, selected);
                     for item in &layout.items {
                         match item {
                             Item::Text {
@@ -1384,10 +1389,7 @@ impl ChatView {
                 // channel the hovered message is from.
                 let source_channel = || {
                     is_multi
-                        .then(|| {
-                            hovered
-                                .and_then(|(seq, _)| channel.messages.iter().find(|m| m.seq == seq))
-                        })
+                        .then(|| hovered.and_then(|(seq, _)| index.message_by_key(channel, seq)))
                         .flatten()
                         .map(|m| m.channel.trim_start_matches('#').to_owned())
                         .filter(|c| !c.is_empty())
@@ -1426,9 +1428,8 @@ impl ChatView {
                             actions.push(ChatAction::JumpToChannel(name));
                         }
                         Some(ElementLink::UserAction(action)) => {
-                            let msg = hovered.and_then(|(seq, _)| {
-                                channel.messages.iter().find(|m| m.seq == seq)
-                            });
+                            let msg =
+                                hovered.and_then(|(seq, _)| index.message_by_key(channel, seq));
                             if let Some(msg) = msg {
                                 actions.push(ChatAction::ModerationAction {
                                     action,
@@ -1444,9 +1445,8 @@ impl ChatView {
                             }
                         }
                         Some(ElementLink::ReplyToMessage(id)) => {
-                            let msg = hovered.and_then(|(seq, _)| {
-                                channel.messages.iter().find(|m| m.seq == seq)
-                            });
+                            let msg =
+                                hovered.and_then(|(seq, _)| index.message_by_key(channel, seq));
                             if let Some(msg) = msg {
                                 let root = channel.thread_of(msg).map(|t| &*t.root);
                                 if threads::reply_status(msg, root)
@@ -1462,7 +1462,7 @@ impl ChatView {
                     && let Some((seq, item)) = hovered
                 {
                     if let Some(ElementLink::UserInfo(user)) = link {
-                        let msg = channel.messages.iter().find(|m| m.seq == seq);
+                        let msg = index.message_by_key(channel, seq);
                         let modifiers = ctx.ui.input(|i| i.modifiers);
                         actions.extend(username_right_click(
                             &replies,
@@ -1500,7 +1500,7 @@ impl ChatView {
                 if menu.is_some() {
                     response.context_menu(|ui| {
                         if let Some(target) = menu.as_ref()
-                            && let Some(msg) = channel.messages.iter().find(|m| m.seq == target.seq)
+                            && let Some(msg) = index.message_by_key(channel, target.seq)
                             && let Some(layout) = cache.get(&target.seq)
                         {
                             let reply = can_reply.then(|| channel.thread_of(msg).map(|t| &*t.root));
@@ -4178,6 +4178,85 @@ mod cost {
             vec![egui::Event::PointerGone],
         );
         assert_eq!(settle(&mut view, &channel, &mut images), Duration::MAX);
+    }
+
+    /// A search in several channels shows their own messages, whose seqs
+    /// aren't in the order shown: a selection still takes the messages
+    /// between its ends on screen.
+    #[test]
+    fn selects_across_a_search_in_several_channels() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ctx = egui::Context::default();
+        let mut images = ImageStore::new(
+            rt.handle().clone(),
+            chatterino_providers::http_client(),
+            ctx.clone(),
+            chatterino_providers::cache::DiskCache::new(std::env::temp_dir().join("cv-test"), None),
+        );
+        let badges = Badges::default();
+        let mut channel = Channel::with_limit("multichannel", 10);
+        for i in 0..4 {
+            channel.push(Message::system(&format!("line{i}")));
+        }
+        // Sorted by time, as the popup's snapshot is: seqs go up and down.
+        channel.messages.swap(0, 3);
+        let mut view = ChatView {
+            search: Some(true),
+            ..Default::default()
+        };
+        let mut frame = |view: &mut ChatView, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                view.show(ui, 1, &channel, &mut images, &badges, 0, None);
+            });
+            out.textures_delta.clear();
+            out.platform_output.commands
+        };
+        for _ in 0..3 {
+            frame(&mut view, vec![]);
+        }
+        assert_eq!(
+            view.views[&1].index.seqs().collect::<Vec<_>>(),
+            [0, 1, 2, 3]
+        );
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // From the first message's start to the second one's end.
+        let third = view.views[&1].index.top(2);
+        let (from, to) = (pos2(2.0, 2.0), pos2(399.0, third - 2.0));
+        frame(
+            &mut view,
+            vec![egui::Event::PointerMoved(from), button(from, true)],
+        );
+        frame(&mut view, vec![egui::Event::PointerMoved(to)]);
+        frame(&mut view, vec![button(to, false)]);
+        let commands = frame(&mut view, vec![egui::Event::Copy]);
+        let copied: Vec<&str> = commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::OutputCommand::CopyText(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let [copied] = copied[..] else {
+            panic!("copied {copied:?}");
+        };
+        let lines: Vec<Option<usize>> = ["line3", "line1", "line2", "line0"]
+            .iter()
+            .map(|l| copied.find(l))
+            .collect();
+        assert!(
+            matches!(lines[..], [Some(a), Some(b), None, None] if a < b),
+            "{copied:?}"
+        );
     }
 
     /// Scrolled up, the view stays on the same messages while new ones

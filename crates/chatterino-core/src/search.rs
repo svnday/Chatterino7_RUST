@@ -4,7 +4,8 @@
 //! Ported from `widgets/helper/SearchPopup.cpp` (`parsePredicates`,
 //! `filter`) and `messages/search/*Predicate.cpp`.
 
-use std::sync::LazyLock;
+use std::collections::HashSet;
+use std::sync::{Arc, LazyLock};
 
 use crate::message::{Message, MessageKind};
 
@@ -14,6 +15,38 @@ static PREDICATE: LazyLock<fancy_regex::Regex> = LazyLock::new(|| {
     )
     .expect("valid regex")
 });
+
+/// `SearchPopup::buildSnapshot`: one channel's messages as they are, or
+/// every channel's without duplicates, sorted by time. The messages are
+/// shared with their channels, not copied, so several channels' aren't in
+/// the order of their seqs: a view of them keys them by position
+/// ([`MessageIndex::key_by_position`](crate::message_view::MessageIndex::key_by_position)).
+pub fn snapshot(sources: &[&[&Arc<Message>]]) -> Vec<Arc<Message>> {
+    if let [source] = sources {
+        return source.iter().map(|m| Arc::clone(m)).collect();
+    }
+    let mut all: Vec<Arc<Message>> = Vec::new();
+    let mut seen = HashSet::new();
+    for source in sources {
+        for m in *source {
+            // deduplicateMessages: the same channel in two splits.
+            let key = m.id.clone().unwrap_or_else(|| {
+                format!(
+                    "{}\u{0}{}\u{0}{}",
+                    m.channel,
+                    m.time.timestamp_nanos_opt().unwrap_or(0),
+                    m.text
+                )
+                .into()
+            });
+            if seen.insert(key) {
+                all.push(Arc::clone(m));
+            }
+        }
+    }
+    all.sort_by_key(|m| m.time);
+    all
+}
 
 /// `MessageFlag`s that `is:` can ask for.
 mod flag {
