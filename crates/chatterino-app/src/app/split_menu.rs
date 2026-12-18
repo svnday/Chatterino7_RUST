@@ -307,6 +307,23 @@ impl ChatterinoApp {
         }
     }
 
+    /// The split that split hotkeys act on: the focused one, when it is in
+    /// the selected tab, the last click was on the splits, and no text box
+    /// other than its input has the keyboard.
+    pub(super) fn hotkey_split(&self, ctx: &egui::Context) -> Option<SplitId> {
+        let id = self.focused?;
+        if !self.splits_have_keyboard || self.settings_dialog.is_open() {
+            return None;
+        }
+        let tab = &self.main_window().tabs[self.selected_tab_index()];
+        if !tab.splits.splits().iter().any(|s| s.id == id) {
+            return None;
+        }
+        let input = self.inputs.get(&id).and_then(|i| i.text_id());
+        let focused_widget = ctx.memory(|m| m.focused());
+        (focused_widget.is_none() || focused_widget == input).then_some(id)
+    }
+
     /// A split hotkey (`Split::addShortcuts`) for the focused split. The
     /// notification and mute hotkeys take `on`, `off` or `toggle`.
     pub(super) fn split_hotkey(&mut self, id: SplitId, name: &str, args: &[String]) {
