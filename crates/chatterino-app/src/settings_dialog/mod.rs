@@ -197,6 +197,8 @@ pub struct SettingsDialog {
     login_requested: bool,
     /// "Renderer" was set to GPUI: ask, since that restarts the app.
     confirm_renderer: bool,
+    /// The renderer setting as last seen, to notice it being changed.
+    renderer_seen: Option<Renderer>,
     /// The answer was yes.
     restart_requested: bool,
 }
@@ -231,6 +233,7 @@ impl Default for SettingsDialog {
             accounts_table: table::EditableTable::default(),
             login_requested: false,
             confirm_renderer: false,
+            renderer_seen: None,
             restart_requested: false,
         }
     }
@@ -333,6 +336,11 @@ impl SettingsDialog {
 
     /// `onOkClicked` / `onCancelClicked`.
     fn close(&mut self, settings: &mut Settings, how: &Closed) {
+        // Closing with the question open is a no.
+        if std::mem::take(&mut self.confirm_renderer) {
+            settings.set(&keys::RENDERER, Renderer::Egui);
+        }
+        self.renderer_seen = None;
         match how {
             Closed::Ok => {
                 settings.save();
@@ -568,11 +576,14 @@ impl SettingsDialog {
     }
 
     fn modals(&mut self, ctx: &egui::Context, settings: &mut Settings, page_ctx: &PageContext) {
-        // This window is the egui renderer, so GPUI in the setting means
-        // it was just picked.
-        if settings.get(&keys::RENDERER) == Renderer::Gpui && !self.restart_requested {
+        // Ask when the setting changes to GPUI. It can already say GPUI
+        // while egui runs (after a crash, or when GPUI could not start):
+        // that isn't a change.
+        let renderer = settings.get(&keys::RENDERER);
+        if renderer == Renderer::Gpui && self.renderer_seen.is_some_and(|seen| seen != renderer) {
             self.confirm_renderer = true;
         }
+        self.renderer_seen = Some(renderer);
         if self.confirm_renderer {
             let mut answer = None;
             let modal = egui::Modal::new(egui::Id::unique("confirm-renderer")).show(ctx, |ui| {
@@ -597,13 +608,14 @@ impl SettingsDialog {
                     self.confirm_renderer = false;
                     // The other changes made in the dialog are kept too,
                     // as with OK.
-                    if settings.save() == chatterino_settings::SaveResult::Failed {
+                    if settings.save() != chatterino_settings::SaveResult::Success {
                         settings.set(&keys::RENDERER, Renderer::Egui);
                         self.message = Some((
                             "Error".to_owned(),
                             "Could not save the settings, so the renderer was not changed."
                                 .to_owned(),
                         ));
+                        self.renderer_seen = Some(Renderer::Egui);
                     } else {
                         self.restart_requested = true;
                     }
@@ -611,6 +623,7 @@ impl SettingsDialog {
                 Some(false) => {
                     self.confirm_renderer = false;
                     settings.set(&keys::RENDERER, Renderer::Egui);
+                    self.renderer_seen = Some(Renderer::Egui);
                 }
                 None => {}
             }

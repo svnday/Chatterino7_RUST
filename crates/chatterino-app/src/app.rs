@@ -3523,7 +3523,7 @@ impl ChatterinoApp {
     /// The renderer setting now says GPUI (and is saved): starts the app
     /// again and closes this one.
     fn restart_into_gpui(&mut self) {
-        self.session.save_layout();
+        self.save_layout();
         let started = std::env::current_exe().and_then(|exe| {
             // An override that picked egui for this run mustn't pick it
             // for the next one too.

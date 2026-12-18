@@ -169,7 +169,11 @@ impl ChatInput {
         if self.editor.text().is_empty() {
             return 0;
         }
-        match line.closest_index_for_position(position - bounds.origin, self.line_height) {
+        // Below the last row counts as the last row.
+        let mut position = position - bounds.origin;
+        let last_row = line.size(self.line_height).height - self.line_height / 2.0;
+        position.y = position.y.clamp(px(0.0), last_row.max(px(0.0)));
+        match line.closest_index_for_position(position, self.line_height) {
             Ok(index) | Err(index) => index,
         }
     }

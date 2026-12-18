@@ -507,9 +507,10 @@ impl ChatWindow {
             .w_full()
             .flex()
             .flex_none()
-            .items_center()
+            // Text taller than that keeps its last rows in view.
+            .items_end()
             .px(px(8.0))
-            .py(px(7.0))
+            .py(px(9.0))
             .font_family(self.style.font.clone())
             .text_size(self.style.font_size)
             .line_height(self.style.font_size * 1.3)
