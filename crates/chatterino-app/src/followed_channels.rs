@@ -100,6 +100,14 @@ impl FollowedChannelsWindow {
         self.focus_search = self.open;
     }
 
+    /// `Window::showFollowedChannels`: opens the window (the split menu's
+    /// "Followed channels").
+    pub fn show_window(&mut self) {
+        if !self.open {
+            self.toggle();
+        }
+    }
+
     /// `FollowedChannelsWindow::load`: forgets everything and fetches both
     /// lists again.
     fn load(&mut self, env: &Env, ctx: &egui::Context) {
