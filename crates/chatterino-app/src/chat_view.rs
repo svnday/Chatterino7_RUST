@@ -272,6 +272,7 @@ impl HeaderOptions {
             HeaderKind::WatchStreak => self.watch_streak,
             // Only made while abnormal nonce detection is on.
             HeaderKind::AbnormalNonce => true,
+            HeaderKind::ChannelPointReward => true,
         }
     }
 }
@@ -2645,7 +2646,9 @@ impl LayoutCtx<'_> {
         // TimestampElement draws in the system color.
         let timestamp = self.fonts.timestamp.clone();
         lines.part = Part::Meta;
-        self.text_with_link(&mut lines, &time, colors.system, true, None, &timestamp);
+        if !msg.is_redemption_line() {
+            self.text_with_link(&mut lines, &time, colors.system, true, None, &timestamp);
+        }
         lines.part = Part::Body;
 
         if msg.kind == MessageKind::System {
@@ -2776,11 +2779,17 @@ impl LayoutCtx<'_> {
 
     /// The header elements of `MessageBuilder::parseMessageTags`: an
     /// optional timestamp, the text, then a line break.
-    fn notice_header(&self, lines: &mut Lines, msg: &Message, header: &chatterino_core::Header) {
+    fn notice_header(
+        &mut self,
+        lines: &mut Lines,
+        msg: &Message,
+        header: &chatterino_core::Header,
+    ) {
         let colors = self.colors;
         lines.part = Part::Meta;
         let abnormal = header.kind == HeaderKind::AbnormalNonce;
-        if self.headers.timestamps || abnormal {
+        let reward = header.kind == HeaderKind::ChannelPointReward;
+        if self.headers.timestamps || abnormal || reward {
             let time = msg.time.format(TIMESTAMP_FORMAT).to_string();
             let timestamp = self.fonts.timestamp.clone();
             self.text_with_link(lines, &time, colors.system, true, None, &timestamp);
@@ -2802,12 +2811,65 @@ impl LayoutCtx<'_> {
                     let bold = self.fonts.bold.clone();
                     self.text_with_link(lines, text, colors.system, true, None, &bold);
                 }
+                // appendChannelPointRewardMessage: text-colored, the
+                // title, cost and "bits" `ChatMediumBold`.
+                // "Redeemed" is the first text word.
+                Word::Text(text)
+                    if reward
+                        && header.words[..i]
+                            .iter()
+                            .all(|w| !matches!(w, Word::Text(_))) =>
+                {
+                    self.text(lines, text, colors.text, true);
+                }
+                Word::Text(text) if reward => {
+                    let bold = self.fonts.bold.clone();
+                    self.text_with_link(lines, text, colors.text, true, None, &bold);
+                }
+                // The redeemer: `ChatMediumBold`, linked to their card.
+                Word::Mention(m) if reward => {
+                    let bold = self.fonts.bold.clone();
+                    let link = Some(ElementLink::UserInfo(m.login.clone()));
+                    self.text_with_link(lines, &m.text, colors.text, true, link, &bold);
+                }
+                Word::Emote { emote, .. } if reward => self.header_image(lines, emote),
                 Word::Text(text) => self.text(lines, text, colors.system, true),
                 other => self.special_word(lines, other),
             }
         }
-        lines.break_line();
+        // A redemption without a chat message is just its header.
+        if !msg.is_redemption_line() {
+            lines.break_line();
+        }
         lines.part = Part::Body;
+    }
+
+    /// The reward's image (`ScalingImageElement`) or a celebration's
+    /// emote in a redemption header.
+    fn header_image(&mut self, lines: &mut Lines, emote: &Emote) {
+        let Some((url, size)) = self.image(&emote.images) else {
+            self.text(lines, &emote.name, self.colors.text, true);
+            return;
+        };
+        // The reward image has no tooltip or menu; an emote does.
+        let (tooltip, menu) = if emote.tooltip.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            let large = emote.images.best_for(3.0).map(|i| i.url.clone());
+            (
+                vec![(large, emote.tooltip.clone())],
+                vec![ImageMenu::emote(None, emote)],
+            )
+        };
+        let item = Item::Image {
+            rect: Rect::NOTHING,
+            layers: vec![(url, size)],
+            tooltip,
+            dim: false,
+            background: None,
+            menu,
+        };
+        lines.add(size, true, true, item, (emote.name.clone(), true));
     }
 
     fn badges(&mut self, lines: &mut Lines, msg: &Message, dim: bool) {

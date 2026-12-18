@@ -4,6 +4,7 @@
 //! can draw. It does no networking and no drawing, so it is easy to test.
 
 pub mod channel_action;
+pub mod channel_points;
 pub mod chatter_list;
 pub mod cheers;
 pub mod client_detection;
@@ -182,7 +183,7 @@ fn chat_traits(m: &ChatMessage) -> MessageTraits {
     let mut t = traits_from_msg_id(m.msg_id.as_deref().unwrap_or_default(), None);
     t.first_message = m.first_message && !m.text.is_empty();
     // RedeemedChannelPointReward
-    t.redeemed |= m.custom_reward_id.is_some();
+    t.redeemed |= channel_points::chat_reward_id(m).is_some();
     t
 }
 
@@ -287,6 +288,12 @@ pub struct Channel {
     pub markdown: bool,
     /// Reply threads by root message id (`TwitchChannel::threads_`).
     pub threads: std::collections::HashMap<String, threads::MessageThread>,
+    /// Rewards with user input seen on PubSub, by ID
+    /// (`channelPointRewards_`).
+    pub channel_point_rewards:
+        std::collections::HashMap<String, channel_points::ChannelPointReward>,
+    /// Chat messages waiting for their reward (`waitingRedemptions_`).
+    waiting_redemptions: Vec<channel_points::QueuedRedemption>,
     limit: usize,
     /// How the message list changed, for views that follow it
     /// incrementally ([`message_view::MessageIndex`]).
@@ -363,6 +370,8 @@ impl Channel {
             abnormal_nonces: false,
             markdown: false,
             threads: std::collections::HashMap::new(),
+            channel_point_rewards: std::collections::HashMap::new(),
+            waiting_redemptions: Vec::new(),
             limit: limit.max(1),
             log: MessageLog::new(),
             logger: None,
@@ -780,10 +789,12 @@ impl Channel {
                         (_, Some(text)) => Some(Header {
                             kind,
                             words: usernotice::words_with_users(&text, &sender),
+                            reward: None,
                         }),
                         (HeaderKind::WatchStreak, None) => Some(Header {
                             kind,
                             words: Vec::new(),
+                            reward: None,
                         }),
                         _ => None,
                     };
@@ -814,6 +825,7 @@ impl Channel {
             let header = (header_kind == Some(HeaderKind::Announcement)).then(|| Header {
                 kind: HeaderKind::Announcement,
                 words: vec![Word::text("Announcement")],
+                reward: None,
             });
             self.push_notice_chat(m, header, traits, highlighter, alerts);
         }
@@ -943,6 +955,9 @@ impl Channel {
                 let thread = self.reply_thread(m, highlighter);
                 let mut msg = self.build_chat(m);
                 msg.set_external_badges(self.external_badges(&msg));
+                // The reward comes first, or the message waits for it.
+                self.add_reward_header(&mut msg);
+                self.queue_redemption(&msg);
                 let mut traits = chat_traits(m);
                 msg.reply = self
                     .reply_context(m, thread.as_deref(), highlighter)
@@ -1539,6 +1554,30 @@ fn own_emote_ranges(
 }
 
 impl ChatState {
+    /// `pointReward.redeemed`: a channel point redemption from PubSub
+    /// for the channel with room ID `channel_id`.
+    pub fn add_channel_point_reward(
+        &mut self,
+        channel_id: &str,
+        reward: channel_points::ChannelPointReward,
+    ) {
+        let highlighter = Highlighter {
+            controller: &self.highlights,
+            ignores: &self.ignores,
+            login: self.login.as_deref(),
+            moderation: self.moderation,
+            replies: self.replies,
+            similarity: self.similarity,
+        };
+        if let Some(channel) = self
+            .channels
+            .iter_mut()
+            .find(|c| !c.is_special() && c.room_state.room_id.as_deref() == Some(channel_id))
+        {
+            channel.add_channel_point_reward(reward, &highlighter, &mut self.alerts);
+        }
+    }
+
     /// `appendWhisperMessageWordsLocally`: a whisper we sent (`/w`) shows
     /// as `me -> target: text` in the whispers channel and, with inline
     /// whispers, in every channel. It doesn't highlight or notify.

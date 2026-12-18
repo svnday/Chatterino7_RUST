@@ -45,7 +45,10 @@ fn message_flags(m: &Message) -> u32 {
     set(t.subscription, flag::SUBSCRIPTION);
     set(m.timeout, flag::TIMEOUT);
     set(m.highlighted, flag::HIGHLIGHTED);
-    set(m.kind == MessageKind::System, flag::SYSTEM);
+    set(
+        m.kind == MessageKind::System && !m.is_redemption_line(),
+        flag::SYSTEM,
+    );
     set(t.first_message, flag::FIRST_MESSAGE);
     set(m.rare.bits > 0, flag::CHEER_MESSAGE);
     set(t.redeemed || m.rare.reward_id.is_some(), flag::REDEEMED);

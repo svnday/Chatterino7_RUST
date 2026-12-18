@@ -1131,6 +1131,7 @@ impl Context for MessageContext<'_> {
                 .find(|b| b.name == key)
                 .and_then(|b| b.version.parse().ok())
         };
+        let reward = m.rare.header.as_ref().and_then(|h| h.reward.as_deref());
         match name {
             "author.badges" => Value::StringList(m.badges.iter().map(|b| b.name.clone()).collect()),
             "author.external_badges" => Value::StringList(m.external_badge_names()),
@@ -1161,7 +1162,9 @@ impl Context for MessageContext<'_> {
             "flags.highlighted" => Value::Bool(m.highlighted),
             "flags.points_redeemed" => Value::Bool(t.redeemed && m.rare.reward_id.is_none()),
             "flags.sub_message" => Value::Bool(t.subscription),
-            "flags.system_message" => Value::Bool(m.kind == crate::message::MessageKind::System),
+            "flags.system_message" => Value::Bool(
+                m.kind == crate::message::MessageKind::System && !m.is_redemption_line(),
+            ),
             "flags.reward_message" => Value::Bool(m.rare.reward_id.is_some()),
             "flags.first_message" => Value::Bool(t.first_message),
             // Twitch removed these in 2023.
@@ -1181,9 +1184,10 @@ impl Context for MessageContext<'_> {
             "message.length" => {
                 Value::Int(i32::try_from(m.text.encode_utf16().count()).unwrap_or(i32::MAX))
             }
-            "reward.cost" => Value::Int(-1),
-            "reward.id" => Value::Str(m.rare.reward_id.clone().unwrap_or_default().to_string()),
-            "reward.title" => Value::Str(String::new()),
+            // `Message::reward`: set once the reward is known.
+            "reward.cost" => Value::Int(reward.map_or(-1, |r| r.cost)),
+            "reward.id" => Value::Str(reward.map(|r| r.id.clone()).unwrap_or_default()),
+            "reward.title" => Value::Str(reward.map(|r| r.title.clone()).unwrap_or_default()),
             // Technorino's client detection.
             "flags.webchat_detected" => {
                 Value::Bool(m.client == crate::client_detection::Client::Webchat)

@@ -221,7 +221,10 @@ impl Channel {
     /// whispers is greyed out.
     pub fn disable_all_messages(&mut self) {
         for msg in &mut self.messages {
-            if msg.kind == MessageKind::System || msg.rare.whisper_to.is_some() || msg.disabled {
+            if (msg.kind == MessageKind::System && !msg.is_redemption_line())
+                || msg.rare.whisper_to.is_some()
+                || msg.disabled
+            {
                 continue;
             }
             Arc::make_mut(msg).disabled = true;

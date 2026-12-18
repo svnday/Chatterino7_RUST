@@ -1,10 +1,11 @@
-//! Twitch PubSub (`wss://pubsub-edge.twitch.tv`), for the one topic the
-//! Rust app listens to: `pinned-chat-updates-v1`.
+//! Twitch PubSub (`wss://pubsub-edge.twitch.tv`), for the topics
+//! chatterino7 listens to: `community-points-channel-v1` (channel point
+//! redemptions) and `pinned-chat-updates-v1`.
 //!
 //! Ported from `providers/twitch/PubSubManager.cpp`, `PubSubClient.cpp`
 //! and `pubsubmessages/` (`Base`, `Listen`, `Unlisten`, `Message`,
-//! `PinnedChatUpdates`). The topic needs no token, so anonymous users
-//! listen too, like Qt Chatterino.
+//! `ChannelPoints`, `PinnedChatUpdates`). Neither topic needs a token, so
+//! anonymous users listen too, like Qt Chatterino.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -22,6 +23,8 @@ const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Subscription {
+    /// `listenToChannelPointRewards`.
+    ChannelPoints { channel_id: String },
     /// `listenToPinnedChatUpdates`.
     PinnedChatUpdates { channel_id: String },
 }
@@ -29,6 +32,9 @@ pub enum Subscription {
 impl Subscription {
     fn topic(&self) -> String {
         match self {
+            Self::ChannelPoints { channel_id } => {
+                format!("community-points-channel-v1.{channel_id}")
+            }
             Self::PinnedChatUpdates { channel_id } => {
                 format!("pinned-chat-updates-v1.{channel_id}")
             }
@@ -36,8 +42,12 @@ impl Subscription {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    /// `pointReward.redeemed`: a reward was redeemed (`reward-redeemed`,
+    /// `automatic-reward-redeemed`); the redemption JSON, whose
+    /// `channel_id` names the channel.
+    Redeemed { redemption: Value },
     /// `pinnedChatUpdates.pinned`: a message was pinned, or its pin
     /// changed (`pin-message`, `update-message`).
     Pinned { channel_id: String },
@@ -69,7 +79,7 @@ fn encode(kind: &str, sub: &Subscription) -> String {
 }
 
 /// What one message means for us.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum Parsed {
     Pong,
     Reconnect,
@@ -96,15 +106,35 @@ fn parse(text: &str) -> Parsed {
         Some("MESSAGE") => {
             let data = json.get("data").cloned().unwrap_or(Value::Null);
             let topic = str_of(&data, "topic").unwrap_or_default();
+            let inner = str_of(&data, "message")
+                .and_then(|m| serde_json::from_str::<Value>(&m).ok())
+                .filter(Value::is_object);
+            if topic.starts_with("community-points-channel-v1.") {
+                let Some(inner) = inner else {
+                    tracing::debug!("Malformed community-points-channel-v1 message");
+                    return Parsed::Ignored;
+                };
+                return match inner.get("type").and_then(Value::as_str) {
+                    Some("reward-redeemed" | "automatic-reward-redeemed") => {
+                        let redemption = inner
+                            .pointer("/data/redemption")
+                            .filter(|r| r.is_object())
+                            .cloned()
+                            .unwrap_or_else(|| Value::Object(Default::default()));
+                        Parsed::Event(Event::Redeemed { redemption })
+                    }
+                    other => {
+                        tracing::debug!("Invalid point event type: {other:?}");
+                        Parsed::Ignored
+                    }
+                };
+            }
             let Some(channel_id) = topic
                 .strip_prefix("pinned-chat-updates-v1.")
                 .map(str::to_owned)
             else {
                 return Parsed::Ignored;
             };
-            let inner = str_of(&data, "message")
-                .and_then(|m| serde_json::from_str::<Value>(&m).ok())
-                .filter(Value::is_object);
             let Some(inner) = inner else {
                 tracing::debug!("Malformed pinned-chat-updates-v1 message");
                 return Parsed::Ignored;
@@ -201,6 +231,13 @@ impl TwitchPubSub {
         (Self { pool }, events)
     }
 
+    /// `listenToChannelPointRewards`; listening twice does nothing.
+    pub fn listen_to_channel_point_rewards(&self, channel_id: &str) {
+        self.pool.subscribe(Subscription::ChannelPoints {
+            channel_id: channel_id.to_owned(),
+        });
+    }
+
     /// `listenToPinnedChatUpdates`; listening twice does nothing.
     pub fn listen_to_pinned_chat_updates(&self, channel_id: &str) {
         self.pool.subscribe(Subscription::PinnedChatUpdates {
@@ -275,6 +312,34 @@ mod tests {
             parse(r#"{"type":"RESPONSE","nonce":"n","error":""}"#),
             Parsed::Ignored
         );
+    }
+
+    #[test]
+    fn parses_redemptions() {
+        let topic = "community-points-channel-v1.1";
+        let inner = r#"{"type":"reward-redeemed","data":{"redemption":{"channel_id":"1","reward":{"id":"r"}}}}"#;
+        assert_eq!(
+            parse(&message(topic, inner)),
+            Parsed::Event(Event::Redeemed {
+                redemption: json!({"channel_id": "1", "reward": {"id": "r"}})
+            })
+        );
+        let auto =
+            r#"{"type":"automatic-reward-redeemed","data":{"redemption":{"channel_id":"1"}}}"#;
+        assert!(matches!(
+            parse(&message(topic, auto)),
+            Parsed::Event(Event::Redeemed { .. })
+        ));
+        assert_eq!(
+            parse(&message(topic, r#"{"type":"redemption-status-update"}"#)),
+            Parsed::Ignored
+        );
+        let listen: Value =
+            serde_json::from_str(&PubSub.encode_subscribe(&Subscription::ChannelPoints {
+                channel_id: "1".into(),
+            }))
+            .unwrap();
+        assert_eq!(listen["data"]["topics"][0], topic);
     }
 
     #[test]

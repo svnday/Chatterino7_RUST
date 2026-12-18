@@ -29,6 +29,8 @@ pub enum HeaderKind {
     WatchStreak,
     /// Technorino's "Abnormal nonce: <nonce>" line.
     AbnormalNonce,
+    /// "Redeemed <reward> <cost>" (`appendChannelPointRewardMessage`).
+    ChannelPointReward,
 }
 
 /// The lines above a message with a notice, e.g. "Bob subscribed for 3
@@ -37,6 +39,9 @@ pub enum HeaderKind {
 pub struct Header {
     pub kind: HeaderKind,
     pub words: Vec<Word>,
+    /// The redeemed reward of a [`HeaderKind::ChannelPointReward`]
+    /// header (`Message::reward`).
+    pub reward: Option<Box<crate::channel_points::RewardInfo>>,
 }
 
 /// Who sent a message. One record is shared by every message with the
@@ -194,6 +199,19 @@ pub struct Message {
 }
 
 impl Message {
+    /// A channel point redemption without user input
+    /// (`makeChannelPointRewardMessage`): only its reward header. Stored
+    /// as a system line, but Qt Chatterino doesn't flag it `System`.
+    pub fn is_redemption_line(&self) -> bool {
+        self.kind == MessageKind::System
+            && self.words.is_empty()
+            && self
+                .rare
+                .header
+                .as_ref()
+                .is_some_and(|h| h.kind == HeaderKind::ChannelPointReward)
+    }
+
     pub fn from_chat(
         m: &ChatMessage,
         channel_emotes: &EmoteSets,
@@ -221,7 +239,7 @@ impl Message {
         if let Some(bits) = m.bits.filter(|&b| b != 0) {
             rare.get_mut().bits = i32::try_from(bits).unwrap_or(i32::MAX);
         }
-        if let Some(reward) = m.custom_reward_id.as_deref() {
+        if let Some(reward) = crate::channel_points::chat_reward_id(m) {
             rare.get_mut().reward_id = Some(reward.into());
         }
         Self {

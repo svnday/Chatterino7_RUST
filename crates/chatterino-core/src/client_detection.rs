@@ -108,6 +108,7 @@ pub fn abnormal_nonce_header(nonce: &str) -> crate::Header {
     crate::Header {
         kind: crate::HeaderKind::AbnormalNonce,
         words,
+        reward: None,
     }
 }
 
