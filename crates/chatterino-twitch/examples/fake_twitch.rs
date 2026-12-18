@@ -18,7 +18,8 @@
 //! including the sender's other (read) connection, and the sender gets a
 //! `USERSTATE` back.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -48,6 +49,64 @@ const LINES: [&str; 11] = [
     "Kappa123 is not an emote but Kappa is",
     "catJAM catJAM catJAM catJAM catJAM catJAM catJAM catJAM catJAM catJAM catJAM",
 ];
+
+/// What a reply needs to know about its parent: login, display name,
+/// text and the thread's root id.
+struct Sent {
+    login: String,
+    display_name: String,
+    text: String,
+    thread: Option<String>,
+}
+
+/// Every chat message sent so far, by id, so replies can name their parent.
+static SENT: LazyLock<Mutex<HashMap<String, Sent>>> = LazyLock::new(Default::default);
+
+fn remember(id: &str, login: &str, display_name: &str, text: &str, thread: Option<String>) {
+    SENT.lock().unwrap().insert(
+        id.to_owned(),
+        Sent {
+            login: login.to_owned(),
+            display_name: display_name.to_owned(),
+            text: text.to_owned(),
+            thread,
+        },
+    );
+}
+
+/// The `reply-parent-*` and `reply-thread-parent-*` tags for a reply to
+/// `parent`, and the `@Name ` Twitch puts in front of the text.
+fn reply_to(
+    parent: &str,
+    id: &str,
+    login: &str,
+    display_name: &str,
+    text: &str,
+) -> (String, String) {
+    let sent = SENT.lock().unwrap();
+    let Some(p) = sent.get(parent) else {
+        return (String::new(), text.to_owned());
+    };
+    let thread = p.thread.clone().unwrap_or_else(|| parent.to_owned());
+    let root_login = sent
+        .get(&thread)
+        .map_or(p.login.clone(), |r| r.login.clone());
+    let escape = |t: &str| {
+        t.replace('\\', "\\\\")
+            .replace(' ', "\\s")
+            .replace(';', "\\:")
+    };
+    let tags = format!(
+        ";reply-parent-msg-id={parent};reply-parent-user-login={};reply-parent-display-name={};reply-parent-msg-body={};reply-thread-parent-msg-id={thread};reply-thread-parent-user-login={root_login}",
+        p.login,
+        p.display_name,
+        escape(&p.text),
+    );
+    let text = format!("@{} {text}", p.display_name);
+    drop(sent);
+    remember(id, login, display_name, &text, Some(thread));
+    (tags, text)
+}
 
 #[tokio::main]
 async fn main() {
@@ -102,6 +161,21 @@ async fn main() {
                         println!("received: {line}");
                         let (channel, text) = rest.split_once(' ').unwrap_or((rest, ""));
                         let text = text.strip_prefix(':').unwrap_or(text);
+                        let id = format!("own{}", fastrand::u32(..));
+                        let parent = line
+                            .strip_prefix('@')
+                            .and_then(|tags| tags.split(' ').next())
+                            .and_then(|tags| {
+                                tags.split(';')
+                                    .find_map(|t| t.strip_prefix("reply-parent-msg-id="))
+                            });
+                        let (reply_tags, text) = match parent {
+                            Some(parent) => reply_to(parent, &id, &nick, &nick, text),
+                            None => {
+                                remember(&id, &nick, &nick, text, None);
+                                (String::new(), text.to_owned())
+                            }
+                        };
                         let badges = if channel == nick { "broadcaster/1" } else { "" };
                         let _ = out_tx.send(format!(
                             "@badges={badges};mod=0 :tmi.twitch.tv USERSTATE #{channel}"
@@ -109,8 +183,7 @@ async fn main() {
                         let _ = chat_tx.send((
                             channel.to_owned(),
                             format!(
-                                "@badges={badges};color=#9ACD32;display-name={nick};id=own{};tmi-sent-ts={} :{nick}!{nick}@{nick}.tmi.twitch.tv PRIVMSG #{channel} :{text}",
-                                fastrand::u32(..),
+                                "@badges={badges};color=#9ACD32;display-name={nick};id={id};tmi-sent-ts={}{reply_tags} :{nick}!{nick}@{nick}.tmi.twitch.tv PRIVMSG #{channel} :{text}",
                                 now_ms()
                             ),
                         ));
@@ -169,11 +242,39 @@ async fn play(channel: String, nick: String, out: tokio::sync::mpsc::UnboundedSe
             11 => send(format!(
                 "@msg-id=slow_on :tmi.twitch.tv NOTICE #{channel} :This room is now in slow mode."
             )),
+            // A reply, then a reply to that reply: a thread of two.
+            6 | 8 => {
+                let id = format!("m{i}");
+                let (tags, text) = reply_to(&format!("m{}", i - 2), &id, &login, name, "agreed!");
+                send(format!(
+                    "@id={id};display-name={name};color={color};badges={badges};tmi-sent-ts={}{tags} :{login}!{login}@{login}.tmi.twitch.tv PRIVMSG #{channel} :{text}",
+                    now_ms()
+                ))
+            }
             _ => send(format!(
                 "@id=m{i};display-name={name};color={color};badges={badges};badge-info=subscriber/14;emotes={emotes};tmi-sent-ts={} :{login}!{login}@{login}.tmi.twitch.tv PRIVMSG #{channel} :{text}",
                 now_ms()
             )),
         };
+        // Chat messages that later ones can reply to.
+        match i % 13 {
+            7 => remember(
+                &format!("m{i}"),
+                "newviewer",
+                "NewViewer",
+                "hello everyone, first time here",
+                None,
+            ),
+            3 => remember(
+                &format!("m{i}"),
+                &login,
+                name,
+                &format!("@{nick} are you here?"),
+                None,
+            ),
+            0 | 2 | 4 => remember(&format!("m{i}"), &login, name, text, None),
+            _ => {}
+        }
         if !ok {
             return;
         }

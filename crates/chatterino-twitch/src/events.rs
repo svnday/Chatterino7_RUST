@@ -105,6 +105,10 @@ impl EmoteRange {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplyParent {
     pub message_id: String,
+    /// `reply-thread-parent-msg-id`: the thread's first message.
+    pub thread_id: Option<String>,
+    /// `reply-parent-user-id`.
+    pub user_id: Option<String>,
     pub user_login: String,
     pub display_name: String,
     pub text: String,
@@ -321,6 +325,8 @@ fn parse_chat_message(msg: &IrcMessage) -> Option<ChatMessage> {
 
     let reply_parent = tag(msg, "reply-parent-msg-id").map(|message_id| ReplyParent {
         message_id,
+        thread_id: tag(msg, "reply-thread-parent-msg-id"),
+        user_id: tag(msg, "reply-parent-user-id"),
         user_login: tag(msg, "reply-parent-user-login").unwrap_or_default(),
         display_name: tag(msg, "reply-parent-display-name").unwrap_or_default(),
         text: msg
@@ -463,12 +469,14 @@ mod tests {
     #[test]
     fn parses_reply() {
         let TwitchEvent::Message(m) = event(
-            "@reply-parent-msg-id=p1;reply-parent-user-login=bob;reply-parent-display-name=Bob;reply-parent-msg-body=hi\\sthere :a!a@a PRIVMSG #c :@Bob hello",
+            "@reply-parent-msg-id=p1;reply-thread-parent-msg-id=r1;reply-parent-user-id=7;reply-parent-user-login=bob;reply-parent-display-name=Bob;reply-parent-msg-body=hi\\sthere :a!a@a PRIVMSG #c :@Bob hello",
         ) else {
             panic!("expected a chat message");
         };
         let parent = m.reply_parent.unwrap();
         assert_eq!(parent.message_id, "p1");
+        assert_eq!(parent.thread_id.as_deref(), Some("r1"));
+        assert_eq!(parent.user_id.as_deref(), Some("7"));
         assert_eq!(parent.text, "hi there");
     }
 

@@ -26,15 +26,16 @@ use eframe::egui::{self, Align2, FontId, Sense, vec2};
 use tokio::runtime::Handle;
 
 use crate::accounts::{self, Account};
-use crate::chat_view::{ChatAction, ChatView, theme_color as rgba};
+use crate::chat_view::{ChatAction, ChatView, ReplyViewOptions, theme_color as rgba};
 use crate::crash::LastRunCrashDialog;
 use crate::emotes::EmoteLoader;
 use crate::fonts::{self, FontSettings};
 use crate::images::ImageStore;
+use crate::reply_thread_popup::{PopupContext, PopupEvent, ReplyThreadPopups};
 use crate::search_popup::{SearchPopups, Source};
 use crate::settings_dialog::view::PageContext;
 use crate::settings_dialog::{Preference, SettingsDialog};
-use crate::split_input::{CompletionInput, InputAction, SplitInput};
+use crate::split_input::{CompletionInput, InputAction, ReplyTarget, SplitInput};
 use crate::twitch_services::TwitchServices;
 use crate::user_card::{CardAction, CardEnv, UserCards};
 use chatterino_core::highlights::HighlightSettings;
@@ -51,6 +52,9 @@ const OLD_IGNORE_PHRASES_KEY: &str = "ignore/phrases";
 const WINDOW_LAYOUT_FILENAME: &str = "window-layout.json";
 const HEADER_HEIGHT: f32 = 26.0;
 const INPUT_HEIGHT: f32 = 30.0;
+/// Extra room for the "Replying to" bar (`scaledMaxHeight` grows from
+/// 150 to 250 while replying).
+const REPLY_BAR_HEIGHT: f32 = 48.0;
 
 /// What we keep in eframe's storage. The token itself is in the keychain.
 /// `channels` and `selected` are from before splits, and only read once
@@ -335,6 +339,8 @@ pub struct ChatterinoApp {
     user_cards: UserCards,
     /// Open `SearchPopup`s.
     search_popups: SearchPopups,
+    /// Open `ReplyThreadPopup`s.
+    thread_popups: ReplyThreadPopups,
     theme: Theme,
     themes: Vec<ThemeDescriptor>,
     /// Set while `/c2-theme-autoreload` is on.
@@ -472,6 +478,7 @@ impl ChatterinoApp {
             settings_dialog: SettingsDialog::default(),
             user_cards,
             search_popups: SearchPopups::default(),
+            thread_popups: ReplyThreadPopups::default(),
             helix,
             services,
             theme: Theme::default(),
@@ -1143,7 +1150,9 @@ impl ChatterinoApp {
     /// Ported from `SplitInput::handleSendMessage`: runs commands, sends
     /// the result and records the typed text in the split's input history.
     fn handle_send_message(&mut self, split: SplitId, channel_name: &str, keep_input: bool) {
-        let message = self.inputs.entry(split).or_default().message();
+        let input = self.inputs.entry(split).or_default();
+        let message = input.message();
+        let reply_to = input.reply_target().map(|r| r.id.clone());
         let env = self.command_env(channel_name);
         let send = match self.commands.exec_command(&message, &env, false) {
             Execution::Send(text) => text,
@@ -1156,11 +1165,41 @@ impl ChatterinoApp {
                 },
             ),
         };
-        self.send_message(channel_name, &send);
+        // A reply goes to its target (`TwitchChannel::sendReply`).
+        self.send_reply(channel_name, &send, reply_to.as_deref());
         self.inputs
             .entry(split)
             .or_default()
             .post_message_send(&message, keep_input);
+    }
+
+    /// Sends what a reply thread popup's box holds as a reply to the
+    /// thread (`ReplyThreadPopup`'s `SplitInput::handleSendMessage`).
+    fn handle_thread_popup_send(&mut self, popup: u64, keep_input: bool) {
+        let Some((input, split, channel)) = self.thread_popups.input_mut(popup) else {
+            return;
+        };
+        let channel_name = channel.to_owned();
+        let message = input.message();
+        let Some(reply_to) = input.reply_target().map(|r| r.id.clone()) else {
+            return;
+        };
+        let env = self.command_env(&channel_name);
+        let send = match self.commands.exec_command(&message, &env, false) {
+            Execution::Send(text) => text,
+            Execution::Builtin { command, words } => command(
+                self,
+                &CommandContext {
+                    words,
+                    channel: channel_name.clone(),
+                    split,
+                },
+            ),
+        };
+        self.send_reply(&channel_name, &send, Some(&reply_to));
+        if let Some((input, ..)) = self.thread_popups.input_mut(popup) {
+            input.post_message_send(&message, keep_input);
+        }
     }
 
     /// Ported from `TwitchChannel::sendMessage` and
@@ -1185,6 +1224,12 @@ impl ChatterinoApp {
     }
 
     fn send_message(&mut self, channel_name: &str, message: &str) {
+        self.send_reply(channel_name, message, None);
+    }
+
+    /// `sendMessage`, or `sendReply` when `reply_to` is a message id: the
+    /// same checks, then the message goes out with `reply-parent-msg-id`.
+    pub(crate) fn send_reply(&mut self, channel_name: &str, message: &str, reply_to: Option<&str>) {
         let Some(channel) = self.state.channel_mut(channel_name) else {
             return;
         };
@@ -1218,7 +1263,11 @@ impl ChatterinoApp {
             }
             Err(SendRefused::Quiet) => return,
         }
-        match self.client.send_message(&channel.name, &text) {
+        let sent = match reply_to {
+            Some(parent) => self.client.reply(&channel.name, parent, &text),
+            None => self.client.send_message(&channel.name, &text),
+        };
+        match sent {
             Ok(()) => channel.last_sent_message = text,
             Err(err) => channel.push(Message::system(&format!("Could not send: {err}"))),
         }
@@ -1414,6 +1463,124 @@ impl ChatterinoApp {
     }
 
     /// What a click in a split's messages asked for.
+    /// The channel name a split shows.
+    fn split_channel(&self, split: SplitId) -> Option<String> {
+        self.find_split(split).and_then(split_channel_name)
+    }
+
+    /// `ChannelView::setInputReply`: the split's box replies to the
+    /// message `id`, from the channel or a thread that keeps it.
+    fn set_input_reply(&mut self, split: SplitId, id: &str) {
+        let Some(name) = self.split_channel(split) else {
+            return;
+        };
+        let Some(channel) = self.state.channel(&name) else {
+            return;
+        };
+        let message = channel
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.id.as_deref() == Some(id))
+            .or_else(|| channel.threads.get(id).map(|t| &*t.root));
+        let Some(target) = message.and_then(ReplyTarget::new) else {
+            return;
+        };
+        let input = self.inputs.entry(split).or_default();
+        input.set_reply(&self.ctx, Some(target));
+        input.focus(&self.ctx);
+    }
+
+    /// `selectReplyTarget`: Ctrl+Up / Ctrl+Down walk the replyable
+    /// messages (`ChannelView::navigateReplyTarget`).
+    fn navigate_reply_target(&mut self, split: SplitId, older: bool) {
+        let Some(name) = self.split_channel(split) else {
+            return;
+        };
+        let Some(channel) = self.state.channel(&name) else {
+            return;
+        };
+        if channel.is_special() {
+            return;
+        }
+        let input = self.inputs.entry(split).or_default();
+        let current = input.reply_target().map(|r| r.id.clone());
+        let target = chatterino_core::threads::find_reply_target(
+            channel.messages.iter(),
+            current.as_deref(),
+            older,
+            |m| channel.thread_of(m).map(|t| &*t.root),
+        )
+        .and_then(ReplyTarget::new);
+        match target {
+            Some(target) => input.set_reply(&self.ctx, Some(target)),
+            None if !older && current.is_some() => input.set_reply(&self.ctx, None),
+            None => {}
+        }
+    }
+
+    /// `ChannelView::showReplyThreadPopup`.
+    fn show_reply_thread_popup(&mut self, split: SplitId, root_id: &str) {
+        let Some(name) = self.split_channel(split) else {
+            return;
+        };
+        let Some(channel) = self.state.channel(&name) else {
+            return;
+        };
+        if let Some(thread) = channel.threads.get(root_id) {
+            self.thread_popups.open(split, &name, &thread.root);
+        }
+    }
+
+    /// Draws the reply thread popups and does what they ask.
+    fn thread_popups_ui(&mut self, ctx: &egui::Context) {
+        let state = &self.state;
+        let channel_of = |name: &str| state.channel(name);
+        let events = self.thread_popups.show(
+            ctx,
+            PopupContext {
+                channel_of: &channel_of,
+                commands: &self.command_items,
+                completion: completion_settings(&self.settings),
+                images: &mut self.images,
+                favourites: &mut self.favourite_emotes,
+                badges: &self.emotes.badges,
+                badge_generation: self.emotes.badge_generation,
+                login: self.account.as_ref().map(|a| a.login.as_str()),
+                subscribe_checkbox: state
+                    .highlight_settings()
+                    .subscribed_thread_highlight_enabled(),
+                auto_close: self.settings.get(&keys::AUTO_CLOSE_THREAD_POPUP),
+                replies: reply_view_options(&self.settings),
+            },
+        );
+        for event in events {
+            match event {
+                PopupEvent::Chat { split, action } => self.chat_action(split, action),
+                PopupEvent::Send { popup, keep_input } => {
+                    self.handle_thread_popup_send(popup, keep_input);
+                }
+                PopupEvent::Subscribe {
+                    channel,
+                    root,
+                    subscribed,
+                } => {
+                    if let Some(thread) = self
+                        .state
+                        .channel_mut(&channel)
+                        .and_then(|c| c.get_or_create_thread(&root))
+                    {
+                        if subscribed {
+                            thread.mark_subscribed();
+                        } else {
+                            thread.mark_unsubscribed();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn chat_action(&mut self, split: SplitId, action: ChatAction) {
         match action {
             ChatAction::OpenUserCard { user, channel } => {
@@ -1428,6 +1595,8 @@ impl ChatterinoApp {
                 };
                 self.user_cards.open(&user, &channel, split, &env);
             }
+            ChatAction::Reply { message_id } => self.set_input_reply(split, &message_id),
+            ChatAction::ViewThread { root_id } => self.show_reply_thread_popup(split, &root_id),
             ChatAction::Mention(user) => {
                 // formatUserMention with mentionUsersWithComma (on by
                 // default): a comma when the mention is the first word.
@@ -1957,8 +2126,14 @@ impl ChatterinoApp {
         };
 
         // Input (`SplitInput`).
+        let input_height = INPUT_HEIGHT
+            + if self.inputs.get(&id).is_some_and(SplitInput::has_reply_bar) {
+                REPLY_BAR_HEIGHT
+            } else {
+                0.0
+            };
         let input_rect = egui::Rect::from_min_max(
-            egui::pos2(rect.min.x + 4.0, rect.max.y - INPUT_HEIGHT + 3.0),
+            egui::pos2(rect.min.x + 4.0, rect.max.y - input_height + 3.0),
             egui::pos2(rect.max.x - 4.0, rect.max.y - 3.0),
         );
         let hint = if name.starts_with('/') {
@@ -1986,14 +2161,20 @@ impl ChatterinoApp {
         if input_ui.ctx().memory(|m| m.has_focus(input_id)) {
             self.focused = Some(id);
         }
-        if let Some(InputAction::Send { keep_input }) = send {
-            self.handle_send_message(id, &name, keep_input);
+        match send {
+            Some(InputAction::Send { keep_input }) => {
+                self.handle_send_message(id, &name, keep_input);
+            }
+            Some(InputAction::SelectReplyTarget { older }) => {
+                self.navigate_reply_target(id, older);
+            }
+            None => {}
         }
 
         // Messages.
         let chat_rect = egui::Rect::from_min_max(
             egui::pos2(rect.min.x, body_top),
-            egui::pos2(rect.max.x, rect.max.y - INPUT_HEIGHT),
+            egui::pos2(rect.max.x, rect.max.y - input_height),
         );
         if let Some(channel) = self.state.channel(&name) {
             let mut chat_ui = ui.new_child(
@@ -2176,6 +2357,17 @@ impl eframe::App for ChatterinoApp {
         self.chat_view.bold_usernames = self.settings.get(&keys::BOLD_USERNAMES);
         self.search_popups
             .set_fade_history(self.chat_view.fade_history);
+        self.thread_popups
+            .set_fade_history(self.chat_view.fade_history);
+        self.chat_view
+            .set_reply_options(reply_view_options(&self.settings));
+        self.state.replies = chatterino_core::threads::ReplyOptions {
+            strip_reply_mention: self.settings.get(&keys::STRIP_REPLY_MENTION),
+            hide_reply_context: self.settings.get(&keys::HIDE_REPLY_CONTEXT),
+            auto_sub_to_participated_threads: self
+                .settings
+                .get(&keys::AUTO_SUB_TO_PARTICIPATED_THREADS),
+        };
         self.state.moderation = moderation_options(&self.settings);
         if let Some(dialog) = &self.crash_dialog
             && !dialog.show(&self.ctx)
@@ -2284,6 +2476,7 @@ impl eframe::App for ChatterinoApp {
             .show(ui, |ui| self.split_container(ui));
         self.user_cards_ui(&ctx);
         self.search_popups_ui(&ctx);
+        self.thread_popups_ui(&ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -2511,6 +2704,17 @@ fn format_duration_exact(secs: u64) -> String {
         return format!("{hours}h");
     }
     format!("{}d", hours / 24)
+}
+
+/// How views show replies and what right-clicking a username does.
+fn reply_view_options(settings: &Settings) -> ReplyViewOptions {
+    ReplyViewOptions {
+        hide_reply_context: settings.get(&keys::HIDE_REPLY_CONTEXT),
+        show_reply_button: settings.get(&keys::SHOW_REPLY_BUTTON),
+        right_click: settings.get(&keys::USERNAME_RIGHT_CLICK_BEHAVIOR),
+        right_click_with_modifier: settings.get(&keys::USERNAME_RIGHT_CLICK_MODIFIER_BEHAVIOR),
+        right_click_modifier: settings.get(&keys::USERNAME_RIGHT_CLICK_MODIFIER),
+    }
 }
 
 /// The autocompletion settings (`/behaviour/autocompletion/...`).

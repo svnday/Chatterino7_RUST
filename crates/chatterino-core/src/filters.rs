@@ -1156,7 +1156,7 @@ impl Context for MessageContext<'_> {
             "flags.elevated_message" | "flags.hype_chat" => Value::Bool(false),
             "flags.cheer_message" => Value::Bool(m.bits > 0),
             "flags.whisper" => Value::Bool(t.received_whisper || m.whisper_to.is_some()),
-            "flags.reply" => Value::Bool(m.reply_to.is_some()),
+            "flags.reply" => Value::Bool(m.reply.is_some()),
             "flags.automod" => Value::Bool(t.automod),
             "flags.restricted" | "flags.monitored" => Value::Bool(t.low_trust),
             "flags.shared" | "flags.similar" => Value::Bool(false),

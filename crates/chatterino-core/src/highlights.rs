@@ -664,6 +664,16 @@ pub struct HighlightSettings {
     pub blacklist: Vec<BlacklistUser>,
 }
 
+impl HighlightSettings {
+    /// `HighlightController::isSubscribedThreadHighlightEnabled`: the
+    /// "Subscribed thread" highlight is on.
+    pub fn subscribed_thread_highlight_enabled(&self) -> bool {
+        self.highlights
+            .iter()
+            .any(|h| h.is_enabled() && matches!(h.kind, Kind::SubscribedThread))
+    }
+}
+
 impl Default for HighlightSettings {
     fn default() -> Self {
         Self {

@@ -26,6 +26,7 @@ pub mod search;
 pub mod send;
 pub mod split_header;
 pub mod theme;
+pub mod threads;
 pub mod words;
 
 use std::collections::VecDeque;
@@ -68,6 +69,8 @@ pub struct Highlighter<'a> {
     pub login: Option<&'a str>,
     /// How timeouts and deletions are shown.
     pub moderation: moderation::ModerationOptions,
+    /// How replies are built.
+    pub replies: threads::ReplyOptions,
 }
 
 /// A message that triggered a highlight (`HighlightAlert`): what to play
@@ -184,6 +187,8 @@ pub struct Channel {
     pub history: recent_messages::HistoryState,
     /// Name colors of users seen here (`ChannelChatters::getUserColor`).
     pub user_colors: std::collections::HashMap<String, Rgb>,
+    /// Reply threads by root message id (`TwitchChannel::threads_`).
+    pub threads: std::collections::HashMap<String, threads::MessageThread>,
     /// Numbers messages so views can cache their layout. Appended
     /// messages count up from `FIRST_SEQ`; history added at the start
     /// counts down from it, so the front always has the lowest number.
@@ -217,6 +222,7 @@ impl Channel {
             live: live::LiveState::default(),
             history: recent_messages::HistoryState::default(),
             user_colors: std::collections::HashMap::new(),
+            threads: std::collections::HashMap::new(),
             next_seq: FIRST_SEQ,
             prev_seq: FIRST_SEQ,
             limit: limit.max(1),
@@ -233,10 +239,120 @@ impl Channel {
         }
         message.seq = self.next_seq;
         self.next_seq += 1;
-        if self.messages.len() == self.limit {
-            self.messages.pop_front();
+        if self.messages.len() == self.limit
+            && let Some(removed) = self.messages.pop_front()
+        {
+            self.message_removed_from_start(&removed);
         }
         self.messages.push_back(message);
+    }
+
+    /// The thread a reply belongs to, by root id: the known thread, or a
+    /// new one when its root is still here (`IrcMessageHandler`'s reply
+    /// handling).
+    fn reply_thread(&mut self, m: &ChatMessage, h: &Highlighter<'_>) -> Option<String> {
+        let id = m.reply_parent.as_ref()?.thread_id.clone()?;
+        if !self.threads.contains_key(&id) {
+            let root = self
+                .messages
+                .iter()
+                .rev()
+                .find(|r| r.id.as_deref() == Some(&id))?;
+            self.threads
+                .insert(id.clone(), threads::MessageThread::new(root.clone()));
+        }
+        let thread = self.threads.get_mut(&id)?;
+        threads::check_thread_subscription(h.replies, h.login, m, thread);
+        Some(id)
+    }
+
+    /// The reply context: the parent from its thread or this channel, or
+    /// only what the tags say (`MessageBuilder::parseThread`).
+    fn reply_context(
+        &self,
+        m: &ChatMessage,
+        thread: Option<&str>,
+        h: &Highlighter<'_>,
+    ) -> Option<threads::Reply> {
+        let p = m.reply_parent.as_ref()?;
+        if let Some(thread) = thread.and_then(|t| self.threads.get(t)) {
+            let parent = if p.thread_id.as_deref() == Some(p.message_id.as_str()) {
+                None
+            } else if let Some(t) = self.threads.get(&p.message_id) {
+                Some(&*t.root)
+            } else {
+                self.messages
+                    .iter()
+                    .rev()
+                    .find(|r| r.id.as_deref() == Some(p.message_id.as_str()))
+            };
+            let shown = parent.unwrap_or(&thread.root);
+            return Some(threads::Reply::from_message(
+                &thread.root_id,
+                &p.message_id,
+                shown,
+            ));
+        }
+        let blocked = h.ignores.is_ignored(&IgnoreParams {
+            message: &m.text,
+            user_id: p.user_id.as_deref().unwrap_or_default(),
+            is_mod: self.is_mod,
+            is_broadcaster: self.is_broadcaster(),
+            ..IgnoreParams::default()
+        });
+        threads::Reply::from_tags(m, blocked)
+    }
+
+    /// `TwitchChannel::getOrCreateThread`.
+    pub fn get_or_create_thread(&mut self, root: &Message) -> Option<&mut threads::MessageThread> {
+        let id = root.id.clone()?;
+        Some(
+            self.threads
+                .entry(id)
+                .or_insert_with(|| threads::MessageThread::new(root.clone())),
+        )
+    }
+
+    /// The thread a message is a reply in.
+    pub fn thread_of(&self, msg: &Message) -> Option<&threads::MessageThread> {
+        self.threads.get(msg.reply.as_ref()?.thread.as_ref()?)
+    }
+
+    /// `TwitchChannel::messageRemovedFromStart`: a thread goes once its
+    /// last reply has scrolled out.
+    fn message_removed_from_start(&mut self, removed: &Message) {
+        if let Some(id) = removed.reply.as_ref().and_then(|r| r.thread.as_deref())
+            && self.thread_replies(id).next().is_none()
+        {
+            self.threads.remove(id);
+        }
+    }
+
+    /// A thread's replies still in the channel (`MessageThread::replies`).
+    pub fn thread_replies<'a>(&'a self, root_id: &'a str) -> impl Iterator<Item = &'a Message> {
+        self.messages.iter().filter(move |m| {
+            m.reply
+                .as_ref()
+                .and_then(|r| r.thread.as_deref())
+                .is_some_and(|t| t == root_id)
+        })
+    }
+
+    /// Finds the threads of replies added from history, whose roots came
+    /// with them.
+    pub fn index_threads(&mut self) {
+        let mut found = Vec::new();
+        for m in &self.messages {
+            if let Some(id) = m.reply.as_ref().and_then(|r| r.thread.as_deref())
+                && !self.threads.contains_key(id)
+                && let Some(root) = self.messages.iter().find(|r| r.id.as_deref() == Some(id))
+            {
+                found.push(root.clone());
+            }
+        }
+        for root in found {
+            self.get_or_create_thread(&root);
+        }
     }
 
     /// `MessageBuilder::isIgnored`.
@@ -279,6 +395,7 @@ impl Channel {
             ignores: &ignores,
             login: None,
             moderation: moderation::ModerationOptions::default(),
+            replies: threads::ReplyOptions::default(),
         };
         self.apply_highlighted(event, &highlighter, &mut Vec::new())
     }
@@ -296,15 +413,17 @@ impl Channel {
                 if self.is_ignored(highlighter.ignores, m) {
                     return false;
                 }
-                let m = &process_ignores(highlighter.ignores, m);
+                let mut m = process_ignores(highlighter.ignores, m);
+                threads::strip_leading_reply_mention(highlighter.replies, &mut m);
+                let m = &m;
+                let thread = self.reply_thread(m, highlighter);
                 let mut msg = Message::from_chat(m, &self.emotes, &self.global_emotes);
-                highlighter.apply(
-                    &mut msg,
-                    &m.text,
-                    chat_traits(m),
-                    self.live.status.live,
-                    alerts,
-                );
+                let mut traits = chat_traits(m);
+                msg.reply = self.reply_context(m, thread.as_deref(), highlighter);
+                if let Some(t) = thread.as_deref().and_then(|t| self.threads.get(t)) {
+                    traits.subscribed_thread = t.subscribed();
+                }
+                highlighter.apply(&mut msg, &m.text, traits, self.live.status.live, alerts);
                 self.push(msg);
                 // IrcMessageHandler: chan->addRecentChatter(msg->displayName)
                 self.chatters.add_recent_chatter(&m.display_name);
@@ -481,6 +600,8 @@ pub struct ChatState {
     ignores: IgnoreSettings,
     /// How timeouts and deletions are shown (from the settings).
     pub moderation: moderation::ModerationOptions,
+    /// How replies are built (from the settings).
+    pub replies: threads::ReplyOptions,
 }
 
 impl Default for ChatState {
@@ -501,6 +622,7 @@ impl Default for ChatState {
             highlights: HighlightController::new(&HighlightSettings::default(), None),
             ignores: IgnoreSettings::default(),
             moderation: moderation::ModerationOptions::default(),
+            replies: threads::ReplyOptions::default(),
         }
     }
 }
@@ -652,6 +774,7 @@ impl ChatState {
                     ignores: &self.ignores,
                     login: self.login.as_deref(),
                     moderation: self.moderation,
+                    replies: self.replies,
                 };
                 let mut mentions = Vec::new();
                 for channel in &mut self.channels {
@@ -707,6 +830,7 @@ impl ChatState {
             ignores: &self.ignores,
             login: self.login.as_deref(),
             moderation: self.moderation,
+            replies: self.replies,
         };
         let traits = MessageTraits {
             received_whisper: true,

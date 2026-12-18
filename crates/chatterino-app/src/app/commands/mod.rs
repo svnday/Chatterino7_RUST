@@ -7,6 +7,7 @@
 
 mod misc;
 mod moderation;
+mod reply;
 
 use std::path::PathBuf;
 
@@ -47,6 +48,7 @@ pub fn register_builtins(commands: &mut Commands) {
     commands.register("/raw", misc::send_raw_message);
     #[cfg(debug_assertions)]
     commands.register("/fakemsg", misc::inject_fake_message);
+    commands.register("/reply", reply::send_reply);
     commands.register("/copy", misc::copy_to_clipboard);
     commands.register("/mod", moderation::add_moderator);
     commands.register("/unmod", moderation::remove_moderator);
