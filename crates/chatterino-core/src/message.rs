@@ -19,6 +19,23 @@ pub enum MessageKind {
     System,
 }
 
+/// What a notice header introduces (`AnnouncementHeader`,
+/// `SubscriptionHeader`, `WatchStreakHeader`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderKind {
+    Announcement,
+    Subscription,
+    WatchStreak,
+}
+
+/// The lines above a message with a notice, e.g. "Bob subscribed for 3
+/// months" over the sub message. Hidden by the "show header" settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Header {
+    pub kind: HeaderKind,
+    pub words: Vec<Word>,
+}
+
 /// A message ready to display.
 ///
 /// Stored compactly, since channels keep thousands: names, logins, user
@@ -104,6 +121,9 @@ pub struct Message {
     /// Message flags from tags (`Subscription`, `FirstMessage`, ...), as
     /// given to the highlight checks; read by filters.
     pub traits: MessageTraits,
+    /// The notice header (sub, announcement, watch streak) above the
+    /// message, if it has one.
+    pub header: Option<Box<Header>>,
 }
 
 impl Message {
@@ -187,6 +207,7 @@ impl Message {
             bits: m.bits.map_or(0, |b| i32::try_from(b).unwrap_or(i32::MAX)),
             reward_id: m.custom_reward_id.as_deref().map(Into::into),
             traits: MessageTraits::default(),
+            header: None,
         }
     }
 
@@ -251,6 +272,7 @@ impl Message {
             bits: 0,
             reward_id: None,
             traits: MessageTraits::default(),
+            header: None,
         }
     }
 }
