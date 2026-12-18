@@ -361,6 +361,7 @@ pub struct ChatterinoApp {
     search_popups: SearchPopups,
     /// Open chatter lists.
     chatter_lists: crate::chatter_list::ChatterListPopups,
+    followed_channels: crate::followed_channels::FollowedChannelsWindow,
     /// Open `ReplyThreadPopup`s.
     thread_popups: ReplyThreadPopups,
     theme: Theme,
@@ -518,6 +519,7 @@ impl ChatterinoApp {
             user_cards,
             search_popups: SearchPopups::default(),
             chatter_lists: Default::default(),
+            followed_channels: Default::default(),
             thread_popups: ReplyThreadPopups::default(),
             helix,
             services,
@@ -1045,6 +1047,7 @@ impl ChatterinoApp {
             for action in window_hotkeys::pressed(ctx, &self.window_hotkeys) {
                 match action {
                     WindowAction::OpenQuickSwitcher => self.quick_switcher.open(),
+                    WindowAction::OpenFollowedChannels => self.followed_channels.toggle(),
                     WindowAction::OpenTab(target) => self.open_tab_by(&target),
                     WindowAction::HistoryBack => self.select_history(false),
                     WindowAction::HistoryForward => self.select_history(true),
@@ -1647,6 +1650,28 @@ impl ChatterinoApp {
                     user: open.user,
                     channel: open.channel,
                 },
+            );
+        }
+    }
+
+    /// The followed channels window (`openFollowedChannels`).
+    fn followed_channels_ui(&mut self, ctx: &egui::Context) {
+        let custom_scheme = self.settings.get(&keys::CUSTOM_URI_SCHEME);
+        let env = crate::followed_channels::Env {
+            runtime: &self.runtime,
+            helix: &self.helix,
+            user_id: self.account.as_ref().map(|a| a.user_id.as_str()),
+            custom_scheme: &custom_scheme,
+        };
+        for action in self.followed_channels.show(ctx, &env) {
+            use crate::followed_channels::FollowedAction;
+            let (name, new_tab) = match action {
+                FollowedAction::OpenSplit(name) => (name, false),
+                FollowedAction::OpenTab(name) => (name, true),
+            };
+            self.chat_action(
+                self.focused.unwrap_or_default(),
+                ChatAction::OpenChannel { name, new_tab },
             );
         }
     }
@@ -3029,6 +3054,7 @@ impl eframe::App for ChatterinoApp {
         self.user_cards_ui(&ctx);
         self.search_popups_ui(&ctx);
         self.chatter_lists_ui(&ctx);
+        self.followed_channels_ui(&ctx);
         self.thread_popups_ui(&ctx);
         self.tab_switching_ui(&ctx);
     }

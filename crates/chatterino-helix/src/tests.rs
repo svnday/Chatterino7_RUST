@@ -228,6 +228,58 @@ async fn chatters_follow_the_cursor_until_the_limit() {
 }
 
 #[tokio::test]
+async fn followed_channels_follow_the_cursor() {
+    let (helix, seen) = helix(Box::new(|req| {
+        let body = if req.target.contains("after=p2") {
+            r#"{"data":[{"broadcaster_id":"2","broadcaster_login":"b","broadcaster_name":"B","followed_at":"x"}],"pagination":{}}"#
+        } else {
+            r#"{"data":[{"broadcaster_id":"1","broadcaster_login":"a","broadcaster_name":"A","followed_at":"x"}],"pagination":{"cursor":"p2"}}"#
+        };
+        (200, body.into())
+    }))
+    .await;
+    let all = helix.get_followed_channels("7").await.unwrap();
+    let logins: Vec<_> = all.iter().map(|c| c.broadcaster_login.as_str()).collect();
+    assert_eq!(logins, ["a", "b"]);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0].target, "/channels/followed?user_id=7&first=100");
+    assert_eq!(
+        seen[1].target,
+        "/channels/followed?user_id=7&first=100&after=p2"
+    );
+}
+
+#[tokio::test]
+async fn followed_streams_are_parsed_and_errors_forwarded() {
+    let (helix, seen) = helix(Box::new(|req| {
+        if req.target.contains("user_id=bad") {
+            error(401, "Missing scope: user:read:follows")
+        } else {
+            (
+                200,
+                r#"{"data":[{"user_id":"1","user_login":"a","user_name":"A","game_name":"G","title":"T","viewer_count":5,"started_at":"2026-01-01T00:00:00Z"}],"pagination":{}}"#.into(),
+            )
+        }
+    }))
+    .await;
+    let streams = helix.get_followed_streams("7").await.unwrap();
+    assert_eq!(streams.len(), 1);
+    assert_eq!(
+        (streams[0].viewer_count, streams[0].game_name.as_str()),
+        (5, "G")
+    );
+    assert_eq!(
+        seen.lock().unwrap()[0].target,
+        "/streams/followed?user_id=7&first=100"
+    );
+    let err = helix.get_followed_streams("bad").await.unwrap_err();
+    assert_eq!(
+        (err.kind, err.message.as_str()),
+        (ErrorKind::Forwarded, "Missing scope: user:read:follows")
+    );
+}
+
+#[tokio::test]
 async fn list_errors_are_classified_like_cpp() {
     let (helix, _) = helix(Box::new(|req| {
         if req.target.starts_with("/chat/chatters") {
