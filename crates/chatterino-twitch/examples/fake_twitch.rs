@@ -643,6 +643,60 @@ mod mirror {
         }
     }
 
+    /// Twitch PubSub: answers `LISTEN`s and `PING`s, and 20 s after the
+    /// first `pinned-chat-updates-v1` listen says the pin was removed.
+    async fn pubsub(ws: tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>) {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let (mut tx, mut rx) = ws.split();
+        let unpin = tokio::time::sleep(std::time::Duration::from_secs(86_400));
+        tokio::pin!(unpin);
+        let mut topic = None::<String>;
+        loop {
+            let text = tokio::select! {
+                frame = rx.next() => match frame {
+                    Some(Ok(Message::Text(text))) => text.to_string(),
+                    Some(Ok(_)) => continue,
+                    _ => return,
+                },
+                () = &mut unpin, if topic.is_some() => {
+                    let inner = r#"{"type":"unpin-message","data":{"id":"pin1"}}"#;
+                    let msg = serde_json::json!({
+                        "type": "MESSAGE",
+                        "data": {"topic": topic.take(), "message": inner},
+                    });
+                    println!("PubSub: unpin-message");
+                    if tx.send(Message::text(msg.to_string())).await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+            };
+            let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+            let reply = match json["type"].as_str() {
+                Some("PING") => serde_json::json!({"type": "PONG"}),
+                Some("LISTEN" | "UNLISTEN") => {
+                    if let Some(t) = json["data"]["topics"][0].as_str()
+                        && t.starts_with("pinned-chat-updates-v1.")
+                        && topic.is_none()
+                    {
+                        println!("PubSub: LISTEN {t}");
+                        topic = Some(t.to_owned());
+                        unpin.as_mut().reset(
+                            tokio::time::Instant::now() + std::time::Duration::from_secs(20),
+                        );
+                    }
+                    serde_json::json!({"type": "RESPONSE", "nonce": json["nonce"], "error": ""})
+                }
+                _ => continue,
+            };
+            if tx.send(Message::text(reply.to_string())).await.is_err() {
+                return;
+            }
+        }
+    }
+
     pub async fn serve() {
         let listener = TcpListener::bind("127.0.0.1:6681")
             .await
@@ -657,6 +711,13 @@ mod mirror {
                 // BTTV's and 7TV's live updates are websockets.
                 if let Ok(n) = tcp.peek(&mut buf).await {
                     let head = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                    if head.contains("upgrade: websocket") && head.contains("pubsub-edge.twitch.tv")
+                    {
+                        if let Ok(ws) = tokio_tungstenite::accept_async(tcp).await {
+                            pubsub(ws).await;
+                        }
+                        return;
+                    }
                     if head.contains("upgrade: websocket") {
                         let bttv = head.contains("sockets.betterttv.net");
                         if let Ok(ws) = tokio_tungstenite::accept_async(tcp).await {
