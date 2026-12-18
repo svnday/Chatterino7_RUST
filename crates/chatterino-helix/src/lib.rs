@@ -314,6 +314,37 @@ impl Helix {
         }
     }
 
+    /// `Helix::getFollowedChannel`: whether `user_id` follows
+    /// `broadcaster_id`.
+    /// <https://dev.twitch.tv/docs/api/reference#get-followed-channels>
+    ///
+    /// Errors forward Twitch's message.
+    pub async fn get_followed_channel(
+        &self,
+        user_id: &str,
+        broadcaster_id: &str,
+    ) -> Result<bool, Error> {
+        let response = self
+            .get(
+                "channels/followed",
+                &[("user_id", user_id), ("broadcaster_id", broadcaster_id)],
+            )
+            .await
+            .map_err(|f| f.into_error(|_, _| ErrorKind::Forwarded))?;
+        let data: Data<serde_json::Value> = response.json()?;
+        Ok(data.data.first().is_some_and(serde_json::Value::is_object))
+    }
+
+    /// `Helix::getChannelEmotes`: a channel's sub, bits and follower emotes.
+    /// <https://dev.twitch.tv/docs/api/reference#get-channel-emotes>
+    pub async fn get_channel_emotes(&self, broadcaster_id: &str) -> Result<Vec<UserEmote>, Error> {
+        let response = self
+            .get("chat/emotes", &[("broadcaster_id", broadcaster_id)])
+            .await
+            .map_err(|f| f.into_error(|_, _| ErrorKind::Unknown))?;
+        Ok(response.json::<Data<UserEmote>>()?.data)
+    }
+
     /// `Helix::blockUser`. The C++ reports any failure the same way.
     /// <https://dev.twitch.tv/docs/api/reference#block-user>
     pub async fn block_user(&self, target_user_id: &str) -> Result<(), Error> {

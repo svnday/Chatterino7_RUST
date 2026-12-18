@@ -125,10 +125,17 @@ enum Update {
     /// Forget what belonged to the previous account: its Twitch emotes and
     /// the users it whispered with (`TwitchAccount::whisperUsers_`).
     AccountChanged,
-    /// The account's Twitch emotes, name to ID (`reloadEmotes`).
+    /// A channel's follower emotes (`refreshTwitchChannelEmotes`); `None`
+    /// when loading them failed.
+    FollowerEmotes {
+        for_user: String,
+        room_id: String,
+        emotes: Option<EmoteMap>,
+    },
+    /// The account's Twitch emotes and sets (`reloadEmotes`).
     OwnTwitchEmotes {
         for_user: String,
-        emotes: std::collections::HashMap<String, String>,
+        emotes: chatterino_core::own_emotes::OwnTwitchEmotes,
     },
     /// The account's blocked users (`TwitchAccount::loadBlocks`),
     /// replacing the ones known.
@@ -205,6 +212,8 @@ pub struct TwitchServices {
     next_immediate: Instant,
     /// Room IDs whose cheermotes were asked for.
     cheers_requested: HashSet<String>,
+    /// Rooms whose follower emotes were asked for, for the current account.
+    followers_requested: HashSet<String>,
     notifications: chatterino_core::notifications::Notifications,
     notify: chatterino_core::notifications::NotifyOptions,
     next_fake: Instant,
@@ -277,6 +286,7 @@ impl TwitchServices {
             next_refresh: now + REFRESH_INTERVAL,
             next_immediate: now + IMMEDIATE_REQUEST_INTERVAL,
             cheers_requested: HashSet::new(),
+            followers_requested: HashSet::new(),
             notifications: Default::default(),
             notify: Default::default(),
             next_fake: now,
@@ -348,6 +358,7 @@ impl TwitchServices {
             self.load_blocks();
             // The emotes and whisper users belong to the account.
             let _ = self.tx.send(Update::AccountChanged);
+            self.followers_requested.clear();
             self.load_own_emotes();
             self.seventv_me = None;
             self.next_seventv_activity.clear();
@@ -355,8 +366,8 @@ impl TwitchServices {
         }
     }
 
-    /// `TwitchAccount::reloadEmotes`, on every account change. The first
-    /// emote with a name wins, like its `try_emplace`.
+    /// `TwitchAccount::reloadEmotes`, on every account change, with the
+    /// sub and bits set owners' names (`TwitchUsers::resolveID`).
     fn load_own_emotes(&self) {
         if self.user_id.is_empty() {
             return;
@@ -366,11 +377,36 @@ impl TwitchServices {
         self.runtime.spawn(async move {
             match helix.get_user_emotes(&for_user).await {
                 Ok(list) => {
-                    let mut emotes = std::collections::HashMap::with_capacity(list.len());
-                    for e in list {
-                        let name = chatterino_providers::twitch::clean_up_emote_code(&e.name);
-                        emotes.entry(name).or_insert(e.id);
+                    use chatterino_core::own_emotes::OwnTwitchEmotes;
+                    let mut names = std::collections::HashMap::new();
+                    // The emotes first, with "Twitch" titles until the owners'
+                    // names arrive (`resolveID` is lazy in C++ too).
+                    let _ = tx.send(Update::OwnTwitchEmotes {
+                        for_user: for_user.clone(),
+                        emotes: OwnTwitchEmotes::build(&list, &names),
+                    });
+                    ctx.request_repaint();
+                    let ids = OwnTwitchEmotes::owner_ids(&list);
+                    // Helix takes at most 100 IDs per request.
+                    for chunk in ids.chunks(100) {
+                        let chunk: Vec<&str> = chunk.iter().map(String::as_str).collect();
+                        for attempt in 0..3 {
+                            match helix.fetch_users(&chunk, &[]).await {
+                                Ok(users) => {
+                                    names.extend(users.into_iter().map(|u| (u.id, u.login)));
+                                    break;
+                                }
+                                Err(err) => {
+                                    tracing::warn!(%err, attempt, "Failed to resolve emote owners");
+                                    tokio::time::sleep(Duration::from_secs(2 << attempt)).await;
+                                }
+                            }
+                        }
                     }
+                    if names.is_empty() {
+                        return;
+                    }
+                    let emotes = OwnTwitchEmotes::build(&list, &names);
                     let _ = tx.send(Update::OwnTwitchEmotes { for_user, emotes });
                     ctx.request_repaint();
                 }
@@ -603,6 +639,9 @@ impl TwitchServices {
             },
         );
         self.immediate.insert(room_id.to_owned());
+        // A reopened channel loads these again.
+        self.cheers_requested.remove(room_id);
+        self.followers_requested.remove(room_id);
         if let Some(bttv) = &self.bttv {
             bttv.join_channel(room_id, &self.user_id);
         }
@@ -682,6 +721,43 @@ impl TwitchServices {
                 }
                 Err(err) => tracing::debug!(%err, "failed to get cheermotes"),
             }
+        });
+    }
+
+    /// `TwitchChannel::refreshTwitchChannelEmotes`: the channel's follower
+    /// emotes, if the account follows it. Whether the account is
+    /// subscribed instead is checked when they arrive.
+    fn refresh_follower_emotes(&mut self, room_id: String) {
+        self.followers_requested.insert(room_id.clone());
+        let (helix, tx, ctx) = (self.helix.clone(), self.tx.clone(), self.ctx.clone());
+        let for_user = self.user_id.clone();
+        self.runtime.spawn(async move {
+            match helix.get_followed_channel(&for_user, &room_id).await {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(err) => {
+                    tracing::warn!(%err, "Failed to get following status");
+                    return;
+                }
+            }
+            let emotes = match helix.get_channel_emotes(&room_id).await {
+                Ok(list) => Some(
+                    list.iter()
+                        .filter(|e| e.emote_type == "follower")
+                        .map(|e| {
+                            let emote = chatterino_providers::twitch::emote(&e.id, &e.name);
+                            (emote.name.clone(), std::sync::Arc::new(emote))
+                        })
+                        .collect(),
+                ),
+                Err(_) => None,
+            };
+            let _ = tx.send(Update::FollowerEmotes {
+                for_user,
+                room_id,
+                emotes,
+            });
+            ctx.request_repaint();
         });
     }
 
@@ -830,6 +906,29 @@ impl TwitchServices {
                 self.refresh_cheers(room_id);
             }
         }
+        self.followers_requested
+            .retain(|id| self.live.contains_key(id));
+        if self.helix.has_credentials() && !self.user_id.is_empty() {
+            let missing: Vec<String> = self
+                .live
+                .keys()
+                .filter(|id| !self.followers_requested.contains(*id))
+                .cloned()
+                .collect();
+            for room_id in missing {
+                // Subscribed: the follower emotes are in the account's
+                // sub set already, so nothing is requested.
+                if state
+                    .own_twitch_emotes
+                    .read()
+                    .is_ok_and(|own| own.has_sub_set(&room_id))
+                {
+                    self.followers_requested.insert(room_id);
+                    continue;
+                }
+                self.refresh_follower_emotes(room_id);
+            }
+        }
         if now >= self.next_fake {
             self.fetch_fake_channels(state, now);
         }
@@ -961,13 +1060,51 @@ impl TwitchServices {
                 target_login,
                 text,
             } => state.add_sent_whisper(&sender, &target, &target_login, &text),
+            Update::FollowerEmotes {
+                for_user,
+                room_id,
+                emotes,
+            } => {
+                let subscribed = state
+                    .own_twitch_emotes
+                    .read()
+                    .is_ok_and(|own| own.has_sub_set(&room_id));
+                if for_user == self.user_id
+                    && let Some(live) = self.live.get(&room_id)
+                    && let Some(channel) = state.channel_mut(&live.channel)
+                {
+                    match emotes {
+                        Some(_) if subscribed => channel.follower_emotes.clear(),
+                        Some(emotes) => channel.follower_emotes = emotes,
+                        None if !subscribed => channel.push(chatterino_core::Message::system(
+                            "Failed to load follower emotes.",
+                        )),
+                        None => {}
+                    }
+                }
+            }
             Update::AccountChanged => {
-                state.own_twitch_emotes = std::sync::Arc::default();
+                for channel in &mut state.channels {
+                    channel.follower_emotes.clear();
+                }
+                if let Ok(mut own) = state.own_twitch_emotes.write() {
+                    *own = Default::default();
+                }
                 state.whispers.chatters = Default::default();
             }
             Update::OwnTwitchEmotes { for_user, emotes } => {
-                if for_user == self.user_id {
-                    state.own_twitch_emotes = std::sync::Arc::new(emotes);
+                if for_user == self.user_id
+                    && let Ok(mut own) = state.own_twitch_emotes.write()
+                {
+                    // emotesReloaded: drop the follower emotes of channels
+                    // the account is now subscribed to.
+                    for channel in &mut state.channels {
+                        let room = channel.room_state.room_id.as_deref().unwrap_or_default();
+                        if emotes.has_sub_set(room) {
+                            channel.follower_emotes.clear();
+                        }
+                    }
+                    *own = emotes;
                 }
             }
             Update::Blocked { id, login, blocked } => {

@@ -31,7 +31,9 @@ pub mod message_view;
 pub mod moderation;
 pub mod multi_channel;
 pub mod notifications;
+pub mod own_emotes;
 pub mod paths;
+pub mod pause;
 pub mod personal_emotes;
 pub mod quick_switcher;
 pub mod recent_messages;
@@ -245,6 +247,11 @@ pub struct Channel {
     pub ffz_badges: FfzChannelBadges,
     /// 7TV personal emotes, shared by every channel.
     pub personal_emotes: personal_emotes::SharedPersonalEmotes,
+    /// The account's own Twitch emotes; every channel shares them.
+    pub own_twitch_emotes: own_emotes::SharedOwnEmotes,
+    /// The channel's follower emotes, while the account follows it and
+    /// isn't subscribed (`TwitchChannel::localTwitchEmotes`).
+    pub follower_emotes: chatterino_providers::EmoteMap,
     /// The channel's cheermotes (`cheerEmoteSets_`).
     pub cheers: cheers::CheerSets,
     /// `stackBits`: one cheermote image with the total for a message.
@@ -259,6 +266,8 @@ pub struct Channel {
     pub user_colors: std::collections::HashMap<String, Rgb>,
     /// `findAllUsernames`: mention names written without an `@`.
     pub find_all_usernames: bool,
+    /// `channelLinks` (Technorino): `#name` words open that channel.
+    pub channel_links: bool,
     /// Reply threads by root message id (`TwitchChannel::threads_`).
     pub threads: std::collections::HashMap<String, threads::MessageThread>,
     limit: usize,
@@ -324,6 +333,8 @@ impl Channel {
             badges: SharedBadges::default(),
             ffz_badges: FfzChannelBadges::default(),
             personal_emotes: Default::default(),
+            own_twitch_emotes: Default::default(),
+            follower_emotes: Default::default(),
             cheers: Default::default(),
             stack_bits: false,
             chatters: completion::ChatterSet::default(),
@@ -331,6 +342,7 @@ impl Channel {
             history: recent_messages::HistoryState::default(),
             user_colors: std::collections::HashMap::new(),
             find_all_usernames: false,
+            channel_links: false,
             threads: std::collections::HashMap::new(),
             limit: limit.max(1),
             log: MessageLog::new(),
@@ -349,6 +361,7 @@ impl Channel {
             colors: &self.user_colors,
             chatters: &self.chatters,
             find_all: self.find_all_usernames,
+            channel_links: self.channel_links,
         };
         let personal = personal_emotes::sets_for(&self.personal_emotes, m.sender_id.as_deref());
         let cheers = m.bits.map(|bits| cheers::CheerCtx {
@@ -1037,9 +1050,9 @@ pub struct ChatState {
     /// The connection status line, e.g. "Connected as justinfan123".
     pub status: String,
     pub connected: bool,
-    /// The account's own Twitch emotes, name to emote ID
-    /// (`TwitchAccount::accessEmotes`).
-    pub own_twitch_emotes: Arc<std::collections::HashMap<String, String>>,
+    /// The account's own Twitch emotes (`TwitchAccount::accessEmotes`),
+    /// shared with every channel.
+    pub own_twitch_emotes: own_emotes::SharedOwnEmotes,
     pub global_emotes: EmoteSets,
     /// Chatterino, FFZ, BTTV and 7TV badges; every channel shares it.
     pub badges: SharedBadges,
@@ -1065,6 +1078,8 @@ pub struct ChatState {
     pub inline_whispers: bool,
     /// `findAllUsernames`, copied to every channel.
     find_all_usernames: bool,
+    /// `channelLinks`, copied to every channel.
+    channel_links: bool,
     stack_bits: bool,
     /// `/misc/scrollback/splitLimit`: messages each opened channel keeps.
     scrollback_limit: usize,
@@ -1102,6 +1117,7 @@ impl Default for ChatState {
             last_user_that_whispered_me: None,
             inline_whispers: true,
             find_all_usernames: false,
+            channel_links: false,
             stack_bits: false,
             scrollback_limit: DEFAULT_MESSAGE_LIMIT,
             logger: None,
@@ -1183,6 +1199,14 @@ impl ChatState {
         }
     }
 
+    /// `channelLinks` (Technorino), for every channel, now and later.
+    pub fn set_channel_links(&mut self, on: bool) {
+        self.channel_links = on;
+        for channel in &mut self.channels {
+            channel.channel_links = on;
+        }
+    }
+
     /// `stackBits`, for every channel, now and later.
     pub fn set_stack_bits(&mut self, on: bool) {
         self.stack_bits = on;
@@ -1239,7 +1263,9 @@ impl ChatState {
         channel.global_emotes = self.global_emotes.clone();
         channel.badges = self.badges.clone();
         channel.personal_emotes = self.personal_emotes.clone();
+        channel.own_twitch_emotes = self.own_twitch_emotes.clone();
         channel.find_all_usernames = self.find_all_usernames;
+        channel.channel_links = self.channel_links;
         channel.stack_bits = self.stack_bits;
         channel.logger.clone_from(&self.logger);
         if let Some(i) = self.channels.iter().position(|c| c.name == channel.name) {
@@ -1434,9 +1460,13 @@ fn badges_for(
 /// `emotes` tag.
 fn own_emote_ranges(
     text: &str,
-    emotes: &std::collections::HashMap<String, String>,
+    own: &own_emotes::SharedOwnEmotes,
 ) -> Vec<chatterino_twitch::EmoteRange> {
     let mut ranges = Vec::new();
+    let Ok(own) = own.read() else {
+        return ranges;
+    };
+    let emotes = &own.emotes;
     if emotes.is_empty() {
         return ranges;
     }
@@ -1444,10 +1474,10 @@ fn own_emote_ranges(
     for word in text.split(' ') {
         let len = word.chars().count();
         if len > 0
-            && let Some(id) = emotes.get(word)
+            && let Some(emote) = emotes.get(word)
         {
             ranges.push(chatterino_twitch::EmoteRange {
-                id: id.clone(),
+                id: emote.id.clone(),
                 start,
                 end: start + len - 1,
             });
@@ -1850,7 +1880,10 @@ mod tests {
         let mut state = ChatState::default();
         state.open("alice");
         state.open(WHISPERS_CHANNEL);
-        state.own_twitch_emotes = Arc::new([("Kappa".to_owned(), "25".to_owned())].into());
+        state.own_twitch_emotes.write().unwrap().emotes.insert(
+            "Kappa".to_owned(),
+            Arc::new(chatterino_providers::twitch::emote("25", "Kappa")),
+        );
         state.add_sent_whisper("me", "@Bob", "bob", "psst Kappa");
         let w = &state.whispers.messages[0];
         assert_eq!(w.whisper_to.as_deref(), Some("@Bob"));

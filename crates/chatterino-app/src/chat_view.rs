@@ -27,6 +27,7 @@ use std::sync::Arc;
 use chatterino_core::highlights::Rgba;
 use chatterino_core::message_view::{self, MessageIndex, TextMeasure, ViewMemory};
 use chatterino_core::multi_channel::IndicatorMode;
+use chatterino_core::pause::{self, PauseReason, Pauses};
 use chatterino_core::theme::{Rgba as ThemeRgba, Theme};
 use chatterino_core::threads::{self, Reply};
 use chatterino_core::{
@@ -108,6 +109,8 @@ pub enum ElementLink {
     ReplyToMessage(String),
     /// `Link::CopyToClipboard` with the text to copy.
     CopyToClipboard(String),
+    /// `Link::JumpToOrCreateChannel` (Technorino's `#channel` links).
+    JumpToChannel(String),
 }
 
 /// An emote's or badge's images for "Open" and "Copy" in the context menu
@@ -165,6 +168,9 @@ pub enum ChatAction {
     Reply { message_id: String },
     /// Open a reply thread (`ChannelView::showReplyThreadPopup`).
     ViewThread { root_id: String },
+    /// `Link::JumpToOrCreateChannel`: select the split showing the
+    /// channel, or open it in a new tab.
+    JumpToChannel(String),
 }
 
 /// How a view shows replies, from the settings.
@@ -316,7 +322,25 @@ struct MenuTarget {
 #[derive(Default)]
 struct SplitView {
     index: MessageIndex,
+    /// `ChannelView::pauses_`.
+    pauses: Pauses,
+    /// `getMessagesSnapshot`: the channel as it was when the pause began,
+    /// shown until it ends.
+    frozen: Option<Box<Channel>>,
+    /// The frame this view was last shown in, to notice it was hidden.
+    last_frame: u64,
     memory: ViewMemory,
+    /// The reply target being brought into view, and frames left to try
+    /// (heights of messages laid out on the way can change).
+    revealing: Option<(String, u8)>,
+    /// The reply target last revealed, so it's revealed once.
+    revealed: Option<String>,
+    /// Whether the view followed new messages when reply navigation
+    /// started (`returnToLatestMessagesAfterReplyNavigation_`).
+    return_to_latest: bool,
+    /// Where this view's scroll position should be next frame; a
+    /// different one means the user scrolled.
+    expected_start: Option<f32>,
 }
 
 /// Measures with the chat font for height estimates: an average character
@@ -497,6 +521,11 @@ struct SelectState {
     /// `lastDoubleClickPosition_` and when `clickTimer_` (500 ms) started;
     /// a click there within that time selects the whole message.
     last_double_click: Option<(f64, Pos2)>,
+    /// A double click on a message happened this frame
+    /// (`mouseDoubleClickEvent`), for "Double click to open links".
+    double_clicked: bool,
+    /// A left press on a message happened this frame (`mousePressEvent`).
+    pressed: bool,
 }
 
 /// Where a pointer is in a view: a message, its layout and the position
@@ -573,6 +602,11 @@ pub struct ChatView {
     /// The message the input is replying to (`replyNavigationTarget_`);
     /// drawn with an outline. Set before each `show`.
     pub reply_target: Option<String>,
+    /// `ChannelView::pausable_`: only splits pause.
+    pausable: bool,
+    /// `pauseOnHoverDuration` and `pauseChatModifier`.
+    pub pause_on_hover: f32,
+    pub pause_modifier: KeyboardModifier,
     replies: ReplyViewOptions,
     headers: HeaderOptions,
     badge_options: BadgeOptions,
@@ -610,6 +644,9 @@ impl Default for ChatView {
             thread_view: false,
             multi: None,
             reply_target: None,
+            pausable: false,
+            pause_on_hover: 0.0,
+            pause_modifier: KeyboardModifier::None,
             replies: ReplyViewOptions::default(),
             headers: HeaderOptions::default(),
             badge_options: BadgeOptions::default(),
@@ -630,6 +667,53 @@ impl Default for ChatView {
 }
 
 impl ChatView {
+    /// A split's view, which pauses (`Split` calls `setPausable(true)`).
+    pub fn pausable() -> Self {
+        Self {
+            pausable: true,
+            ..Self::default()
+        }
+    }
+
+    /// `mouseMoveEvent`/`leaveEvent`'s hover pause and `Split`'s modifier
+    /// pause; a window losing focus lifts the click pause
+    /// (`Split::unpause`).
+    fn update_pauses(&mut self, ui: &egui::Ui, split: u64) {
+        let (now, moving, modifiers, focused) =
+            ui.input(|i| (i.time, i.pointer.is_moving(), i.modifiers, i.focused));
+        let over = ui.ui_contains_pointer();
+        let frame = ui.ctx().cumulative_frame_nr();
+        let view = self.views.entry(split).or_default();
+        // A view that wasn't shown last frame got `leaveEvent`.
+        if view.last_frame + 1 < frame {
+            view.pauses.unpause(PauseReason::Mouse);
+        }
+        view.last_frame = frame;
+        let pauses = &mut view.pauses;
+        if over {
+            if moving {
+                pauses.hover(self.pause_on_hover, now);
+            }
+        } else {
+            pauses.unpause(PauseReason::Mouse);
+        }
+        let held = match self.pause_modifier {
+            KeyboardModifier::None => None,
+            KeyboardModifier::Shift => Some(egui::Modifiers::SHIFT),
+            KeyboardModifier::Control => Some(egui::Modifiers::CTRL),
+            KeyboardModifier::Alt => Some(egui::Modifiers::ALT),
+            KeyboardModifier::Meta => Some(egui::Modifiers::MAC_CMD),
+        };
+        if focused && held.is_some_and(|m| modifiers.matches_exact(m)) {
+            pauses.pause(PauseReason::KeyboardModifier, None);
+        } else {
+            pauses.unpause(PauseReason::KeyboardModifier);
+        }
+        if !focused {
+            pauses.unpause(PauseReason::DoubleClick);
+        }
+    }
+
     /// Uses a new theme's colors, laying every message out again.
     /// Uses new fonts, laying every message out again.
     pub fn set_fonts(&mut self, fonts: Fonts) {
@@ -719,6 +803,31 @@ impl ChatView {
         badge_generation: u64,
         filter: Option<MessageFilter<'_>>,
     ) -> Vec<ChatAction> {
+        let pausable = self.pausable;
+        let now = ui.input(|i| i.time);
+        if pausable {
+            self.update_pauses(ui, split);
+        }
+        // While paused, show the channel as it was when the pause began
+        // (`getMessagesSnapshot`); new messages wait.
+        let paused = {
+            let view = self.views.entry(split).or_default();
+            let paused = pausable && view.pauses.update(now);
+            if paused {
+                if view.frozen.is_none() {
+                    view.frozen = Some(Box::new(channel.clone()));
+                }
+                if let Some(end) = view.pauses.next_end() {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_secs_f64(
+                            (end - now).max(0.0),
+                        ));
+                }
+            } else {
+                view.frozen = None;
+            }
+            paused
+        };
         let mut actions = Vec::new();
         let can_reply = self.can_reply(channel);
         let is_multi = self.multi.is_some();
@@ -730,6 +839,8 @@ impl ChatView {
         let cache = self.splits.entry(split).or_default();
         let select = self.selections.entry(split).or_default();
         let view = self.views.entry(split).or_default();
+        let channel: &Channel = view.frozen.as_deref().unwrap_or(channel);
+        let reply_target = self.reply_target.as_deref();
 
         egui::ScrollArea::vertical()
             .id_salt(("chat", split))
@@ -815,9 +926,68 @@ impl ChatView {
                         cache.get(&msg.seq).map(|l| l.height)
                     },
                 );
-                if settled.shift != 0.0 {
+                // Reply navigation: bring a newly picked target into view,
+                // and go back to the newest messages once it's cleared if
+                // the view followed them before (`setReplyNavigationTarget`).
+                let mut reveal = 0.0;
+                // `updateReplyNavigationScrollState`: scrolling by hand
+                // while a target is picked decides again whether to go
+                // back to the newest messages.
+                if reply_target.is_some()
+                    && view.revealing.is_none()
+                    && view
+                        .expected_start
+                        .is_some_and(|e| (e - viewport.min.y).abs() > 0.5)
+                {
+                    view.return_to_latest = follow;
+                }
+                if reply_target != view.revealed.as_deref() {
+                    match reply_target {
+                        Some(id) => {
+                            if view.revealed.is_none() {
+                                view.return_to_latest = follow;
+                            }
+                            view.revealing = Some((id.to_owned(), 4));
+                        }
+                        None => {
+                            view.revealing = None;
+                            if std::mem::take(&mut view.return_to_latest) {
+                                reveal = (view.index.total_height() - viewport.height()).max(0.0)
+                                    - settled.start;
+                            }
+                        }
+                    }
+                    view.revealed = reply_target.map(str::to_owned);
+                }
+                if let Some((id, tries)) = &mut view.revealing {
+                    let target = channel
+                        .messages
+                        .iter()
+                        .rev()
+                        .find(|m| m.id.as_deref() == Some(id.as_str()))
+                        .and_then(|m| view.index.find(m.seq));
+                    let goal = target.and_then(|i| {
+                        message_view::reveal_start(
+                            view.index.top(i),
+                            view.index.height(i),
+                            settled.start,
+                            viewport.height(),
+                        )
+                    });
+                    *tries = tries.saturating_sub(1);
+                    let done = goal.is_none() || *tries == 0;
+                    if let Some(goal) = goal {
+                        reveal = goal - settled.start;
+                    }
+                    if done {
+                        view.revealing = None;
+                    }
+                }
+                let delta = settled.shift + reveal;
+                view.expected_start = Some(viewport.min.y + delta);
+                if delta != 0.0 {
                     ctx.ui.scroll_with_delta_animation(
-                        vec2(0.0, -settled.shift),
+                        vec2(0.0, -delta),
                         egui::style::ScrollAnimation::none(),
                     );
                 }
@@ -843,6 +1013,18 @@ impl ChatView {
                 // frame.
                 let rect = alloc.translate(vec2(0.0, viewport.min.y - settled.start));
                 let copy = handle_selection(ctx.ui, rect, &order, cache, select, split);
+                let double_clicked = std::mem::take(&mut select.double_clicked);
+                // `mousePressEvent`: with "Double click to open links" a
+                // press pauses the chat briefly.
+                if std::mem::take(&mut select.pressed)
+                    && pausable
+                    && link_info::options().double_click_only
+                {
+                    view.pauses.pause(
+                        PauseReason::DoubleClick,
+                        Some(now + pause::DOUBLE_CLICK_PAUSE),
+                    );
+                }
                 if copy {
                     let text = full_selection_text(
                         &select.selection,
@@ -993,6 +1175,9 @@ impl ChatView {
                 // Drawn directly rather than with egui's tooltips, which
                 // wait for the pointer and content to stop moving, and chat
                 // keeps scrolling.
+                if paused {
+                    paint_paused(&painter, ctx.ui.clip_rect().min);
+                }
                 let tip_options = link_info::options();
                 if let (Some(tip), Some(pointer)) = (tooltip, hover) {
                     let shift_only = ctx.ui.input(|i| i.modifiers == egui::Modifiers::SHIFT);
@@ -1038,7 +1223,14 @@ impl ChatView {
                         .filter(|c| !c.is_empty())
                         .unwrap_or_else(|| channel.name.clone())
                 };
-                if response.clicked() || response.middle_clicked() {
+                // `linksDoubleClickOnly`: clicks don't open links, double
+                // clicks do (`mouseDoubleClickEvent`).
+                let open_link = if tip_options.double_click_only {
+                    double_clicked
+                } else {
+                    response.clicked() || response.middle_clicked()
+                };
+                if open_link {
                     match link {
                         Some(ElementLink::Url(url)) => open_url(&link_info::open_url(&url)),
                         Some(ElementLink::UserInfo(user) | ElementLink::UserWhisper(user)) => {
@@ -1059,6 +1251,9 @@ impl ChatView {
                         }
                         Some(ElementLink::CopyToClipboard(text)) => {
                             ctx.ui.ctx().copy_text(text);
+                        }
+                        Some(ElementLink::JumpToChannel(name)) => {
+                            actions.push(ChatAction::JumpToChannel(name));
                         }
                         Some(ElementLink::ReplyToMessage(id)) => {
                             let msg = hovered.and_then(|(seq, _)| {
@@ -1433,6 +1628,7 @@ fn press(
             return;
         };
         state.double_click = true;
+        state.double_clicked = true;
         state.left_down = false;
         state.last_double_click = Some((time, p));
         match hit.layout.word_at(hit.pos) {
@@ -1455,6 +1651,7 @@ fn press(
     match hit {
         Some(hit) => {
             state.left_down = true;
+            state.pressed = true;
             let item = SelectionItem::new(hit.seq, hit.layout.selection_index(hit.pos));
             state.selection = Selection::new(item, item);
         }
@@ -1926,6 +2123,7 @@ impl LayoutCtx<'_> {
             | Word::Span { .. }
             | Word::Link(_)
             | Word::LinkSpan { .. }
+            | Word::ChannelLink { .. }
             | Word::Emote { .. }
             | Word::Cheer(_) => {}
         }
@@ -2152,6 +2350,7 @@ impl LayoutCtx<'_> {
                             self.link(&mut lines, &link, colors.system);
                         }
                     }
+                    Word::ChannelLink { .. } => self.channel_link(&mut lines, word, &msg.text),
                     Word::Emote { .. } => {}
                     other => self.special_word(&mut lines, other),
                 }
@@ -2382,6 +2581,16 @@ impl LayoutCtx<'_> {
         }
     }
 
+    /// `#name` in the link color, opening the channel
+    /// (`MessageBuilder::addWordFromUserMessage` with `channelLinks`).
+    fn channel_link(&self, lines: &mut Lines, word: &Word, text: &str) {
+        if let Some((text, name)) = word.channel_link(text) {
+            let link = Some(ElementLink::JumpToChannel(name));
+            let font = self.fonts.medium.clone();
+            self.text_with_link(lines, text, self.colors.link, true, link, &font);
+        }
+    }
+
     fn words(&mut self, lines: &mut Lines, msg: &Message, color: Color32, dim: bool) {
         for word in &msg.words {
             match word {
@@ -2395,6 +2604,7 @@ impl LayoutCtx<'_> {
                         self.link(lines, &link, color);
                     }
                 }
+                Word::ChannelLink { .. } => self.channel_link(lines, word, &msg.text),
                 Word::Mention { .. }
                 | Word::Button { .. }
                 | Word::LineBreak
@@ -2486,6 +2696,31 @@ impl LayoutCtx<'_> {
             }
         }
     }
+}
+
+/// `ChannelView::paintEvent`'s "Paused" sign in the top left corner.
+fn paint_paused(painter: &egui::Painter, at: Pos2) {
+    let size = 20.0;
+    let color = Color32::from_rgb(180, 180, 180);
+    let y = size / 4.0;
+    let x = 5.0;
+    let font = FontId::proportional(size);
+    let galley = painter.layout_no_wrap("Paused".to_owned(), font, color);
+    let text_x = x * 3.0 + 10.0;
+    painter.rect_filled(
+        Rect::from_min_size(at, vec2(x + text_x + galley.size().x, size / 2.0 + size)),
+        0.0,
+        Color32::from_black_alpha(200),
+    );
+    for bar_x in [x, x * 3.0] {
+        painter.rect_filled(
+            Rect::from_min_size(at + vec2(bar_x, y), vec2(size / 4.0, size)),
+            0.0,
+            color,
+        );
+    }
+    let text_y = y + (size - galley.size().y) / 2.0;
+    painter.galley(at + vec2(text_x, text_y), galley, color);
 }
 
 /// How `TooltipWidget` lays out and sizes its entries.
