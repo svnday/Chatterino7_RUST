@@ -247,7 +247,6 @@ impl SettingsDialog {
         self.commands.take_changed()
     }
 
-    #[cfg(test)]
     pub fn is_open(&self) -> bool {
         self.open
     }

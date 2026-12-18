@@ -307,6 +307,70 @@ impl ChatterinoApp {
         }
     }
 
+    /// The split that split hotkeys act on: the focused one, when it is in
+    /// the selected tab, the last click was on the splits, and no text box
+    /// other than its input has the keyboard.
+    pub(super) fn hotkey_split(&self, ctx: &egui::Context) -> Option<SplitId> {
+        let id = self.focused?;
+        if !self.splits_have_keyboard || self.settings_dialog.is_open() {
+            return None;
+        }
+        let tab = &self.main_window().tabs[self.selected_tab_index()];
+        if !tab.splits.splits().iter().any(|s| s.id == id) {
+            return None;
+        }
+        let input = self.inputs.get(&id).and_then(|i| i.text_id());
+        let focused_widget = ctx.memory(|m| m.focused());
+        (focused_widget.is_none() || focused_widget == input).then_some(id)
+    }
+
+    /// A split hotkey (`Split::addShortcuts`) for the focused split. The
+    /// notification and mute hotkeys take `on`, `off` or `toggle`.
+    pub(super) fn split_hotkey(&mut self, id: SplitId, name: &str, args: &[String]) {
+        let Some(split) = self.find_split(id) else {
+            return;
+        };
+        let is_whispers = split.kind == "whispers";
+        let twitch_name = match split.kind.as_str() {
+            "twitch" | "multi" => split_channel_name(split),
+            _ => None,
+        };
+        let mode = split_menu::Toggle::from_arg(args.first().map(String::as_str));
+        let action = match name {
+            "delete" => MenuAction::Close,
+            "changeChannel" => MenuAction::ChangeChannel,
+            "reconnect" => MenuAction::Reconnect,
+            "pickFilters" => MenuAction::SetFilters,
+            "openInBrowser" if is_whispers => MenuAction::OpenWhispersInBrowser,
+            "openInBrowser" => MenuAction::OpenInBrowser,
+            "openInCustomPlayer" => MenuAction::OpenInCustomPlayer,
+            "openPlayerInBrowser" => MenuAction::OpenPlayerInBrowser,
+            "openViewerList" => MenuAction::ChatterList,
+            "clearMessages" => MenuAction::ClearMessages,
+            "openSubscriptionPage" => MenuAction::Subscribe,
+            "setChannelNotification" => {
+                if let Some(name) = twitch_name {
+                    let mut list = self.settings.get_serde::<Vec<String>>(TWITCH_CHANNELS);
+                    split_menu::set_notification(&mut list, &name, mode);
+                    self.settings.set_serde(TWITCH_CHANNELS, &list);
+                    self.settings.save();
+                }
+                return;
+            }
+            "setHighlightSounds" => {
+                if let Some(name) = twitch_name {
+                    let mut muted = self.settings.get(&keys::MUTED_CHANNELS);
+                    split_menu::set_muted(&mut muted, &name, mode);
+                    self.settings.set(&keys::MUTED_CHANNELS, muted);
+                    self.settings.save();
+                }
+                return;
+            }
+            _ => return,
+        };
+        self.split_menu_action(id, action);
+    }
+
     /// `TwitchChannel::reconnect` → `TwitchIrcServer::connect`: a fresh
     /// connection that joins every channel again.
     fn reconnect(&mut self) {
