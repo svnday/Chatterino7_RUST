@@ -25,7 +25,8 @@ use crate::message::{Assets, Style, message_row, theme_color};
 
 const TAB_BAR_HEIGHT: f32 = 28.0;
 const HEADER_HEIGHT: f32 = 26.0;
-const INPUT_HEIGHT: f32 = 28.0;
+const INPUT_HEIGHT: f32 = 36.0;
+const INPUT_MAX_HEIGHT: f32 = 150.0;
 
 /// What a split shows of its channel.
 struct SplitView {
@@ -498,10 +499,17 @@ impl ChatWindow {
             _ => div().flex_1(),
         };
         let input = div()
-            .h(px(INPUT_HEIGHT))
+            // One line at least; taller as the text wraps, up to
+            // `SplitInput::scaledMaxHeight`.
+            .min_h(px(INPUT_HEIGHT))
+            .max_h(px(INPUT_MAX_HEIGHT))
+            .overflow_hidden()
             .w_full()
+            .flex()
             .flex_none()
+            .items_center()
             .px(px(8.0))
+            .py(px(7.0))
             .font_family(self.style.font.clone())
             .text_size(self.style.font_size)
             .line_height(self.style.font_size * 1.3)

@@ -217,6 +217,9 @@ struct Popup {
 #[derive(Default)]
 pub struct SplitInput {
     pub text: String,
+    /// How tall the text was when last drawn; it wraps, and the box
+    /// around it grows (`ResizingTextEdit::heightForWidth`).
+    pub text_height: f32,
     history: InputHistory,
     /// A running Tab completion (`completionInProgress_`).
     tab: Option<TabCompletion>,
@@ -484,11 +487,14 @@ impl SplitInput {
                         .id(id)
                         .hint_text(hint)
                         .desired_rows(1)
+                        // A roomier box than egui's default.
+                        .margin(egui::Margin::symmetric(6, 7))
                         .desired_width(ui.available_width() - reserved)
                         .layouter(&mut layouter)
                         .lock_focus(true)
                         .return_key(None),
                 );
+                self.text_height = response.rect.height();
                 // `ui_.textEditLength`: red past the limit.
                 let length = self.text.trim().chars().count();
                 if style.show_length && length > 0 {

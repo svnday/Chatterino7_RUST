@@ -25,6 +25,7 @@ pub mod view;
 
 use std::path::Path;
 
+use chatterino_settings::enums::Renderer;
 use chatterino_settings::{Settings, image_uploader, keys};
 use eframe::egui;
 
@@ -194,6 +195,10 @@ pub struct SettingsDialog {
     accounts_table: table::EditableTable,
     /// The Accounts page's Add was clicked: open the login dialog.
     login_requested: bool,
+    /// "Renderer" was set to GPUI: ask, since that restarts the app.
+    confirm_renderer: bool,
+    /// The answer was yes.
+    restart_requested: bool,
 }
 
 impl Default for SettingsDialog {
@@ -225,6 +230,8 @@ impl Default for SettingsDialog {
             plugins: plugins::PluginsPage::default(),
             accounts_table: table::EditableTable::default(),
             login_requested: false,
+            confirm_renderer: false,
+            restart_requested: false,
         }
     }
 }
@@ -234,6 +241,12 @@ impl SettingsDialog {
     /// call.
     pub fn take_login_request(&mut self) -> bool {
         std::mem::take(&mut self.login_requested)
+    }
+
+    /// Whether switching to the GPUI renderer was confirmed since the last
+    /// call: the settings are saved and the app should restart.
+    pub fn take_restart_request(&mut self) -> bool {
+        std::mem::take(&mut self.restart_requested)
     }
 
     /// Gives the Commands page the app's custom commands; call when the
@@ -555,6 +568,54 @@ impl SettingsDialog {
     }
 
     fn modals(&mut self, ctx: &egui::Context, settings: &mut Settings, page_ctx: &PageContext) {
+        // This window is the egui renderer, so GPUI in the setting means
+        // it was just picked.
+        if settings.get(&keys::RENDERER) == Renderer::Gpui && !self.restart_requested {
+            self.confirm_renderer = true;
+        }
+        if self.confirm_renderer {
+            let mut answer = None;
+            let modal = egui::Modal::new(egui::Id::unique("confirm-renderer")).show(ctx, |ui| {
+                ui.set_max_width(360.0);
+                ui.heading("Switch to the GPUI renderer?");
+                ui.label("GPUI is experimental. It shows tabs, splits and chat, and you can type in it; settings and everything else still need the egui renderer. \"Switch to egui\" in the GPUI window brings you back.");
+                ui.label("Chatterino will save your settings and restart automatically.");
+                ui.horizontal(|ui| {
+                    if ui.button("Switch and restart").clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+            if modal.should_close() {
+                answer = answer.or(Some(false));
+            }
+            match answer {
+                Some(true) => {
+                    self.confirm_renderer = false;
+                    // The other changes made in the dialog are kept too,
+                    // as with OK.
+                    if settings.save() == chatterino_settings::SaveResult::Failed {
+                        settings.set(&keys::RENDERER, Renderer::Egui);
+                        self.message = Some((
+                            "Error".to_owned(),
+                            "Could not save the settings, so the renderer was not changed."
+                                .to_owned(),
+                        ));
+                    } else {
+                        self.restart_requested = true;
+                    }
+                }
+                Some(false) => {
+                    self.confirm_renderer = false;
+                    settings.set(&keys::RENDERER, Renderer::Egui);
+                }
+                None => {}
+            }
+        }
+
         if self.confirm_clear_cache {
             let modal = egui::Modal::new(egui::Id::unique("clear-cache")).show(ctx, |ui| {
                 ui.heading("Clear cache");
