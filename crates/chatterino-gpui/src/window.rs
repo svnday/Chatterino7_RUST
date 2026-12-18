@@ -1,5 +1,6 @@
 //! The main window: the tab bar, the selected tab's splits and their chat.
 
+mod login;
 mod manage;
 mod typing;
 
@@ -10,9 +11,7 @@ use chatterino_core::layout::{Rect, Split, SplitId};
 use chatterino_core::message_view::MessageIndex;
 use chatterino_core::paths::Paths;
 use chatterino_core::theme::{self, Theme, available_themes};
-use chatterino_core::{
-    AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, Message, WHISPERS_CHANNEL,
-};
+use chatterino_core::{AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, WHISPERS_CHANNEL};
 use chatterino_session::commands::{self, CommandHost, Commands};
 use chatterino_session::{Legacy, Session, TokenNotice, streamer_mode};
 use chatterino_settings::enums::Renderer;
@@ -125,8 +124,14 @@ pub struct ChatWindow {
     splits: HashMap<SplitId, SplitView>,
     /// The settings generation (and streamer mode) last applied.
     applied: Option<u64>,
-    /// Shown in every channel once: logging in again needs egui.
+    /// The login dialog was opened for a token that stopped working.
     login_warned: bool,
+    /// The open "Add new account" dialog.
+    login: Option<login::Login>,
+    /// The account switcher under the account button is open.
+    account_popup: bool,
+    /// `/accounts/current` as last followed.
+    current_username: String,
     images: Images,
     /// Each split's input, and what listens for its Enter.
     inputs: HashMap<SplitId, typing::SplitInput>,
@@ -185,6 +190,9 @@ impl ChatWindow {
             splits: HashMap::new(),
             applied: None,
             login_warned: false,
+            login: None,
+            account_popup: false,
+            current_username: String::new(),
             images,
             inputs: HashMap::new(),
             focus_input: true,
@@ -196,6 +204,8 @@ impl ChatWindow {
             copied: None,
             _wakes: wakes,
         };
+        window.current_username =
+            chatterino_session::accounts::current_username(&window.session.settings);
         window.session.sync_channels(std::iter::empty());
         window.tick(cx);
         window
@@ -214,12 +224,10 @@ impl ChatWindow {
         self.session.apply_frame_settings();
         let auth_failed = self.session.pump().auth_failed;
         let expired = self.session.check_token() == Some(TokenNotice::Expired);
-        if (auth_failed || expired) && !std::mem::replace(&mut self.login_warned, true) {
-            let text = "Your saved login no longer works. Switch to egui to log in again.";
-            for channel in &mut self.session.state.channels {
-                channel.push(Message::system(text));
-            }
+        if auth_failed || expired {
+            self.login_failed(expired, cx);
         }
+        self.follow_current_account();
         self.session.emotes.poll(&mut self.session.state);
         // A loaded image can be another size than the space kept for it.
         if self.images.poll(cx) {
@@ -536,6 +544,7 @@ impl ChatWindow {
                     .text_color(theme_color(self.theme.messages.text_colors.system))
                     .child(SharedString::from(status)),
             )
+            .child(self.account_button(cx))
             .child(
                 div()
                     .id("switch-to-egui")
@@ -664,6 +673,8 @@ impl Render for ChatWindow {
         if std::mem::take(&mut self.focus_prompt) {
             self.focus_prompt(window, cx);
             self.focus_input = false;
+        } else if self.focus_login(window, cx) {
+            // The login dialog keeps the keys.
         } else if std::mem::take(&mut self.focus_input) && self.prompt.is_none() {
             self.focus_first_input(window, cx);
         }
@@ -716,6 +727,8 @@ impl Render for ChatWindow {
             .child(self.tab_bar(cx))
             .child(body)
             .children(self.prompt_overlay(cx))
+            .children(self.account_popup_overlay(cx))
+            .children(self.login_overlay(cx))
     }
 }
 
