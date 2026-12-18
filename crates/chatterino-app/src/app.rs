@@ -628,6 +628,7 @@ impl ChatterinoApp {
         };
         let zoom = chatterino_settings::clamped_ui_scale(s);
         let top_most = s.get(&keys::WINDOW_TOP_MOST);
+        crate::popup_viewport::set_top_most(&self.ctx, top_most);
         let applied = self.appearance.as_ref();
         if applied.is_none_or(|a| a.fonts != font_settings) {
             let fonts = fonts::install(&self.ctx, font_settings.clone());
@@ -2133,7 +2134,8 @@ impl ChatterinoApp {
             return;
         };
         if let Some(thread) = channel.threads.get(root_id) {
-            self.thread_popups.open(split, &name, &thread.root);
+            self.thread_popups
+                .open(&self.ctx, split, &name, &thread.root);
         }
     }
 

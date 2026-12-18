@@ -199,7 +199,7 @@ impl SearchPopups {
                 },
             );
             popup.window = window;
-            popup.open &= !shown.close;
+            popup.open &= !shown.close();
         }
         self.popups.retain(|p| p.open);
         actions

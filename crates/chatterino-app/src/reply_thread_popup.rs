@@ -97,7 +97,7 @@ fn thread_channel(channel: &Channel, root: &Arc<Message>, root_id: &str) -> Chan
 impl ReplyThreadPopups {
     /// `ChannelView::showReplyThreadPopup` for the thread whose root is
     /// `root`.
-    pub fn open(&mut self, split: u64, channel: &str, root: &Arc<Message>) {
+    pub fn open(&mut self, ctx: &egui::Context, split: u64, channel: &str, root: &Arc<Message>) {
         let Some(target) = ReplyTarget::new(root) else {
             return;
         };
@@ -106,7 +106,7 @@ impl ReplyThreadPopups {
         view.thread_view = true;
         let mut input = SplitInput::for_thread_popup();
         // setThread: the box replies to the root.
-        input.set_reply(&egui::Context::default(), Some(target));
+        input.set_reply(ctx, Some(target));
         self.popups.push(Popup {
             id: self.next_id,
             split,
@@ -118,7 +118,8 @@ impl ReplyThreadPopups {
             pinned: false,
             focus: true,
             open: true,
-            window: Default::default(),
+            // showAndMoveTo(QCursor::pos() - QPoint(150, 70)).
+            window: crate::popup_viewport::DialogWindow::at_cursor(ctx, egui::vec2(150.0, 70.0)),
         });
     }
 
@@ -277,10 +278,11 @@ impl ReplyThreadPopups {
                 },
             );
             popup.window = window;
-            let mut open = !shown.close;
+            let mut open = !shown.close();
             // autoCloseThreadPopup: an unpinned popup closes when it loses
             // the focus (DraggablePopup's focus-out).
-            if auto_close && !popup.pinned && shown.focus_lost {
+            // The emote picker's window taking the focus doesn't count.
+            if auto_close && !popup.pinned && shown.focus_lost && !popup.input.emote_picker_open() {
                 open = false;
             }
             popup.open &= open;
@@ -321,7 +323,7 @@ mod tests {
         assert!(Arc::ptr_eq(&snapshot.messages[1], &c.messages[2]));
 
         let mut popups = ReplyThreadPopups::default();
-        popups.open(7, "c", &root);
+        popups.open(&egui::Context::default(), 7, "c", &root);
         let (input, split, channel) = popups.input_mut(1).unwrap();
         assert_eq!((split, channel), (7, "c"));
         // The box replies to the root, without an @name prefix.

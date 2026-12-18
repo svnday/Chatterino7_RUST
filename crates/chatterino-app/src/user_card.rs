@@ -172,8 +172,6 @@ struct Card {
     confirm_block: bool,
     pinned: bool,
     open: bool,
-    /// Frames since it opened; the click that opened it must not close it.
-    frames: u32,
     /// Its own window (`UserInfoPopup` is a top-level window in C++).
     window: crate::popup_viewport::DialogWindow,
 }
@@ -231,8 +229,6 @@ impl UserCards {
         };
         // QPoint offset(width / 3, height / 5) from the cursor, on the
         // screen: the card can open from any window.
-        let position = crate::popup_viewport::screen_pointer(&self.ctx)
-            .map(|p| (p - vec2(140.0, 100.0)).max(egui::Pos2::ZERO));
         self.cards.push(Card {
             id,
             split,
@@ -265,8 +261,7 @@ impl UserCards {
             confirm_block: false,
             pinned: false,
             open: true,
-            frames: 0,
-            window: crate::popup_viewport::DialogWindow::at(position),
+            window: crate::popup_viewport::DialogWindow::at_cursor(&self.ctx, vec2(140.0, 100.0)),
         });
         self.fetch_user(id, user_name, user_id, env);
     }
@@ -504,7 +499,6 @@ impl UserCards {
             let mut open = card.open;
             let mut window = std::mem::take(&mut card.window);
             let title = card.title.clone();
-            let mut editing_notes = false;
             let shown = crate::popup_viewport::show(
                 ctx,
                 ("usercard", card.id),
@@ -524,26 +518,27 @@ impl UserCards {
                         &mut actions,
                         &mut block_changes,
                     );
-                    // The notes editor opens over the card.
-                    editing_notes = card.notes_dialog.is_some();
-                    if let Some(dialog) = &mut card.notes_dialog {
-                        match dialog.show(ui.ctx(), egui::Id::unique(("usernotes", card.id))) {
-                            NotesResult::Open => {}
-                            NotesResult::Save(notes) => {
-                                actions.push(CardAction::SetNotes {
-                                    user_id: card.user_id.clone(),
-                                    notes,
-                                });
-                                card.notes_dialog = None;
-                            }
-                            NotesResult::Cancel => card.notes_dialog = None,
-                        }
-                    }
                 },
             );
             card.window = window;
-            card.frames += 1;
-            if shown.close && !editing_notes {
+            // The notes editor, in a window of its own.
+            let editing_notes = card.notes_dialog.is_some();
+            if let Some(dialog) = &mut card.notes_dialog {
+                match dialog.show(ctx, egui::Id::unique(("usernotes", card.id))) {
+                    NotesResult::Open => {}
+                    NotesResult::Save(notes) => {
+                        actions.push(CardAction::SetNotes {
+                            user_id: card.user_id.clone(),
+                            notes,
+                        });
+                        card.notes_dialog = None;
+                    }
+                    NotesResult::Cancel => card.notes_dialog = None,
+                }
+            }
+            // Escape goes to the notes editor or the block confirmation
+            // first.
+            if shown.close_requested || (shown.escape && !editing_notes && !card.confirm_block) {
                 open = false;
             }
             // The "Automatically close usercard when it loses focus" setting.
