@@ -31,6 +31,12 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 const IMMEDIATE_REQUEST_INTERVAL: Duration = Duration::from_secs(1);
 /// `BATCH_SIZE`.
 const BATCH_SIZE: usize = 100;
+/// `updateBttvActivity`: at most one `broadcast_me` a minute per channel.
+const BTTV_ACTIVITY_INTERVAL: Duration = Duration::from_secs(60);
+/// `updateSevenTVActivity`: a minute after 7TV took our presence...
+const SEVENTV_ACTIVITY_INTERVAL: Duration = Duration::from_secs(60);
+/// ...and five while a request is out (or after one failed).
+const SEVENTV_ACTIVITY_PENDING: Duration = Duration::from_secs(300);
 
 /// `messageHistoryUrl` (empty: the default API), `twitchMessageHistoryLimit`
 /// and `loadTwitchMessageHistoryOnConnect`.
@@ -75,6 +81,16 @@ enum Update {
     Bttv(bttv::Event),
     EventSub(chatterino_eventsub::Notification),
     Seventv(seventv::Event),
+    /// Our 7TV user (`loadSeventvUserID`), for the account `for_user`.
+    OwnSeventvUser {
+        for_user: String,
+        user: Option<seventv_emotes::OwnUser>,
+    },
+    /// 7TV took our presence in this room (`updateTwitchPresence`'s
+    /// success callback).
+    SeventvPresenceSent {
+        room_id: String,
+    },
     /// A system message from a finished command (`addSystemMessage` in a
     /// Helix callback).
     SystemMessage {
@@ -108,6 +124,13 @@ pub struct TwitchServices {
     user_id: String,
     /// Our login, for broadcaster rights in our own channel.
     login: String,
+    /// Our 7TV user (`TwitchAccount::seventvUserID_`); `None` until loaded,
+    /// when anonymous, or without a 7TV account.
+    seventv_me: Option<seventv_emotes::OwnUser>,
+    /// `nextBttvActivity_` per room ID.
+    next_bttv_activity: HashMap<String, Instant>,
+    /// `nextSeventvActivity_` per room ID.
+    next_seventv_activity: HashMap<String, Instant>,
     eventsub: chatterino_eventsub::EventSub,
     /// The EventSub subscriptions we hold (`eventSub*Handle`s).
     eventsub_subscriptions: std::collections::BTreeSet<chatterino_helix::SubscriptionRequest>,
@@ -162,6 +185,9 @@ impl TwitchServices {
             seventv_channels: HashMap::new(),
             user_id: String::new(),
             login: String::new(),
+            seventv_me: None,
+            next_bttv_activity: HashMap::new(),
+            next_seventv_activity: HashMap::new(),
             eventsub,
             eventsub_subscriptions: std::collections::BTreeSet::new(),
             moderation: ModerationOptions::default(),
@@ -169,8 +195,91 @@ impl TwitchServices {
     }
 
     pub fn set_account(&mut self, user_id: &str, login: &str) {
+        let changed = self.user_id != user_id;
         self.user_id = user_id.to_owned();
         self.login = login.to_lowercase();
+        if changed {
+            self.seventv_me = None;
+            self.next_seventv_activity.clear();
+            self.load_seventv_user();
+        }
+    }
+
+    /// `TwitchAccount::loadSeventvUserID`, on every account change.
+    fn load_seventv_user(&self) {
+        if self.user_id.is_empty() {
+            return;
+        }
+        let (http, tx, ctx) = (self.http.clone(), self.tx.clone(), self.ctx.clone());
+        let for_user = self.user_id.clone();
+        self.runtime.spawn(async move {
+            let user = match seventv_emotes::fetch_own_user(&http, &for_user).await {
+                Ok(user) => user,
+                Err(err) => {
+                    tracing::debug!(%err, "Failed to load your 7TV user-id");
+                    None
+                }
+            };
+            let _ = tx.send(Update::OwnSeventvUser { for_user, user });
+            ctx.request_repaint();
+        });
+    }
+
+    /// `TwitchChannel::sendMessage`'s `updateBttvActivity` and
+    /// `updateSevenTVActivity`: after we chat in a channel, tell BetterTTV
+    /// and 7TV so others there see our badges, paints and personal emotes.
+    pub fn on_message_sent(&mut self, room_id: Option<&str>, settings: &Settings) {
+        let Some(room_id) = room_id.filter(|id| !id.is_empty()) else {
+            return;
+        };
+        let now = Instant::now();
+        if let Some(bttv) = &self.bttv
+            && !self.user_id.is_empty()
+            && settings.get(&keys::SEND_BTTV_ACTIVITY)
+            && self
+                .next_bttv_activity
+                .get(room_id)
+                .is_none_or(|next| now >= *next)
+        {
+            self.next_bttv_activity
+                .insert(room_id.to_owned(), now + BTTV_ACTIVITY_INTERVAL);
+            bttv.broadcast_me(room_id, &self.user_id);
+        }
+        self.update_seventv_activity(room_id, settings, now);
+    }
+
+    /// `TwitchChannel::updateSevenTVActivity`.
+    fn update_seventv_activity(&mut self, room_id: &str, settings: &Settings, now: Instant) {
+        let Some(me) = &self.seventv_me else {
+            return;
+        };
+        if !settings.get(&keys::ENABLE_SEVEN_TV_EVENT_API)
+            || !settings.get(&keys::SEND_SEVEN_TV_ACTIVITY)
+        {
+            return;
+        }
+        if self
+            .next_seventv_activity
+            .get(room_id)
+            .is_some_and(|next| now < *next)
+        {
+            return;
+        }
+        // Don't send again before the response.
+        self.next_seventv_activity
+            .insert(room_id.to_owned(), now + SEVENTV_ACTIVITY_PENDING);
+        tracing::debug!(room_id, "Sending 7TV activity");
+        let (http, tx, ctx) = (self.http.clone(), self.tx.clone(), self.ctx.clone());
+        let (seventv_user, room_id) = (me.user_id.clone(), room_id.to_owned());
+        self.runtime.spawn(async move {
+            match seventv_emotes::update_presence(&http, &seventv_user, &room_id).await {
+                Ok(()) => {
+                    let _ = tx.send(Update::SeventvPresenceSent { room_id });
+                    ctx.request_repaint();
+                }
+                Err(err) => tracing::debug!(%err, "Failed to update 7TV activity"),
+            }
+        });
     }
 
     /// `TwitchChannel::refreshPubSub`, for every channel: keeps the EventSub
@@ -419,6 +528,15 @@ impl TwitchServices {
                 if let Some(channel) = state.channel_mut(&channel) {
                     channel.push(chatterino_core::Message::system(&text));
                 }
+            }
+            Update::OwnSeventvUser { for_user, user } => {
+                if for_user == self.user_id {
+                    self.seventv_me = user;
+                }
+            }
+            Update::SeventvPresenceSent { room_id } => {
+                self.next_seventv_activity
+                    .insert(room_id, Instant::now() + SEVENTV_ACTIVITY_INTERVAL);
             }
             Update::SeventvInfo { channel, info } => {
                 if let Some(api) = &self.seventv {

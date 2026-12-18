@@ -379,6 +379,11 @@ mod mirror {
                 seventv("okaychamp", "OkayChamp", 0, 28),
                 seventv("wide", "wideSpeedLaugh3", 0, 84)
             )),
+            // 7TV presences (`updateTwitchPresence`), logged for testing.
+            p if p.starts_with("/7tv.io/v3/users/") && p.ends_with("/presences") => {
+                println!("7TV presence: POST {p}");
+                json("{}".into())
+            }
             // Helix (`TwitchLiveController`): channel 1 is live.
             p if p.starts_with("/api.twitch.tv/helix/streams?") => json(if p.contains("user_id=1") {
                 format!(

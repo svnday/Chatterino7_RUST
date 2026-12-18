@@ -11,6 +11,11 @@ use crate::{Emote, EmoteMap, FetchError, Image, ImageSet, Provider, get_text};
 pub const GLOBAL_EMOTE_SET_URL: &str = "https://7tv.io/v3/emote-sets/global";
 pub const USER_URL: &str = "https://7tv.io/v3/users/twitch/";
 pub const EMOTE_SET_URL: &str = "https://7tv.io/v3/emote-sets/";
+/// `API_URL_PRESENCES`, with the 7TV user ID in place of `{}`.
+pub const PRESENCES_URL: &str = "https://7tv.io/v3/users/{}/presences";
+
+/// `SeventvEmoteSetFlag::Personal`.
+const EMOTE_SET_FLAG_PERSONAL: i64 = 1 << 2;
 
 /// `SeventvActiveEmoteFlag::ZeroWidth`.
 const ACTIVE_FLAG_ZERO_WIDTH: i64 = 1 << 0;
@@ -91,6 +96,26 @@ struct UserInfo {
     id: String,
     #[serde(default)]
     connections: Vec<Connection>,
+    #[serde(default)]
+    emote_sets: Vec<EmoteSetRef>,
+}
+
+/// An entry of `user.emote_sets`: only the ID and flags are read.
+#[derive(Deserialize)]
+struct EmoteSetRef {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    flags: i64,
+}
+
+/// Our own 7TV account (`TwitchAccount::loadSeventvUserID`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwnUser {
+    /// The 7TV user ID, for presence updates.
+    pub user_id: String,
+    /// The first emote set flagged `Personal`, if any.
+    pub personal_emote_set_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -260,6 +285,7 @@ pub fn parse_channel_info(json: &str) -> Result<Option<ChannelInfo>, serde_json:
     let info = user.user.unwrap_or(UserInfo {
         id: String::new(),
         connections: Vec::new(),
+        emote_sets: Vec::new(),
     });
     let index = info
         .connections
@@ -296,6 +322,63 @@ pub async fn fetch_channel_info(
 ) -> Result<Option<ChannelInfo>, FetchError> {
     let url = format!("{USER_URL}{channel_id}");
     Ok(parse_channel_info(&get_text(client, &url, |r| r).await?)?)
+}
+
+/// Our 7TV user from `GET /v3/users/twitch/{our id}`: `None` when the
+/// response has no `user.id` (`loadSeventvUserID`).
+pub fn parse_own_user(json: &str) -> Result<Option<OwnUser>, serde_json::Error> {
+    let user: User = serde_json::from_str(json)?;
+    let Some(info) = user.user.filter(|u| !u.id.is_empty()) else {
+        return Ok(None);
+    };
+    let personal_emote_set_id = info
+        .emote_sets
+        .into_iter()
+        .find(|set| set.flags & EMOTE_SET_FLAG_PERSONAL != 0)
+        .map(|set| set.id);
+    Ok(Some(OwnUser {
+        user_id: info.id,
+        personal_emote_set_id,
+    }))
+}
+
+/// `SeventvAPI::getUserByTwitchID`, for [`parse_own_user`].
+pub async fn fetch_own_user(
+    client: &reqwest::Client,
+    twitch_user_id: &str,
+) -> Result<Option<OwnUser>, FetchError> {
+    let url = format!("{USER_URL}{twitch_user_id}");
+    Ok(parse_own_user(&get_text(client, &url, |r| r).await?)?)
+}
+
+/// The body of `SeventvAPI::updatePresence` for a Twitch channel:
+/// `UserPresenceKindChannel` (1) with the channel's platform ID.
+pub fn presence_payload(twitch_channel_id: &str) -> serde_json::Value {
+    serde_json::json!({
+        "kind": 1,
+        "data": {
+            "id": twitch_channel_id,
+            "platform": "TWITCH",
+        },
+    })
+}
+
+/// `SeventvAPI::updateTwitchPresence`: tells 7TV we are active in a
+/// channel, so everyone there gets our cosmetics and personal emotes.
+pub async fn update_presence(
+    client: &reqwest::Client,
+    seventv_user_id: &str,
+    twitch_channel_id: &str,
+) -> Result<(), FetchError> {
+    let url = PRESENCES_URL.replace("{}", seventv_user_id);
+    client
+        .post(crate::resolve_url(&url))
+        .json(&presence_payload(twitch_channel_id))
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await?
+        .error_for_status()?;
+    Ok(())
 }
 
 /// Parses `GET /v3/users/twitch/{channel id}`.
@@ -408,6 +491,35 @@ mod tests {
         assert_eq!(back.tooltip, "Orig\nChannel 7TV Emote\nBy: Me");
         let again = renamed(&back, "x");
         assert_eq!(again.tooltip, "x\nAlias of Orig\nChannel 7TV Emote\nBy: Me");
+    }
+
+    #[test]
+    fn parses_our_own_user() {
+        let json = r#"{"id":"40030806","user":{"id":"7tv-me","emote_sets":[
+            {"id":"main","flags":0},{"id":"personal","flags":4},{"id":"other","flags":4}]}}"#;
+        assert_eq!(
+            parse_own_user(json).unwrap(),
+            Some(OwnUser {
+                user_id: "7tv-me".into(),
+                personal_emote_set_id: Some("personal".into()),
+            })
+        );
+        let plain = parse_own_user(r#"{"user":{"id":"x","emote_sets":[{"id":"a","flags":1}]}}"#);
+        assert_eq!(plain.unwrap().unwrap().personal_emote_set_id, None);
+        assert_eq!(parse_own_user(r#"{"user":{"id":""}}"#).unwrap(), None);
+        assert_eq!(parse_own_user("{}").unwrap(), None);
+    }
+
+    #[test]
+    fn presence_body_matches_the_cpp() {
+        assert_eq!(
+            presence_payload("11148817"),
+            serde_json::json!({"kind": 1, "data": {"id": "11148817", "platform": "TWITCH"}})
+        );
+        assert_eq!(
+            PRESENCES_URL.replace("{}", "u1"),
+            "https://7tv.io/v3/users/u1/presences"
+        );
     }
 
     #[test]

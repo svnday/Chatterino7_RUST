@@ -1278,6 +1278,11 @@ impl ChatterinoApp {
             Some(parent) => self.client.reply(&channel.name, parent, &text),
             None => self.client.send_message(&channel.name, &text),
         };
+        // sendMessage (not sendReply) reports our activity.
+        if reply_to.is_none() {
+            self.services
+                .on_message_sent(channel.room_state.room_id.as_deref(), &self.settings);
+        }
         match sent {
             Ok(()) => channel.last_sent_message = text,
             Err(err) => channel.push(Message::system(&format!("Could not send: {err}"))),
