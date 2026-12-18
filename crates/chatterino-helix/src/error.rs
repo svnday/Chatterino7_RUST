@@ -15,6 +15,12 @@ pub enum ErrorKind {
     UserNotBroadcaster,
     Ratelimited,
     ConflictingOperation,
+    // Whispers
+    NoVerifiedPhone,
+    RecipientBlockedUser,
+    WhisperSelf,
+    // Chat color
+    InvalidColor,
     // Bans
     TargetBanned,
     CannotBanUser,

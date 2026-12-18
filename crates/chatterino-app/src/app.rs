@@ -1510,7 +1510,11 @@ impl ChatterinoApp {
             return;
         };
         if channel.is_special() {
-            // TODO: `/w` from the whispers split, with the commands port.
+            // CommandController::execCommand: nothing but commands can be
+            // typed in the whispers channel.
+            if channel.name == WHISPERS_CHANNEL && !message.trim().is_empty() {
+                channel.push(Message::system("Use /w <username> <message> to whisper"));
+            }
             return;
         }
         let Some(login) = self.account.as_ref().map(|a| &a.login) else {
@@ -1803,7 +1807,7 @@ impl ChatterinoApp {
     }
 
     /// A split showing this channel: the focused one if it does.
-    fn split_showing(&self, channel: &str) -> Option<SplitId> {
+    pub(crate) fn split_showing(&self, channel: &str) -> Option<SplitId> {
         let shows = |id: SplitId| {
             self.find_split(id)
                 .and_then(|s| s.twitch_channel())
@@ -2013,25 +2017,28 @@ impl ChatterinoApp {
         }
     }
 
+    /// Opens a user card (`UserInfoPopup::setData`).
+    pub(crate) fn open_user_card(&mut self, split: SplitId, user: &str, channel: &str) {
+        let blacklist = self.state.highlight_settings().blacklist.clone();
+        let env = CardEnv {
+            state: &self.state,
+            my_login: self.account.as_ref().map(|a| a.login.as_str()),
+            timeout_buttons: &[],
+            auto_close: false,
+            blacklist: &blacklist,
+            blocked_user_ids: &self.state.ignores().blocked_user_ids,
+            user_data: &self.user_data,
+            hide_notes: false,
+            show_pronouns: self.settings.get(&keys::SHOW_PRONOUNS),
+            show_seventv_avatar: self.settings.get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
+        };
+        self.user_cards.open(user, channel, split, &env);
+    }
+
     fn chat_action(&mut self, split: SplitId, action: ChatAction) {
         match action {
             ChatAction::OpenUserCard { user, channel } => {
-                let blacklist = self.state.highlight_settings().blacklist.clone();
-                let env = CardEnv {
-                    state: &self.state,
-                    my_login: self.account.as_ref().map(|a| a.login.as_str()),
-                    timeout_buttons: &[],
-                    auto_close: false,
-                    blacklist: &blacklist,
-                    blocked_user_ids: &self.state.ignores().blocked_user_ids,
-                    user_data: &self.user_data,
-                    hide_notes: false,
-                    show_pronouns: self.settings.get(&keys::SHOW_PRONOUNS),
-                    show_seventv_avatar: self
-                        .settings
-                        .get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
-                };
-                self.user_cards.open(&user, &channel, split, &env);
+                self.open_user_card(split, &user, &channel);
             }
             ChatAction::Reply { message_id } => self.set_input_reply(split, &message_id),
             ChatAction::ViewThread { root_id } => self.show_reply_thread_popup(split, &root_id),
