@@ -643,6 +643,11 @@ impl SplitInput {
         }
     }
 
+    /// The text box's id, once it has been drawn.
+    pub fn text_id(&self) -> Option<egui::Id> {
+        self.id
+    }
+
     /// `SplitInput::setReply`: replaces the old reply's `@name` with the new
     /// one's, or removes it when `target` is `None`.
     pub fn set_reply(&mut self, ctx: &egui::Context, target: Option<ReplyTarget>) {

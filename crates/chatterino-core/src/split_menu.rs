@@ -323,6 +323,53 @@ pub fn percent_encode(text: &str) -> String {
     out
 }
 
+/// The `on`/`off`/toggle argument of the `setChannelNotification` and
+/// `setHighlightSounds` hotkeys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Toggle {
+    On,
+    Off,
+    Toggle,
+}
+
+impl Toggle {
+    /// `off` and `on`; anything else (or nothing) toggles.
+    pub fn from_arg(arg: Option<&str>) -> Self {
+        match arg {
+            Some("off") => Self::Off,
+            Some("on") => Self::On,
+            _ => Self::Toggle,
+        }
+    }
+}
+
+/// `setChannelNotification`: `add`/`remove`/`updateChannelNotification`.
+/// Adding appends even when the channel is already there, like C++.
+pub fn set_notification(channels: &mut Vec<String>, channel: &str, mode: Toggle) {
+    match mode {
+        Toggle::On => channels.push(channel.to_owned()),
+        Toggle::Off => channels.retain(|c| !c.eq_ignore_ascii_case(channel)),
+        Toggle::Toggle => toggle_notification(channels, channel),
+    }
+}
+
+/// `setHighlightSounds`: `Settings::mute`, `unmute` (note: `on` means
+/// sounds on, so it unmutes) or `toggleMutedChannel`. Muted names are
+/// compared case-insensitively.
+pub fn set_muted(muted: &mut Vec<String>, channel: &str, mode: Toggle) {
+    let is_muted = muted.iter().any(|c| c.eq_ignore_ascii_case(channel));
+    let mute = match mode {
+        Toggle::Off => true,
+        Toggle::On => false,
+        Toggle::Toggle => !is_muted,
+    };
+    if mute && !is_muted {
+        muted.push(channel.to_owned());
+    } else if !mute {
+        muted.retain(|c| !c.eq_ignore_ascii_case(channel));
+    }
+}
+
 /// `NotificationController::isChannelNotified`.
 pub fn is_notified(channels: &[String], channel: &str) -> bool {
     channels.iter().any(|c| c.eq_ignore_ascii_case(channel))
@@ -475,6 +522,34 @@ mod tests {
         assert_eq!(list, ["x"]);
         toggle_notification(&mut list, "pajlada");
         assert_eq!(list, ["x", "pajlada"]);
+    }
+
+    #[test]
+    fn hotkey_on_off_arguments() {
+        assert_eq!(Toggle::from_arg(Some("on")), Toggle::On);
+        assert_eq!(Toggle::from_arg(Some("off")), Toggle::Off);
+        assert_eq!(Toggle::from_arg(Some("toggle")), Toggle::Toggle);
+        assert_eq!(Toggle::from_arg(None), Toggle::Toggle);
+
+        let mut list = vec!["Forsen".to_owned()];
+        set_notification(&mut list, "forsen", Toggle::On);
+        assert_eq!(list.len(), 2);
+        set_notification(&mut list, "forsen", Toggle::Off);
+        assert!(list.is_empty());
+        set_notification(&mut list, "forsen", Toggle::Toggle);
+        assert_eq!(list, ["forsen"]);
+
+        // "off" turns the sounds off: the channel is muted.
+        let mut muted = Vec::new();
+        set_muted(&mut muted, "forsen", Toggle::Off);
+        set_muted(&mut muted, "forsen", Toggle::Off);
+        assert_eq!(muted, ["forsen"]);
+        set_muted(&mut muted, "FORSEN", Toggle::On);
+        assert!(muted.is_empty());
+        set_muted(&mut muted, "forsen", Toggle::Toggle);
+        assert_eq!(muted, ["forsen"]);
+        set_muted(&mut muted, "forsen", Toggle::Toggle);
+        assert!(muted.is_empty());
     }
 
     #[test]

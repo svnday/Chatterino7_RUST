@@ -387,6 +387,11 @@ pub struct ChatterinoApp {
     /// generation they were read at.
     window_hotkeys: Vec<chatterino_settings::hotkeys::Hotkey>,
     applied_hotkeys_generation: Option<u64>,
+    /// The last click was on the splits rather than in a popup window, so
+    /// split hotkeys go to the focused split.
+    splits_have_keyboard: bool,
+    /// The popup windows (egui `Order::Middle` layers) open last frame.
+    open_windows: HashSet<egui::LayerId>,
     /// Every hotkey, for the shortcut text in menus.
     hotkeys: chatterino_settings::hotkeys::Hotkeys,
     /// The split menu's open "How to..." window.
@@ -548,6 +553,8 @@ impl ChatterinoApp {
             quick_switcher: QuickSwitcher::default(),
             window_hotkeys: Vec::new(),
             hotkeys: Default::default(),
+            splits_have_keyboard: true,
+            open_windows: HashSet::new(),
             tutorial: None,
             applied_hotkeys_generation: None,
         };
@@ -1058,6 +1065,35 @@ impl ChatterinoApp {
             self.hotkeys = chatterino_settings::hotkeys::Hotkeys::load(&mut self.settings);
             self.window_hotkeys = window_hotkeys::load(&self.hotkeys);
         }
+        // Qt scopes split hotkeys to the focused split. Here a popup window
+        // (user card, search, …) that opens or is clicked takes them away
+        // from the splits until a split is clicked again or every popup is
+        // closed; menus and tooltips don't count.
+        if let Some(pos) = ctx.input(|i| {
+            i.pointer
+                .primary_pressed()
+                .then(|| i.pointer.interact_pos())
+                .flatten()
+        }) {
+            match ctx.layer_id_at(pos).map(|l| l.order) {
+                None | Some(egui::Order::Background) => self.splits_have_keyboard = true,
+                Some(egui::Order::Middle) => self.splits_have_keyboard = false,
+                Some(_) => {}
+            }
+        }
+        // After the click: a popup the click opened takes the keyboard.
+        let windows: HashSet<egui::LayerId> = ctx
+            .memory(|m| m.areas().visible_layer_ids())
+            .into_iter()
+            .filter(|l| l.order == egui::Order::Middle)
+            .collect();
+        if windows.is_empty() {
+            self.splits_have_keyboard = true;
+        } else if windows.iter().any(|l| !self.open_windows.contains(l)) {
+            self.splits_have_keyboard = false;
+        }
+        self.open_windows = windows;
+        let hotkey_split = self.hotkey_split(ctx);
         let typing_in_dialog = self.quick_switcher.is_open() || self.channel_dialog.is_some();
         if !typing_in_dialog {
             for action in window_hotkeys::pressed(ctx, &self.window_hotkeys) {
@@ -1067,12 +1103,17 @@ impl ChatterinoApp {
                     WindowAction::OpenTab(target) => self.open_tab_by(&target),
                     WindowAction::HistoryBack => self.select_history(false),
                     WindowAction::HistoryForward => self.select_history(true),
+                    WindowAction::Split(name, args) => {
+                        if let Some(id) = hotkey_split {
+                            self.split_hotkey(id, &name, &args);
+                        }
+                    }
                     WindowAction::ToggleLocalR9K => {
                         let hide = self.settings.get(&keys::HIDE_SIMILAR);
                         self.settings.set(&keys::HIDE_SIMILAR, !hide);
                     }
                     WindowAction::ChangeMultichannelContext(arg) => {
-                        if let Some(id) = self.focused {
+                        if let Some(id) = hotkey_split {
                             self.change_multichannel_context(id, arg.as_deref());
                         }
                     }
@@ -1237,7 +1278,13 @@ impl ChatterinoApp {
             }
         }
         if self.focused == Some(id) {
-            self.focused = None;
+            // SplitContainer::releaseSplit focuses the first split left.
+            let i = self.selected_tab_index();
+            self.focused = self.main_window().tabs[i]
+                .splits
+                .splits()
+                .first()
+                .map(|s| s.id);
         }
         self.sync_channels();
     }
