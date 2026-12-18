@@ -36,6 +36,7 @@ pub mod recent_messages;
 pub mod search;
 pub mod send;
 pub mod split_header;
+pub mod tab_highlight;
 pub mod tab_history;
 pub mod theme;
 pub mod threads;
