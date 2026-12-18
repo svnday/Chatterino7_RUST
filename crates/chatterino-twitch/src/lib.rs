@@ -19,7 +19,7 @@ pub mod auth;
 mod client;
 pub mod events;
 
-pub use auth::{AuthError, TokenInfo, validate_token};
+pub use auth::{AuthError, TokenInfo, TokenStatus, validate_token};
 pub use chatterino_irc as irc;
 pub use client::{
     ANONYMOUS_USERNAME, CHANNELS_PER_CONNECTION, ClientConfig, ClientError, ClientEvent,

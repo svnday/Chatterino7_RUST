@@ -12,16 +12,39 @@ use crate::settings_dialog::hotkeys::qt_key_name;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WindowAction {
     OpenQuickSwitcher,
+    /// `openFollowedChannels`.
+    OpenFollowedChannels,
     /// `last`, `next`, `previous` or an index.
     OpenTab(String),
     HistoryBack,
     HistoryForward,
+    /// `toggleLocalR9K`: show or hide similar messages.
+    ToggleLocalR9K,
     /// `changeMultichannelContext`: `next`, `prev` or an index; `None`
     /// when the hotkey has no argument.
     ChangeMultichannelContext(Option<String>),
     /// `reloadEmotes`: `channel`, `subscriber` or `None` for everything.
     ReloadEmotes(Option<String>),
+    /// A split hotkey from [`SPLIT_ACTIONS`] for the focused split, with
+    /// its arguments (`Split::addShortcuts`).
+    Split(String, Vec<String>),
 }
+
+/// The split hotkeys that act like the split header's menu entries.
+pub const SPLIT_ACTIONS: &[&str] = &[
+    "delete",
+    "changeChannel",
+    "reconnect",
+    "pickFilters",
+    "openInBrowser",
+    "openInCustomPlayer",
+    "openPlayerInBrowser",
+    "openViewerList",
+    "clearMessages",
+    "setChannelNotification",
+    "setHighlightSounds",
+    "openSubscriptionPage",
+];
 
 /// The window hotkeys that are bound to one key press.
 pub fn load(hotkeys: &Hotkeys) -> Vec<Hotkey> {
@@ -33,14 +56,18 @@ pub fn load(hotkeys: &Hotkeys) -> Vec<Hotkey> {
             Category::Window => matches!(
                 h.action.as_str(),
                 "openQuickSwitcher"
+                    | "openFollowedChannels"
                     | "openTab"
                     | "selectTabHistoryBack"
                     | "selectTabHistoryForward"
+                    | "toggleLocalR9K"
             ),
-            Category::Split => matches!(
-                h.action.as_str(),
-                "changeMultichannelContext" | "reloadEmotes"
-            ),
+            Category::Split => {
+                matches!(
+                    h.action.as_str(),
+                    "changeMultichannelContext" | "reloadEmotes"
+                ) || SPLIT_ACTIONS.contains(&h.action.as_str())
+            }
             _ => false,
         })
         .cloned()
@@ -50,18 +77,23 @@ pub fn load(hotkeys: &Hotkeys) -> Vec<Hotkey> {
 fn action_of(hotkey: &Hotkey) -> Option<WindowAction> {
     match hotkey.action.as_str() {
         "openQuickSwitcher" => Some(WindowAction::OpenQuickSwitcher),
+        "openFollowedChannels" => Some(WindowAction::OpenFollowedChannels),
         "openTab" => hotkey
             .arguments
             .first()
             .map(|a| WindowAction::OpenTab(a.clone())),
         "selectTabHistoryBack" => Some(WindowAction::HistoryBack),
         "selectTabHistoryForward" => Some(WindowAction::HistoryForward),
+        "toggleLocalR9K" => Some(WindowAction::ToggleLocalR9K),
         "changeMultichannelContext" => Some(WindowAction::ChangeMultichannelContext(
             hotkey.arguments.first().cloned(),
         )),
         "reloadEmotes" => Some(WindowAction::ReloadEmotes(
             hotkey.arguments.first().cloned(),
         )),
+        name if hotkey.category == Category::Split && SPLIT_ACTIONS.contains(&name) => Some(
+            WindowAction::Split(name.to_owned(), hotkey.arguments.clone()),
+        ),
         _ => None,
     }
 }

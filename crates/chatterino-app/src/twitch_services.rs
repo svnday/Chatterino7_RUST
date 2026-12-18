@@ -58,6 +58,25 @@ impl HistorySettings {
     }
 }
 
+/// What a finished command asks the app to do, besides `addSystemMessage`.
+pub enum CommandOutput {
+    /// A system message in the channel the command ran in.
+    System(String),
+    /// A whisper that Helix accepted (`appendWhisperMessageWordsLocally`).
+    SentWhisper {
+        sender: String,
+        target: String,
+        target_login: String,
+        text: String,
+    },
+    /// `TwitchAccount::blockUser` / `unblockUser`'s local bookkeeping.
+    Blocked {
+        id: String,
+        login: String,
+        blocked: bool,
+    },
+}
+
 enum Update {
     Streams {
         batch: Vec<String>,
@@ -92,6 +111,14 @@ enum Update {
     Bttv(bttv::Event),
     EventSub(chatterino_eventsub::Notification),
     Seventv(seventv::Event),
+    /// Forget what belonged to the previous account: its Twitch emotes and
+    /// the users it whispered with (`TwitchAccount::whisperUsers_`).
+    AccountChanged,
+    /// The account's Twitch emotes, name to ID (`reloadEmotes`).
+    OwnTwitchEmotes {
+        for_user: String,
+        emotes: std::collections::HashMap<String, String>,
+    },
     /// The account's blocked users (`TwitchAccount::loadBlocks`),
     /// replacing the ones known.
     Blocks {
@@ -120,6 +147,17 @@ enum Update {
     SystemMessage {
         channel: String,
         text: String,
+    },
+    SentWhisper {
+        sender: String,
+        target: String,
+        target_login: String,
+        text: String,
+    },
+    Blocked {
+        id: String,
+        login: String,
+        blocked: bool,
     },
 }
 
@@ -297,10 +335,37 @@ impl TwitchServices {
                 blocks: Vec::new(),
             });
             self.load_blocks();
+            // The emotes and whisper users belong to the account.
+            let _ = self.tx.send(Update::AccountChanged);
+            self.load_own_emotes();
             self.seventv_me = None;
             self.next_seventv_activity.clear();
             self.load_seventv_user();
         }
+    }
+
+    /// `TwitchAccount::reloadEmotes`, on every account change. The first
+    /// emote with a name wins, like its `try_emplace`.
+    fn load_own_emotes(&self) {
+        if self.user_id.is_empty() {
+            return;
+        }
+        let (helix, tx, ctx) = (self.helix.clone(), self.tx.clone(), self.ctx.clone());
+        let for_user = self.user_id.clone();
+        self.runtime.spawn(async move {
+            match helix.get_user_emotes(&for_user).await {
+                Ok(list) => {
+                    let mut emotes = std::collections::HashMap::with_capacity(list.len());
+                    for e in list {
+                        let name = chatterino_providers::twitch::clean_up_emote_code(&e.name);
+                        emotes.entry(name).or_insert(e.id);
+                    }
+                    let _ = tx.send(Update::OwnTwitchEmotes { for_user, emotes });
+                    ctx.request_repaint();
+                }
+                Err(err) => tracing::warn!(%err, "Failed to load Twitch emotes"),
+            }
+        });
     }
 
     /// `TwitchAccount::loadBlocks`, on every account change: retries with
@@ -655,6 +720,41 @@ impl TwitchServices {
         });
     }
 
+    /// Like [`Self::spawn_command`] for a command with more to do than
+    /// show a message.
+    pub fn spawn_command_outputs<F>(&self, channel: String, work: F)
+    where
+        F: std::future::Future<Output = Vec<CommandOutput>> + Send + 'static,
+    {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        self.runtime.spawn(async move {
+            for output in work.await {
+                let update = match output {
+                    CommandOutput::System(text) => Update::SystemMessage {
+                        channel: channel.clone(),
+                        text,
+                    },
+                    CommandOutput::SentWhisper {
+                        sender,
+                        target,
+                        target_login,
+                        text,
+                    } => Update::SentWhisper {
+                        sender,
+                        target,
+                        target_login,
+                        text,
+                    },
+                    CommandOutput::Blocked { id, login, blocked } => {
+                        Update::Blocked { id, login, blocked }
+                    }
+                };
+                let _ = tx.send(update);
+            }
+            ctx.request_repaint();
+        });
+    }
+
     /// Runs timers and applies finished work. Call once per frame.
     pub fn poll(&mut self, state: &mut ChatState, moderation: &ModerationOptions) {
         self.refresh_eventsub(state);
@@ -783,6 +883,32 @@ impl TwitchServices {
                 if let Some(channel) = state.channel_mut(&channel) {
                     channel.push(chatterino_core::Message::system(&text));
                 }
+            }
+            Update::SentWhisper {
+                sender,
+                target,
+                target_login,
+                text,
+            } => state.add_sent_whisper(&sender, &target, &target_login, &text),
+            Update::AccountChanged => {
+                state.own_twitch_emotes = std::sync::Arc::default();
+                state.whispers.chatters = Default::default();
+            }
+            Update::OwnTwitchEmotes { for_user, emotes } => {
+                if for_user == self.user_id {
+                    state.own_twitch_emotes = std::sync::Arc::new(emotes);
+                }
+            }
+            Update::Blocked { id, login, blocked } => {
+                let mut ignores = state.ignores().clone();
+                if blocked {
+                    ignores.blocked_user_ids.insert(id);
+                    ignores.blocked_user_logins.insert(login);
+                } else {
+                    ignores.blocked_user_ids.remove(&id);
+                    ignores.blocked_user_logins.remove(&login);
+                }
+                state.set_ignores(ignores);
             }
             Update::Blocks { for_user, blocks } => {
                 if for_user == self.user_id {

@@ -8,6 +8,7 @@
 mod misc;
 mod moderation;
 mod reply;
+mod twitch;
 
 use std::path::PathBuf;
 
@@ -32,16 +33,27 @@ pub type Builtin = fn(&mut ChatterinoApp, &CommandContext) -> String;
 
 pub type Commands = CommandController<Builtin>;
 
+/// `TWITCH_WHISPER_COMMANDS`.
+const TWITCH_WHISPER_COMMANDS: [&str; 2] = ["/w", ".w"];
+
 /// Registers the built-in commands, in the order of the C++ constructor
 /// (that order is also the tab completion order).
 pub fn register_builtins(commands: &mut Commands) {
     // Deprecated commands.
+    commands.register("/ignore", twitch::ignore_user);
+    commands.register("/unignore", twitch::unignore_user);
     commands.register("/follow", misc::follow);
     commands.register("/unfollow", misc::unfollow);
 
     // Supported commands.
+    commands.register("/uptime", misc::uptime);
+    commands.register("/block", twitch::block_user);
+    commands.register("/unblock", twitch::unblock_user);
+    commands.register("/user", misc::user);
+    commands.register("/usercard", misc::open_usercard);
     commands.register("/requests", misc::requests);
     commands.register("/lowtrust", misc::lowtrust);
+    commands.register("/chatters", twitch::chatters);
     commands.register("/popout", misc::popout);
     commands.register("/clearmessages", misc::clearmessages);
     commands.register("/openurl", misc::open_url);
@@ -50,6 +62,7 @@ pub fn register_builtins(commands: &mut Commands) {
     commands.register("/fakemsg", misc::inject_fake_message);
     commands.register("/reply", reply::send_reply);
     commands.register("/copy", misc::copy_to_clipboard);
+    commands.register("/color", twitch::update_user_color);
     commands.register("/mod", moderation::add_moderator);
     commands.register("/unmod", moderation::remove_moderator);
     commands.register("/vip", moderation::add_vip);
@@ -59,6 +72,9 @@ pub fn register_builtins(commands: &mut Commands) {
     commands.register("/timeout", moderation::send_timeout);
     commands.register("/ban", moderation::send_ban);
     commands.register("/banid", moderation::send_ban_by_id);
+    for name in TWITCH_WHISPER_COMMANDS {
+        commands.register(name, twitch::send_whisper);
+    }
 }
 
 /// Builds the command controller with the built-ins and the user's custom
