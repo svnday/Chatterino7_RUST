@@ -115,6 +115,8 @@ enum SplitAction {
     SetFilters(SplitId),
     /// "Search…" (`Split::showSearch(true)`).
     Search(SplitId),
+    /// "Show chatter list" (`Split::openChatterList`).
+    ChatterList(SplitId),
     /// "Mute highlight sounds" (`Settings::toggleMutedChannel`).
     ToggleMuted(String),
     AddSibling(SplitId),
@@ -341,6 +343,8 @@ pub struct ChatterinoApp {
     user_data: chatterino_core::user_data::UserDataStore,
     /// Open `SearchPopup`s.
     search_popups: SearchPopups,
+    /// Open chatter lists.
+    chatter_lists: crate::chatter_list::ChatterListPopups,
     /// Open `ReplyThreadPopup`s.
     thread_popups: ReplyThreadPopups,
     theme: Theme,
@@ -484,6 +488,7 @@ impl ChatterinoApp {
             settings_dialog: SettingsDialog::default(),
             user_cards,
             search_popups: SearchPopups::default(),
+            chatter_lists: Default::default(),
             thread_popups: ReplyThreadPopups::default(),
             helix,
             services,
@@ -1368,6 +1373,50 @@ impl ChatterinoApp {
         self.search_popups = popups;
     }
 
+    /// `Split::openChatterList`.
+    fn open_chatter_list(&mut self, split: SplitId) {
+        let Some(name) = self
+            .find_split(split)
+            .and_then(Split::twitch_channel)
+            .map(|c| Channel::new(c).name)
+        else {
+            return;
+        };
+        let Some(channel) = self.state.channel(&name) else {
+            return;
+        };
+        let Some(room_id) = channel.room_state.room_id.clone() else {
+            return;
+        };
+        let request = crate::chatter_list::Request {
+            channel: name,
+            room_id,
+            my_user_id: self
+                .account
+                .as_ref()
+                .map(|a| a.user_id.clone())
+                .unwrap_or_default(),
+            is_broadcaster: channel.is_broadcaster(),
+            has_mod_rights: channel.has_mod_rights(),
+            split,
+        };
+        self.chatter_lists
+            .open(&self.runtime, &self.helix, &self.ctx, request);
+    }
+
+    /// Draws the chatter lists; a double click opens the user's card.
+    fn chatter_lists_ui(&mut self, ctx: &egui::Context) {
+        for open in self.chatter_lists.show(ctx) {
+            self.chat_action(
+                open.split,
+                ChatAction::OpenUserCard {
+                    user: open.user,
+                    channel: open.channel,
+                },
+            );
+        }
+    }
+
     fn search_popups_ui(&mut self, ctx: &egui::Context) {
         let actions = self.search_popups.show(
             ctx,
@@ -1938,6 +1987,7 @@ impl ChatterinoApp {
                     self.open_channel_dialog(id, "Change channel", false)
                 }
                 SplitAction::Search(id) => self.show_search(Some(id)),
+                SplitAction::ChatterList(id) => self.open_chatter_list(id),
                 SplitAction::ToggleMuted(channel) => {
                     let mut muted = self.settings.get(&keys::MUTED_CHANNELS);
                     toggle_muted_channel(&mut muted, &channel);
@@ -2123,6 +2173,16 @@ impl ChatterinoApp {
             }
             if ui.button("Search…").clicked() {
                 action = Some(SplitAction::Search(id));
+                ui.close();
+            }
+            if split.twitch_channel().is_some()
+                && self
+                    .state
+                    .channel(channel_name.as_deref().unwrap_or_default())
+                    .is_some_and(Channel::has_mod_rights)
+                && ui.button("Show chatter list").clicked()
+            {
+                action = Some(SplitAction::ChatterList(id));
                 ui.close();
             }
             if ui.button("Set filters…").clicked() {
@@ -2607,6 +2667,7 @@ impl eframe::App for ChatterinoApp {
             .show(ui, |ui| self.split_container(ui));
         self.user_cards_ui(&ctx);
         self.search_popups_ui(&ctx);
+        self.chatter_lists_ui(&ctx);
         self.thread_popups_ui(&ctx);
     }
 

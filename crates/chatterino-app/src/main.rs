@@ -17,6 +17,7 @@
 mod accounts;
 mod app;
 mod chat_view;
+mod chatter_list;
 mod crash;
 mod emote_popup;
 mod emotes;
