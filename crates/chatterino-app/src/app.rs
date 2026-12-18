@@ -284,9 +284,14 @@ struct SplitDrag {
     split: Split,
     /// The uid of the window it came from; only that window ends the drag.
     window: u64,
-    /// The mouse on the screen, in points, read each frame: the drop can
-    /// land in another window.
+    /// The mouse on the screen, in physical pixels, read each frame: the
+    /// drop can land in another window.
     pointer: Option<egui::Pos2>,
+    /// The uid of the frontmost window under the mouse.
+    over: Option<u64>,
+    /// Set when the drag ends this frame: `true` for Escape (back where it
+    /// was), `false` for a release (drop where the preview is).
+    ended: Option<bool>,
     /// The window (uid) and the place in its selected tab it would land.
     hover: Option<(u64, Option<Vec<usize>>, Direction)>,
     /// The tab it came from, and that tab as it was, to put it back.
@@ -419,6 +424,8 @@ pub struct ChatterinoApp {
     /// The uid of the window that shows the channel and filter dialogs and
     /// the quick switcher.
     dialogs_window: u64,
+    /// Window uids, the last focused first (z-order, roughly).
+    window_order: Vec<u64>,
     /// The popup windows' runtime state while another window is drawn.
     window_uis: HashMap<u64, windows::WindowUi>,
     window_icon: std::sync::Arc<egui::IconData>,
@@ -592,6 +599,7 @@ impl ChatterinoApp {
             selected_window,
             dialogs_window: selected_window,
             window_uis: HashMap::new(),
+            window_order: vec![selected_window],
             window_icon: crate::window_icon(),
             applied_hotkeys_generation: None,
         };
@@ -2577,10 +2585,14 @@ impl ChatterinoApp {
                     egui::StrokeKind::Inside,
                 );
             }
-            if own_drag && escape {
-                self.cancel_split_drag();
-            } else if own_drag && released {
-                self.finish_split_drag();
+            // Ended after every window has drawn (`end_split_drag`), so the
+            // drop uses this frame's preview whichever window it is in.
+            if own_drag && let Some(drag) = &mut self.split_drag {
+                if escape {
+                    drag.ended = Some(true);
+                } else if released {
+                    drag.ended.get_or_insert(false);
+                }
             }
         }
 
@@ -2626,6 +2638,8 @@ impl ChatterinoApp {
                 split,
                 window,
                 pointer: None,
+                over: None,
+                ended: None,
                 hover: None,
                 tab,
                 original,
@@ -3380,6 +3394,7 @@ impl eframe::App for ChatterinoApp {
         // The rename and close dialogs of this window's tabs.
         self.notebook_dialogs_ui(&ctx);
         self.popup_windows_ui(&ctx);
+        self.end_split_drag();
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

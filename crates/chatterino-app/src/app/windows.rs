@@ -233,6 +233,8 @@ impl ChatterinoApp {
             return;
         }
         self.selected_window = selected;
+        self.window_order.retain(|u| *u != selected);
+        self.window_order.insert(0, selected);
         let Some(index) = self.layout.windows.iter().position(|w| w.uid.0 == selected) else {
             return;
         };
@@ -365,6 +367,11 @@ impl ChatterinoApp {
             return;
         };
         let window = self.layout.windows.remove(index);
+        // A split dragged out of it closes with it.
+        if self.split_drag.as_ref().is_some_and(|d| d.window == uid.0) {
+            self.split_drag = None;
+        }
+        self.window_order.retain(|u| *u != uid.0);
         if let Some([_, _, w, h]) = window.geometry
             && w > 0
             && h > 0
@@ -403,30 +410,80 @@ impl ChatterinoApp {
         }
     }
 
-    /// Where the mouse is on the screen while a split is dragged. The
-    /// window the drag started in keeps the mouse until the button is let
-    /// go, so the other windows can't tell where it is themselves.
+    /// Where the mouse is on the screen while a split is dragged, and the
+    /// one window under it. The window the drag started in keeps the mouse
+    /// until the button is let go, so the other windows can't tell where it
+    /// is themselves.
     pub(super) fn update_drag_pointer(&mut self, ctx: &egui::Context) {
         let Some(origin) = self.split_drag.as_ref().map(|d| d.window) else {
             return;
         };
-        let viewport = self.viewport_of(origin);
-        let pointer = screen_pointer(ctx, viewport);
+        let pointer = screen_pointer(ctx, self.viewport_of(origin));
+        // Front to back: the window the drag started in (it has the focus),
+        // then the others from the last focused.
+        let mut order = vec![origin];
+        order.extend(self.window_order.iter().copied().filter(|u| *u != origin));
+        order.extend(
+            self.layout
+                .windows
+                .iter()
+                .map(|w| w.uid.0)
+                .filter(|u| !order.contains(u))
+                .collect::<Vec<_>>(),
+        );
+        let zoom = ctx.zoom_factor();
+        let over = pointer.and_then(|(phys, _)| {
+            order.into_iter().find(|uid| {
+                ctx.input_for(self.viewport_of(*uid), |i| {
+                    let ppp = i.viewport().native_pixels_per_point? * zoom;
+                    let rect = i.viewport().inner_rect?;
+                    Some(rect.contains(egui::pos2(phys.x / ppp, phys.y / ppp)))
+                })
+                .unwrap_or(false)
+            })
+        });
         if let Some(drag) = &mut self.split_drag {
-            drag.pointer = pointer;
+            drag.pointer = pointer.map(|(phys, _)| phys);
+            drag.over = over;
+            // The OS says the button is up: a mouse-up egui missed (e.g.
+            // after Alt+Tab) still ends the drag.
+            if pointer.is_some_and(|(_, down)| !down) {
+                drag.ended.get_or_insert(false);
+            }
         }
     }
 
-    /// The dragged split's mouse position in the window being drawn.
+    /// The dragged split's mouse position in the window being drawn, if
+    /// the mouse is over this window and not over one in front of it.
     pub(super) fn drag_pointer_in(&self, ui: &egui::Ui) -> Option<egui::Pos2> {
         let drag = self.split_drag.as_ref()?;
-        let local = || ui.input(|i| i.pointer.latest_pos());
-        let Some(screen) = drag.pointer else {
+        let here = self.window().uid.0;
+        let Some(phys) = drag.pointer else {
             // Unknown on the screen: only the window it started in knows.
-            return (drag.window == self.window().uid.0).then(local).flatten();
+            return (drag.window == here)
+                .then(|| ui.input(|i| i.pointer.latest_pos()))
+                .flatten();
         };
-        let origin = ui.input(|i| i.viewport().inner_rect)?.min;
-        Some(egui::pos2(screen.x - origin.x, screen.y - origin.y))
+        if drag.over != Some(here) {
+            return None;
+        }
+        // Each window converts with its own scale (monitors can differ).
+        let zoom = ui.ctx().zoom_factor();
+        ui.input(|i| {
+            let ppp = i.viewport().native_pixels_per_point? * zoom;
+            let origin = i.viewport().inner_rect?.min;
+            Some(egui::pos2(phys.x / ppp - origin.x, phys.y / ppp - origin.y))
+        })
+    }
+
+    /// Ends a drag the origin window saw end this frame, once every window
+    /// has said where the split would land (`ui` calls it last).
+    pub(super) fn end_split_drag(&mut self) {
+        match self.split_drag.as_ref().and_then(|d| d.ended) {
+            Some(true) => self.cancel_split_drag(),
+            Some(false) => self.finish_split_drag(),
+            None => {}
+        }
     }
 
     /// Where the dragged split would land in the window being drawn, or
@@ -439,9 +496,17 @@ impl ChatterinoApp {
         let Some(drag) = &mut self.split_drag else {
             return;
         };
+        // Once the button is up the last preview stands; so does another
+        // window's while the mouse can't be placed on the screen.
+        if drag.ended.is_some() {
+            return;
+        }
+        let placed = drag.pointer.is_some() || drag.window == here;
         match target {
             Some((node, direction)) => drag.hover = Some((here, node, direction)),
-            None if drag.hover.as_ref().is_some_and(|h| h.0 == here) => drag.hover = None,
+            None if placed && drag.hover.as_ref().is_some_and(|h| h.0 == here) => {
+                drag.hover = None;
+            }
             None => {}
         }
     }
@@ -474,22 +539,26 @@ impl ChatterinoApp {
     }
 }
 
-/// The mouse on the screen in points. On Windows from the OS, so it is
+/// The mouse on the screen in physical pixels, and whether the left button
+/// is down (`None` where only egui knows). On Windows from the OS, so it is
 /// known over every window; elsewhere from the window that has the mouse.
 #[cfg(windows)]
-fn screen_pointer(ctx: &egui::Context, viewport: egui::ViewportId) -> Option<egui::Pos2> {
+fn screen_pointer(_ctx: &egui::Context, _viewport: egui::ViewportId) -> Option<(egui::Pos2, bool)> {
     use device_query::{DeviceQuery, DeviceState};
-    let (x, y) = DeviceState::new().get_mouse().coords;
-    let ppp =
-        ctx.input_for(viewport, |i| i.viewport().native_pixels_per_point)? * ctx.zoom_factor();
-    Some(egui::pos2(x as f32 / ppp, y as f32 / ppp))
+    let mouse = DeviceState::new().get_mouse();
+    let (x, y) = mouse.coords;
+    // device_query numbers the buttons from 1 (left).
+    let down = mouse.button_pressed.get(1).copied().unwrap_or(true);
+    Some((egui::pos2(x as f32, y as f32), down))
 }
 
 #[cfg(not(windows))]
-fn screen_pointer(ctx: &egui::Context, viewport: egui::ViewportId) -> Option<egui::Pos2> {
+fn screen_pointer(ctx: &egui::Context, viewport: egui::ViewportId) -> Option<(egui::Pos2, bool)> {
+    let zoom = ctx.zoom_factor();
     ctx.input_for(viewport, |i| {
         let local = i.pointer.latest_pos()?;
         let origin = i.viewport().inner_rect?.min;
-        Some(origin + local.to_vec2())
+        let ppp = i.viewport().native_pixels_per_point? * zoom;
+        Some(((origin + local.to_vec2()) * ppp, true))
     })
 }
