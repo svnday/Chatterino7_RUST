@@ -215,6 +215,10 @@ impl UserCards {
         self.view.set_header_options(options);
     }
 
+    pub fn set_hidden_messages(&mut self, hidden: crate::chat_view::HiddenMessages) {
+        self.view.set_hidden_messages(hidden);
+    }
+
     /// `ChannelView::showUserInfoPopup` and `UserInfoPopup::setData`:
     /// `name` may be `id:<user id>`.
     pub fn open(&mut self, name: &str, channel: &str, split: SplitId, env: &CardEnv) {

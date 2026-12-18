@@ -10,6 +10,7 @@ mod chat_settings;
 mod misc;
 mod moderation;
 mod participation;
+mod pin;
 mod reply;
 mod technorino;
 mod twitch;
@@ -125,6 +126,8 @@ pub fn register_builtins(commands: &mut Commands) {
     commands.register("/lockprediction", participation::lock_prediction);
     commands.register("/cancelprediction", participation::cancel_prediction);
     commands.register("/completeprediction", participation::complete_prediction);
+    commands.register("/pin", pin::pin);
+    commands.register("/unpin", pin::unpin);
 }
 
 /// Builds the command controller with the built-ins and the user's custom

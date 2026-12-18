@@ -184,6 +184,7 @@ impl ChatterinoApp {
             kind: &split.kind,
             is_twitch: twitch_name.is_some(),
             has_mod_rights: channel.is_some_and(|c| self.has_mod_rights(c)),
+            live: channel.is_some_and(|c| c.live.status.live),
             has_custom_player: !self.settings.get(&keys::CUSTOM_URI_SCHEME).is_empty(),
             notified: twitch_name.as_deref().is_some_and(|name| {
                 split_menu::is_notified(
@@ -243,6 +244,20 @@ impl ChatterinoApp {
                 {
                     open_url(&url);
                 }
+            }
+            MenuAction::OpenModView => {
+                if let Some(name) = &twitch_name {
+                    open_url(&split_menu::mod_view_url(name));
+                }
+            }
+            // `twitchChannel->createClip({}, {})`: what a bare /clip does.
+            MenuAction::CreateClip => {
+                if let Some(name) = &twitch_name {
+                    self.run_command(id, name, "/clip");
+                }
+            }
+            MenuAction::ToggleModerationMode => {
+                self.set_moderation_mode(id, !split.moderation_mode);
             }
             MenuAction::OpenWhispersInBrowser => {
                 if let Some(account) = &self.account {
@@ -340,6 +355,7 @@ impl ChatterinoApp {
             return;
         };
         let is_whispers = split.kind == "whispers";
+        let moderation_mode = split.moderation_mode;
         let twitch_name = match split.kind.as_str() {
             "twitch" | "multi" => split_channel_name(split),
             _ => None,
@@ -356,6 +372,27 @@ impl ChatterinoApp {
             "openPlayerInBrowser" => MenuAction::OpenPlayerInBrowser,
             "openViewerList" => MenuAction::ChatterList,
             "clearMessages" => MenuAction::ClearMessages,
+            "openModView" => MenuAction::OpenModView,
+            "createClip" => {
+                // "Cannot create clips in a non-Twitch channel."
+                if twitch_name.is_none() {
+                    return;
+                }
+                MenuAction::CreateClip
+            }
+            "setModerationMode" => {
+                // "Cannot set moderation mode in a non-Twitch channel."
+                if twitch_name.is_none() {
+                    return;
+                }
+                let on = match mode {
+                    split_menu::Toggle::On => true,
+                    split_menu::Toggle::Off => false,
+                    split_menu::Toggle::Toggle => !moderation_mode,
+                };
+                self.set_moderation_mode(id, on);
+                return;
+            }
             "openSubscriptionPage" => MenuAction::Subscribe,
             "setChannelNotification" => {
                 if let Some(name) = twitch_name {
@@ -378,6 +415,14 @@ impl ChatterinoApp {
             _ => return,
         };
         self.split_menu_action(id, action);
+    }
+
+    /// `Split::setModerationMode`: buttons appear in front of messages
+    /// and the header icon changes.
+    pub(super) fn set_moderation_mode(&mut self, id: SplitId, on: bool) {
+        if let Some(split) = self.split_mut(id) {
+            split.moderation_mode = on;
+        }
     }
 
     /// `TwitchChannel::reconnect` → `TwitchIrcServer::connect`: a fresh
