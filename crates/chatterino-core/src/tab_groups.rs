@@ -12,6 +12,97 @@ pub enum StripItem {
     /// A group, at the place of its first shown tab, with the indexes of
     /// its shown tabs in order.
     Group { name: String, members: Vec<usize> },
+    /// An expanded group's first item: its name, followed in the strip by
+    /// its tabs as `Tab` items.
+    GroupHeader { name: String, members: Vec<usize> },
+}
+
+/// Opens the groups that `expanded` names: each becomes a header followed
+/// by its tabs.
+pub fn expand_groups(items: Vec<StripItem>, expanded: impl Fn(&str) -> bool) -> Vec<StripItem> {
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            StripItem::Group { name, members } if expanded(&name) => {
+                let tabs = members.clone();
+                out.push(StripItem::GroupHeader { name, members });
+                out.extend(tabs.into_iter().map(StripItem::Tab));
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// What is being dragged in the tab strip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Drag {
+    /// A tab, by index: a tab of an expanded group moves only inside it.
+    Tab(usize),
+    /// A whole group, by name.
+    Group(String),
+}
+
+/// Moves the dragged tab or group over the tab at `target`. A target in
+/// another group stands for that whole group, so groups stay together.
+/// Moving forward puts the dragged item after the target, moving back
+/// before it, like `Notebook::rearrangePage`. Returns whether anything
+/// moved.
+pub fn drag_over(tabs: &mut Vec<Tab>, drag: &Drag, target: usize) -> bool {
+    if target >= tabs.len() {
+        return false;
+    }
+    let in_group = |name: &str| -> Vec<usize> {
+        (0..tabs.len())
+            .filter(|&i| tabs[i].group.as_deref() == Some(name))
+            .collect()
+    };
+    let dragged = match drag {
+        Drag::Tab(i) => {
+            let Some(tab) = tabs.get(*i) else {
+                return false;
+            };
+            // A grouped tab stays in its group.
+            if tab.group.is_some() && tabs[target].group != tab.group {
+                return false;
+            }
+            vec![*i]
+        }
+        Drag::Group(name) => in_group(name),
+    };
+    if dragged.is_empty() || dragged.contains(&target) {
+        return false;
+    }
+    let target_span = match &tabs[target].group {
+        Some(g) if !dragged.iter().all(|&i| tabs[i].group.as_ref() == Some(g)) => in_group(g),
+        _ => vec![target],
+    };
+    if target_span.iter().any(|i| dragged.contains(i)) {
+        return false;
+    }
+    let forward = dragged[0] < target_span[0];
+    let anchor = if forward {
+        target_span[target_span.len() - 1]
+    } else {
+        target_span[0]
+    };
+    let mut moved = Vec::with_capacity(dragged.len());
+    let mut rest = Vec::with_capacity(tabs.len());
+    for (i, tab) in tabs.drain(..).enumerate() {
+        if dragged.contains(&i) {
+            moved.push(tab);
+        } else {
+            rest.push((i, tab));
+        }
+    }
+    let at = rest
+        .iter()
+        .position(|(i, _)| *i == anchor)
+        .map_or(rest.len(), |p| if forward { p + 1 } else { p });
+    let mut rest: Vec<Tab> = rest.into_iter().map(|(_, t)| t).collect();
+    rest.splice(at..at, moved);
+    *tabs = rest;
+    true
 }
 
 /// The strip's items for the shown tabs (`shown[i]` for tab `i`) with
@@ -204,5 +295,58 @@ mod tests {
         ungroup(&mut t, "c");
         assert!(group_names(&t).is_empty());
         assert_eq!(new_group_name(&t), "Group 1");
+    }
+
+    #[test]
+    fn expanded_groups_show_their_tabs() {
+        let groups = [None, Some("a"), None, Some("a")];
+        let items = expand_groups(strip_items(&groups, &[true; 4]), |n| n == "a");
+        assert_eq!(
+            items,
+            vec![
+                StripItem::Tab(0),
+                StripItem::GroupHeader {
+                    name: "a".into(),
+                    members: vec![1, 3]
+                },
+                StripItem::Tab(1),
+                StripItem::Tab(3),
+                StripItem::Tab(2),
+            ]
+        );
+    }
+
+    #[test]
+    fn dragging_a_group_moves_all_its_tabs() {
+        let mut t = tabs(&[Some("a"), Some("a"), None, None]);
+        assert!(drag_over(&mut t, &Drag::Group("a".into()), 2));
+        assert_eq!(titles(&t), ["2", "0", "1", "3"]);
+        assert!(drag_over(&mut t, &Drag::Group("a".into()), 0));
+        assert_eq!(titles(&t), ["0", "1", "2", "3"]);
+        // Over its own tabs: nothing.
+        assert!(!drag_over(&mut t, &Drag::Group("a".into()), 1));
+        // Over another group: passes the whole group.
+        let mut t = tabs(&[Some("a"), Some("b"), Some("b"), None]);
+        assert!(drag_over(&mut t, &Drag::Group("a".into()), 1));
+        assert_eq!(titles(&t), ["1", "2", "0", "3"]);
+    }
+
+    #[test]
+    fn dragging_a_tab_respects_groups() {
+        // An ungrouped tab passes a group whole.
+        let mut t = tabs(&[None, Some("a"), Some("a"), None]);
+        assert!(drag_over(&mut t, &Drag::Tab(0), 1));
+        assert_eq!(titles(&t), ["1", "2", "0", "3"]);
+        assert!(drag_over(&mut t, &Drag::Tab(2), 0));
+        assert_eq!(titles(&t), ["0", "1", "2", "3"]);
+        // A grouped tab reorders inside its group only.
+        assert!(drag_over(&mut t, &Drag::Tab(1), 2));
+        assert_eq!(titles(&t), ["0", "2", "1", "3"]);
+        assert!(!drag_over(&mut t, &Drag::Tab(1), 3));
+        assert!(!drag_over(&mut t, &Drag::Tab(1), 1));
+        // Plain tabs swap like before.
+        let mut t = tabs(&[None, None, None]);
+        assert!(drag_over(&mut t, &Drag::Tab(0), 2));
+        assert_eq!(titles(&t), ["1", "2", "0"]);
     }
 }
