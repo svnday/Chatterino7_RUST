@@ -12,10 +12,10 @@ use chatterino_core::{
 };
 use chatterino_session::{Legacy, Session, TokenNotice, streamer_mode};
 use chatterino_settings::enums::Renderer;
-use chatterino_settings::keys;
+use chatterino_settings::{SaveResult, keys};
 use gpui::{
-    AnyElement, Context, Div, FollowMode, ListAlignment, ListState, SharedString, Task, Window,
-    WindowAppearance, div, list, prelude::*, px,
+    AnyElement, Context, Div, FollowMode, ListAlignment, ListOffset, ListState, SharedString, Task,
+    Window, WindowAppearance, div, list, prelude::*, px,
 };
 use tokio::runtime::Handle;
 
@@ -58,6 +58,12 @@ impl SplitView {
     /// messages only ever leave at the front and arrive at the back,
     /// unless the channel says its structure changed.
     fn sync(&mut self, channel: &Channel) {
+        // Where a scrolled-up view is, to stay there if the list has to
+        // start over.
+        let top = (!self.list.is_following_tail())
+            .then(|| self.list.logical_scroll_top())
+            .filter(|top| top.item_ix < self.index.len())
+            .map(|top| (self.index.seq(top.item_ix), top.offset_in_item));
         self.index.sync(channel, None, &mut |_| 0.0);
         let log = channel.message_log();
         let len = self.index.len();
@@ -83,7 +89,17 @@ impl SplitView {
                     self.list.splice(kept..kept, len - kept);
                 }
             }
-            None => self.list.reset(len),
+            None => {
+                self.list.reset(len);
+                if let Some((seq, offset_in_item)) = top
+                    && let Some(item_ix) = self.index.find(seq)
+                {
+                    self.list.scroll_to(ListOffset {
+                        item_ix,
+                        offset_in_item,
+                    });
+                }
+            }
         }
         self.seen = Some(Seen {
             channel: log.channel,
@@ -126,10 +142,11 @@ impl ChatWindow {
                 }
             }
         });
-        cx.on_app_quit(|this, _| {
+        // When the window closes: save, and end the logs.
+        cx.on_release(|this, _| {
             this.session.save_layout();
             this.session.settings.save();
-            async {}
+            this.session.shutdown();
         })
         .detach();
         let theme = Theme::default();
@@ -199,6 +216,13 @@ impl ChatWindow {
         self.style.announcement_header = s.get(&keys::SHOW_ANNOUNCEMENT_HEADER);
         self.style.subscription_header = s.get(&keys::SHOW_SUBSCRIPTION_HEADER);
         self.style.watch_streak_header = s.get(&keys::SHOW_WATCH_STREAK_HEADER);
+        self.style.header_timestamps = s.get(&keys::SHOW_HEADER_TIMESTAMPS);
+        self.style.hide_moderated = s.get(&keys::HIDE_MODERATED);
+        // `hideModerationActions || shouldHideModActions()`.
+        self.style.hide_moderation_actions = s.get(&keys::HIDE_MODERATION_ACTIONS)
+            || streamer_mode::hides(s, &keys::STREAMER_MODE_HIDE_MOD_ACTIONS);
+        self.style.hide_restricted =
+            streamer_mode::hides(s, &keys::STREAMER_MODE_HIDE_RESTRICTED_USERS);
     }
 
     fn selected_tab(&self) -> usize {
@@ -262,7 +286,11 @@ impl ChatWindow {
     fn switch_to_egui(&mut self, cx: &mut Context<Self>) {
         self.session.settings.set(&keys::RENDERER, Renderer::Egui);
         self.session.save_layout();
-        self.session.settings.save();
+        // Restarting with the setting unsaved would come right back here.
+        if self.session.settings.save() == SaveResult::Failed {
+            tracing::error!("could not save the settings; not restarting");
+            return;
+        }
         match std::env::current_exe() {
             Ok(exe) => {
                 let mut command = std::process::Command::new(exe);

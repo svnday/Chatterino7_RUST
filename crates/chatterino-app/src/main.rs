@@ -108,8 +108,22 @@ fn main() -> eframe::Result {
     extra_channels.retain(|a| a != crash::CRASH_RECOVERY_ARG);
 
     if renderer(crash_recovery) == Renderer::Gpui {
-        chatterino_gpui::run(handle, extra_channels);
-        return Ok(());
+        // Left behind if GPUI dies before its window opens, so the next
+        // start uses egui.
+        let marker = gpui_marker();
+        if let Some(marker) = &marker {
+            let _ = std::fs::write(marker, "");
+        }
+        let clear = move || {
+            if let Some(marker) = &marker {
+                let _ = std::fs::remove_file(marker);
+            }
+        };
+        if chatterino_gpui::run(handle.clone(), extra_channels.clone(), clear.clone()) {
+            return Ok(());
+        }
+        clear();
+        tracing::warn!("falling back to the egui renderer");
     }
 
     let options = eframe::NativeOptions {
@@ -141,8 +155,9 @@ fn main() -> eframe::Result {
 }
 
 /// Which UI to start: `CHATTERINO_RENDERER` if set, else the "Renderer"
-/// setting. After a crash it is egui, so a GPUI problem can't keep the
-/// app from starting.
+/// setting. It is egui after a crash restart, and for one run after GPUI
+/// failed to open its window, so a GPUI problem can't keep the app from
+/// starting.
 fn renderer(crash_recovery: bool) -> Renderer {
     if crash_recovery {
         return Renderer::Egui;
@@ -152,9 +167,24 @@ fn renderer(crash_recovery: bool) -> Renderer {
         Ok(name) if name.eq_ignore_ascii_case("egui") => return Renderer::Egui,
         _ => {}
     }
-    chatterino_session::settings_dir()
+    let wanted = chatterino_session::settings_dir()
         .map(|dir| Settings::load(&dir).0.get(&keys::RENDERER))
-        .unwrap_or(Renderer::Egui)
+        .unwrap_or(Renderer::Egui);
+    // GPUI never got to open its window last time: egui, this once.
+    if wanted == Renderer::Gpui
+        && let Some(marker) = gpui_marker()
+        && marker.exists()
+    {
+        let _ = std::fs::remove_file(&marker);
+        tracing::warn!("the GPUI renderer did not start last time; using egui for this run");
+        return Renderer::Egui;
+    }
+    wanted
+}
+
+/// The file that says the GPUI renderer is starting (see `main`).
+fn gpui_marker() -> Option<std::path::PathBuf> {
+    chatterino_session::settings_dir().map(|dir| dir.join("gpui-starting"))
 }
 
 /// The egui renderer's setup. On Windows a window can only be see-through

@@ -15,5 +15,5 @@ pub mod twitch_services;
 pub use repaint::Repaint;
 pub use session::{
     Legacy, NOTIFIED_CHANNELS, Pumped, Session, TokenNotice, WINDOW_LAYOUT_FILENAME, helix_auth,
-    moderation_options, settings_dir,
+    logs_dir, moderation_options, settings_dir,
 };

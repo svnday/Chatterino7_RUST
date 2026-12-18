@@ -32,7 +32,9 @@ fancy-regex = "0.21"
 # crates are named one by one because `gpui_platform`, which picks one,
 # also pulls in the web platform, and that pins a `unicode-properties`
 # version egui can't use. Linux (X11) is only for developing.
-gpui = { version = "0.3", default-features = false }
+# `windows-manifest` embeds GPUI's manifest in the exe (Common Controls 6
+# and per-monitor DPI awareness), as `gpui_platform` would.
+gpui = { version = "0.3", default-features = false, features = ["windows-manifest"] }
 gpui_platform_linux = { version = "0.3", default-features = false, features = ["x11"] }
 gpui_platform_windows = "0.3"
 fastrand = "2"

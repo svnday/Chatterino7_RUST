@@ -18,10 +18,16 @@ use tokio::runtime::Handle;
 pub const RENDERER_ENV: &str = "CHATTERINO_RENDERER";
 
 /// Runs the app with the GPUI renderer until its window closes.
-pub fn run(runtime: Handle, extra_channels: Vec<String>) {
+/// `on_started` is called once the window is open. Returns `false`
+/// without having shown anything when GPUI can't start here.
+pub fn run(
+    runtime: Handle,
+    extra_channels: Vec<String>,
+    on_started: impl FnOnce() + 'static,
+) -> bool {
     let Some(platform) = platform() else {
         tracing::error!("the GPUI renderer isn't available on this system");
-        return;
+        return false;
     };
     gpui::Application::with_platform(platform).run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| {
@@ -45,14 +51,16 @@ pub fn run(runtime: Handle, extra_channels: Vec<String>) {
             cx.new(|cx| window::ChatWindow::new(runtime, &extra_channels, cx))
         });
         cx.activate(true);
-        cx.spawn(async move |cx| {
-            if let Err(err) = opened.await {
+        cx.spawn(async move |cx| match opened.await {
+            Ok(_) => on_started(),
+            Err(err) => {
                 tracing::error!("could not open the GPUI window: {err:#}");
                 cx.update(|cx| cx.quit());
             }
         })
         .detach();
     });
+    true
 }
 
 /// GPUI's backend for this system.

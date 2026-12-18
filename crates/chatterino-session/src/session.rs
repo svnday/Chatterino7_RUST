@@ -77,6 +77,10 @@ pub struct Session {
     pub helix: chatterino_helix::Helix,
     /// Live status, message history and live emote updates.
     pub services: TwitchServices,
+    /// Writes the chat logs (`Logging`).
+    pub logger: chatterino_core::logging::SharedLogger,
+    /// The settings generation the logger was last given.
+    applied_logging_generation: Option<u64>,
     /// Tabs and splits of every window.
     pub layout: WindowLayout,
     pub ids: Ids,
@@ -161,9 +165,11 @@ impl Session {
         // Popup windows from the saved layout get a tab too.
         layout.ensure_tabs();
 
+        let logger = chatterino_core::logging::Logger::new(log_settings(&settings));
         let mut state = ChatState::default();
         state.status = "Connecting...".to_owned();
         state.paints = emotes.badges.paints.clone();
+        state.set_logger(Some(logger.clone()));
         Self {
             runtime,
             repaint,
@@ -179,6 +185,8 @@ impl Session {
             settings,
             helix,
             services,
+            logger,
+            applied_logging_generation: None,
             layout,
             ids,
             layout_path,
@@ -360,6 +368,17 @@ impl Session {
         };
         self.state.moderation = moderation_options(s);
         self.state.similarity = similarity_options(s);
+        // `Logging` and `LoggingChannel` listen to the `/logging` settings.
+        let generation = s.generation();
+        if self.applied_logging_generation != Some(generation) {
+            self.applied_logging_generation = Some(generation);
+            self.logger.set_settings(log_settings(s));
+        }
+    }
+
+    /// Call when the app closes: the logs get their closing lines.
+    pub fn shutdown(&mut self) {
+        self.logger.shutdown();
     }
 
     /// Applies what arrived from Twitch and the background services since
@@ -631,6 +650,44 @@ pub fn moderation_options(settings: &Settings) -> chatterino_core::moderation::M
             settings,
             &keys::STREAMER_MODE_HIDE_BLOCKED_TERM_TEXT,
         ),
+    }
+}
+
+/// `ChannelLog`: an entry of `/logging/channels`.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LoggedChannel {
+    #[serde(default)]
+    channel_name: String,
+}
+
+/// Where the chat logs go: `/logging/customPath`, else
+/// `getPaths().messageLogDirectory`.
+pub fn logs_dir(settings: &Settings) -> Option<PathBuf> {
+    let custom = settings.get(&keys::LOG_PATH);
+    if custom.is_empty() {
+        Paths::new(None).ok().map(|p| p.logs)
+    } else {
+        Some(PathBuf::from(custom))
+    }
+}
+
+/// The `/logging` settings, and the reply options the log lines depend on.
+fn log_settings(settings: &Settings) -> chatterino_core::logging::LogSettings {
+    let listed: Vec<LoggedChannel> = settings.get_serde(keys::LOGGED_CHANNELS);
+    chatterino_core::logging::LogSettings {
+        enabled: settings.get(&keys::ENABLE_LOGGING),
+        only_listed: settings.get(&keys::ONLY_LOG_LISTED_CHANNELS),
+        listed: listed
+            .into_iter()
+            .map(|c| c.channel_name.to_lowercase())
+            .collect(),
+        separate_stream_logs: settings.get(&keys::SEPARATELY_STORE_STREAM_LOGS),
+        timestamp_format: settings.get(&keys::LOG_TIMESTAMP_FORMAT),
+        use_twitch_timestamps: settings.get(&keys::TRY_USE_TWITCH_TIMESTAMPS),
+        base_dir: logs_dir(settings).unwrap_or_default(),
+        strip_reply_mention: settings.get(&keys::STRIP_REPLY_MENTION),
+        hide_reply_context: settings.get(&keys::HIDE_REPLY_CONTEXT),
     }
 }
 

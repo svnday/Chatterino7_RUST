@@ -5,7 +5,7 @@
 //! and `controllers/moderationactions/ModerationAction.hpp`
 //! (`/moderation/actions`).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use chatterino_settings::{Settings, TimeoutButton, keys};
 use eframe::egui;
@@ -147,21 +147,7 @@ pub struct ModerationPage {
     durations: Vec<String>,
 }
 
-/// `getPaths().messageLogDirectory`.
-fn default_logs_dir() -> Option<PathBuf> {
-    chatterino_core::paths::Paths::new(None)
-        .ok()
-        .map(|p| p.logs)
-}
-
-pub fn logs_dir(settings: &Settings) -> Option<PathBuf> {
-    let custom = settings.get(&keys::LOG_PATH);
-    if custom.is_empty() {
-        default_logs_dir()
-    } else {
-        Some(PathBuf::from(custom))
-    }
-}
+pub use chatterino_session::logs_dir;
 
 /// `filterItemsRec`: tab names and checkbox texts.
 pub fn filter(query: &str) -> bool {

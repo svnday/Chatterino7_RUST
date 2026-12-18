@@ -25,6 +25,13 @@ pub struct Style {
     pub announcement_header: bool,
     pub subscription_header: bool,
     pub watch_streak_header: bool,
+    /// `showHeaderTimestamps`.
+    pub header_timestamps: bool,
+    /// Messages drawn as nothing (`MessageLayout::actuallyLayout`):
+    /// timed out or deleted ones, moderation lines, restricted users'.
+    pub hide_moderated: bool,
+    pub hide_moderation_actions: bool,
+    pub hide_restricted: bool,
 }
 
 impl Style {
@@ -39,7 +46,17 @@ impl Style {
             announcement_header: true,
             subscription_header: true,
             watch_streak_header: true,
+            header_timestamps: false,
+            hide_moderated: false,
+            hide_moderation_actions: false,
+            hide_restricted: false,
         }
+    }
+
+    fn hides(&self, msg: &Message) -> bool {
+        (self.hide_moderated && msg.disabled)
+            || (self.hide_moderation_actions && msg.moderation_action)
+            || (self.hide_restricted && msg.traits.restricted)
     }
 
     fn shows_header(&self, kind: HeaderKind) -> bool {
@@ -105,14 +122,14 @@ impl Row {
         self.row = row.child(element);
     }
 
-    fn words(&mut self, msg: &Message, color: Rgba, style: &Style) {
+    fn words(&mut self, msg: &Message, color: Rgba, link: Rgba, style: &Style) {
         for word in &msg.words {
-            self.word(word, &msg.text, color, style);
+            self.word(word, &msg.text, color, link, style);
         }
     }
 
     /// One word; `text` is what `Span`-like words are ranges of.
-    fn word(&mut self, word: &Word, text: &str, color: Rgba, style: &Style) {
+    fn word(&mut self, word: &Word, text: &str, color: Rgba, link_color: Rgba, style: &Style) {
         match word {
             Word::Span { .. } | Word::Text(_) => {
                 for text in word.plain_words(text) {
@@ -128,12 +145,12 @@ impl Row {
             Word::Link(_) | Word::LinkSpan { .. } => {
                 if let Some(link) = word.link(text) {
                     let text = format!("{}{}{}", link.prefix, link.lowercase, link.suffix);
-                    self.text(&text, style.link);
+                    self.text(&text, link_color);
                 }
             }
             Word::ChannelLink { .. } => {
                 if let Some((text, _)) = word.channel_link(text) {
-                    self.text(text, style.link);
+                    self.text(text, link_color);
                 }
             }
             // Images aren't ported yet: the emote's name stands in.
@@ -160,6 +177,10 @@ impl Row {
 
 /// A message as one row that wraps at the width it is given.
 pub fn message_row(msg: &Message, style: &Style) -> Div {
+    // Every element skipped: the message takes no space.
+    if style.hides(msg) {
+        return div();
+    }
     let space = style.font_size * 0.28;
     let mut out = Row {
         row: div()
@@ -178,19 +199,25 @@ pub fn message_row(msg: &Message, style: &Style) -> Div {
     if let Some(header) = &msg.rare.header
         && style.shows_header(header.kind)
     {
-        // The other headers have no timestamp unless asked for.
-        if matches!(
-            header.kind,
-            HeaderKind::ChannelPointReward | HeaderKind::AbnormalNonce
-        ) {
+        let reward = header.kind == HeaderKind::ChannelPointReward;
+        let abnormal = header.kind == HeaderKind::AbnormalNonce;
+        if style.header_timestamps || reward || abnormal {
             out.text(&msg.time.format(TIMESTAMP_FORMAT).to_string(), style.system);
         }
-        for word in &header.words {
-            // A reward's image; its title is the next word.
-            if matches!(word, Word::Emote { .. }) {
-                continue;
+        for (i, word) in header.words.iter().enumerate() {
+            // A redemption is text-colored, as is an abnormal nonce
+            // after its "Abnormal nonce:" label.
+            let color = if reward || (abnormal && i > 0) {
+                style.text
+            } else {
+                style.system
+            };
+            match word {
+                // A reward's image; its title is the next word.
+                Word::Emote { .. } => {}
+                Word::Mention(mention) if reward => out.bold(&mention.text, color),
+                _ => out.word(word, "", color, style.link, style),
             }
-            out.word(word, "", style.system, style);
         }
         // A redemption without a chat message is just its header.
         if !msg.is_redemption_line() {
@@ -201,7 +228,12 @@ pub fn message_row(msg: &Message, style: &Style) -> Div {
         out.text(&msg.time.format(TIMESTAMP_FORMAT).to_string(), style.system);
     }
     if msg.kind == MessageKind::System {
-        out.words(msg, style.system, style);
+        // System lines are one color, links included, and have no emotes.
+        for word in &msg.words {
+            if !matches!(word, Word::Emote { .. }) {
+                out.word(word, &msg.text, style.system, style.system, style);
+            }
+        }
     } else {
         let name_color = rgb(msg.name_color);
         if let Some(to) = &msg.rare.whisper_to {
@@ -221,7 +253,7 @@ pub fn message_row(msg: &Message, style: &Style) -> Div {
             } else {
                 style.text
             };
-            out.words(msg, color, style);
+            out.words(msg, color, style.link, style);
         }
     }
     let mut row = out.row;
