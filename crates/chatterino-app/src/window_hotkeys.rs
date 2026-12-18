@@ -20,7 +20,26 @@ pub enum WindowAction {
     /// `changeMultichannelContext`: `next`, `prev` or an index; `None`
     /// when the hotkey has no argument.
     ChangeMultichannelContext(Option<String>),
+    /// A split hotkey from [`SPLIT_ACTIONS`] for the focused split, with
+    /// its arguments (`Split::addShortcuts`).
+    Split(String, Vec<String>),
 }
+
+/// The split hotkeys that act like the split header's menu entries.
+pub const SPLIT_ACTIONS: &[&str] = &[
+    "delete",
+    "changeChannel",
+    "reconnect",
+    "pickFilters",
+    "openInBrowser",
+    "openInCustomPlayer",
+    "openPlayerInBrowser",
+    "openViewerList",
+    "clearMessages",
+    "setChannelNotification",
+    "setHighlightSounds",
+    "openSubscriptionPage",
+];
 
 /// The window hotkeys that are bound to one key press.
 pub fn load(hotkeys: &Hotkeys) -> Vec<Hotkey> {
@@ -37,7 +56,10 @@ pub fn load(hotkeys: &Hotkeys) -> Vec<Hotkey> {
                     | "selectTabHistoryBack"
                     | "selectTabHistoryForward"
             ),
-            Category::Split => h.action == "changeMultichannelContext",
+            Category::Split => {
+                h.action == "changeMultichannelContext"
+                    || SPLIT_ACTIONS.contains(&h.action.as_str())
+            }
             _ => false,
         })
         .cloned()
@@ -57,6 +79,9 @@ fn action_of(hotkey: &Hotkey) -> Option<WindowAction> {
         "changeMultichannelContext" => Some(WindowAction::ChangeMultichannelContext(
             hotkey.arguments.first().cloned(),
         )),
+        name if hotkey.category == Category::Split && SPLIT_ACTIONS.contains(&name) => Some(
+            WindowAction::Split(name.to_owned(), hotkey.arguments.clone()),
+        ),
         _ => None,
     }
 }

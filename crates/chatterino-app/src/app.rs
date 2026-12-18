@@ -1064,6 +1064,13 @@ impl ChatterinoApp {
                     WindowAction::OpenTab(target) => self.open_tab_by(&target),
                     WindowAction::HistoryBack => self.select_history(false),
                     WindowAction::HistoryForward => self.select_history(true),
+                    WindowAction::Split(name, args) => {
+                        if let Some(id) = self.focused
+                            && !self.settings_dialog.is_open()
+                        {
+                            self.split_hotkey(id, &name, &args);
+                        }
+                    }
                     WindowAction::ChangeMultichannelContext(arg) => {
                         if let Some(id) = self.focused {
                             self.change_multichannel_context(id, arg.as_deref());
