@@ -185,7 +185,13 @@ impl ChannelPointReward {
                 trailing_space: true,
             });
         }
-        words.push(Word::text(self.title.as_str()));
+        // One word per title word, so it wraps like Qt's text elements.
+        words.extend(
+            self.title
+                .split(' ')
+                .filter(|w| !w.is_empty())
+                .map(Word::text),
+        );
         words.push(self.image_word());
         words.push(Word::text(self.cost.to_string()));
         if self.is_bits {
@@ -247,7 +253,15 @@ impl Channel {
         else {
             return;
         };
-        msg.header = Some(Box::new(reward.header().0));
+        let mut header = reward.header().0;
+        // Technorino's abnormal nonce line stays, after the reward.
+        if let Some(old) = msg.header.take()
+            && old.kind == HeaderKind::AbnormalNonce
+        {
+            header.words.push(Word::LineBreak);
+            header.words.extend(old.words);
+        }
+        msg.header = Some(Box::new(header));
     }
 
     /// `addQueuedRedemption`: `msg` waits for its reward.
@@ -321,6 +335,15 @@ impl Channel {
             };
             let mut msg = (*self.messages[index]).clone();
             self.add_reward_header(&mut msg);
+            // Built again in C++: filter highlights see `reward.*` now.
+            let (text, traits) = (msg.text.clone(), msg.traits);
+            highlighter.apply(
+                &mut msg,
+                &text,
+                traits,
+                self.live.status.live,
+                &mut Vec::new(),
+            );
             self.replace_at(index, msg);
         }
     }
@@ -417,6 +440,54 @@ mod tests {
             (r.emote_id.as_str(), r.emote_name.as_str()),
             ("25", "Kappa")
         );
+    }
+
+    #[test]
+    fn waiting_messages_get_their_reward() {
+        let controller = crate::highlights::HighlightController::default();
+        let ignores = crate::ignores::IgnoreSettings::default();
+        let highlighter = Highlighter {
+            controller: &controller,
+            ignores: &ignores,
+            login: None,
+            moderation: Default::default(),
+            replies: Default::default(),
+            similarity: Default::default(),
+        };
+        let mut channel = Channel::new("forsen");
+        let mut msg = Message::system("my redeemed text");
+        msg.kind = MessageKind::Chat;
+        msg.id = Some("m1".into());
+        msg.reward_id = Some("r-say".into());
+        channel.add_reward_header(&mut msg);
+        assert!(msg.header.is_none());
+        channel.queue_redemption(&msg);
+        channel.push(msg);
+        let seq = channel.messages[0].seq;
+
+        let input = ChannelPointReward::from_redemption(&json!({
+            "reward": {"id": "r-say", "title": "Say something", "cost": 100, "is_user_input_required": true},
+        }));
+        channel.add_channel_point_reward(input.clone(), &highlighter, &mut Vec::new());
+        let msg = &channel.messages[0];
+        assert_ne!(msg.seq, seq, "replaced, so views lay it out again");
+        let header = msg.header.as_ref().expect("reward header");
+        assert_eq!(header.kind, HeaderKind::ChannelPointReward);
+        assert_eq!(header.reward.as_ref().unwrap().title, "Say something");
+        assert!(channel.waiting_redemptions.is_empty());
+        // Known now: nothing new is added for it.
+        channel.add_channel_point_reward(input, &highlighter, &mut Vec::new());
+        assert_eq!(channel.messages.len(), 1);
+
+        // Without user input: a line of its own.
+        let hydrate = ChannelPointReward::from_redemption(&redemption(json!({
+            "id": "r1", "title": "Hydrate", "cost": 500,
+        })));
+        channel.add_channel_point_reward(hydrate, &highlighter, &mut Vec::new());
+        let line = channel.messages.back().unwrap();
+        assert!(line.is_redemption_line());
+        assert_eq!(&*line.text, "pajlada redeemed Hydrate 500");
+        assert!(line.traits.redeemed);
     }
 
     #[test]

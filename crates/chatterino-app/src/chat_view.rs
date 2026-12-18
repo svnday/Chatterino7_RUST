@@ -2774,13 +2774,24 @@ impl LayoutCtx<'_> {
                 }
                 // appendChannelPointRewardMessage: text-colored, the
                 // title, cost and "bits" `ChatMediumBold`.
+                // "Redeemed" is the first text word.
+                Word::Text(text)
+                    if reward
+                        && header.words[..i]
+                            .iter()
+                            .all(|w| !matches!(w, Word::Text(_))) =>
+                {
+                    self.text(lines, text, colors.text, true);
+                }
                 Word::Text(text) if reward => {
-                    if matches!(&**text, "Redeemed" | "redeemed") {
-                        self.text(lines, text, colors.text, true);
-                    } else {
-                        let bold = self.fonts.bold.clone();
-                        self.text_with_link(lines, text, colors.text, true, None, &bold);
-                    }
+                    let bold = self.fonts.bold.clone();
+                    self.text_with_link(lines, text, colors.text, true, None, &bold);
+                }
+                // The redeemer: `ChatMediumBold`, linked to their card.
+                Word::Mention(m) if reward => {
+                    let bold = self.fonts.bold.clone();
+                    let link = Some(ElementLink::UserInfo(m.login.clone()));
+                    self.text_with_link(lines, &m.text, colors.text, true, link, &bold);
                 }
                 Word::Emote { emote, .. } if reward => self.header_image(lines, emote),
                 Word::Text(text) => self.text(lines, text, colors.system, true),

@@ -136,6 +136,18 @@ pub struct Message {
 }
 
 impl Message {
+    /// A channel point redemption without user input
+    /// (`makeChannelPointRewardMessage`): only its reward header. Stored
+    /// as a system line, but Qt Chatterino doesn't flag it `System`.
+    pub fn is_redemption_line(&self) -> bool {
+        self.kind == MessageKind::System
+            && self.words.is_empty()
+            && self
+                .header
+                .as_ref()
+                .is_some_and(|h| h.kind == HeaderKind::ChannelPointReward)
+    }
+
     pub fn from_chat(
         m: &ChatMessage,
         channel_emotes: &EmoteSets,

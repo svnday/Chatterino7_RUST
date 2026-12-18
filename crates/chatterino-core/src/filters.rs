@@ -1160,7 +1160,9 @@ impl Context for MessageContext<'_> {
             "flags.highlighted" => Value::Bool(m.highlighted),
             "flags.points_redeemed" => Value::Bool(t.redeemed && m.reward_id.is_none()),
             "flags.sub_message" => Value::Bool(t.subscription),
-            "flags.system_message" => Value::Bool(m.kind == crate::message::MessageKind::System),
+            "flags.system_message" => Value::Bool(
+                m.kind == crate::message::MessageKind::System && !m.is_redemption_line(),
+            ),
             "flags.reward_message" => Value::Bool(m.reward_id.is_some()),
             "flags.first_message" => Value::Bool(t.first_message),
             // Twitch removed these in 2023.
