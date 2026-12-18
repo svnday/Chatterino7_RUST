@@ -38,7 +38,11 @@ pub struct MessageThread {
 impl MessageThread {
     pub fn new(root: Arc<Message>) -> Self {
         Self {
-            root_id: root.id.clone().unwrap_or_default().to_string(),
+            root_id: root
+                .id
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
             root,
             subscription: Subscription::None,
         }
@@ -131,11 +135,12 @@ impl Reply {
         Self {
             thread: Some(thread.to_owned()),
             parent_id: parent_id.to_owned(),
-            name: parent.display_name.to_string(),
+            name: parent.sender.display_name.to_string(),
             login: parent
-                .sender_login
+                .sender
+                .login
                 .clone()
-                .unwrap_or_else(|| parent.display_name.clone())
+                .unwrap_or_else(|| parent.sender.display_name.clone())
                 .to_string(),
             color: Some(parent.name_color),
             text: parent.text.to_string(),
@@ -229,13 +234,13 @@ impl ReplyStatus {
 /// `Message::isReplyable` for the message itself, without its thread.
 fn own_replyable(msg: &Message) -> bool {
     const ONE_DAY_SECS: i64 = 24 * 60 * 60;
-    let has_login = msg.sender_login.as_deref().is_some_and(|l| !l.is_empty());
+    let has_login = msg.sender.login.as_deref().is_some_and(|l| !l.is_empty());
     has_login
         && msg.id.is_some()
         && msg.kind == MessageKind::Chat
         && !msg.traits.subscription
         && !msg.timeout
-        && msg.whisper_to.is_none()
+        && msg.rare.whisper_to.is_none()
         && !msg.moderation_action
         // InvalidReplyTarget: deleted messages.
         && !msg.deleted
@@ -244,7 +249,7 @@ fn own_replyable(msg: &Message) -> bool {
 
 /// `Message::isReplyable`. `root` is the message's thread root, if any.
 pub fn reply_status(msg: &Message, root: Option<&Message>) -> ReplyStatus {
-    if msg.sender_login.as_deref().is_none_or(str::is_empty) {
+    if msg.sender.login.as_deref().is_none_or(str::is_empty) {
         return ReplyStatus::NotReplyable;
     }
     let replyable = own_replyable(msg);
@@ -278,9 +283,7 @@ where
             None
         };
     };
-    let pos = messages
-        .clone()
-        .rposition(|m| m.id.as_deref() == Some(current));
+    let pos = messages.clone().rposition(|m| m.has_id(current));
     if older {
         match pos {
             Some(pos) => messages.take(pos).rev().find(replyable),
@@ -419,7 +422,7 @@ mod tests {
         let b = msg("b", "y");
         let c = msg("c", "z");
         let all = [a, sys, b, c];
-        let id = |m: Option<&Message>| m.and_then(|m| m.id.clone());
+        let id = |m: Option<&Message>| m.and_then(|m| m.id.as_ref().map(ToString::to_string));
         let find = |current, older| id(find_reply_target(all.iter(), current, older, |_| None));
 
         assert_eq!(find(None, true).as_deref(), Some("c"));

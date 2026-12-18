@@ -131,7 +131,7 @@ impl Notifications {
         let found = live_channel
             .messages
             .iter()
-            .rposition(|m| m.id.as_deref() == Some(channel_id));
+            .rposition(|m| m.has_id(channel_id));
         if let Some(index) = found
             && live_channel.messages.len() - index <= OFFLINE_SNAPSHOT
         {

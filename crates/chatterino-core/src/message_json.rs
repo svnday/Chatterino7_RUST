@@ -20,32 +20,41 @@ impl Message {
     pub fn to_json(&self) -> Value {
         let mut msg = Map::new();
         msg.insert("flags".into(), self.flag_names().join("|").into());
-        msg.insert("id".into(), self.id.as_deref().unwrap_or_default().into());
+        msg.insert(
+            "id".into(),
+            self.id
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default()
+                .into(),
+        );
         msg.insert("searchText".into(), self.search_text().into());
         msg.insert("messageText".into(), (*self.text).into());
         msg.insert(
             "loginName".into(),
-            self.sender_login.as_deref().unwrap_or_default().into(),
+            self.sender.login.as_deref().unwrap_or_default().into(),
         );
-        msg.insert("displayName".into(), (*self.display_name).into());
+        msg.insert("displayName".into(), (*self.sender.display_name).into());
         // The Rust message keeps one name; a localized one is the display name.
-        let localized = match &self.sender_login {
-            Some(login) if !self.display_name.eq_ignore_ascii_case(login) => &*self.display_name,
+        let localized = match &self.sender.login {
+            Some(login) if !self.sender.display_name.eq_ignore_ascii_case(login) => {
+                &*self.sender.display_name
+            }
             _ => "",
         };
         msg.insert("localizedName".into(), localized.into());
         msg.insert(
             "userID".into(),
-            self.user_id.as_deref().unwrap_or_default().into(),
+            self.sender.user_id.as_deref().unwrap_or_default().into(),
         );
         msg.insert(
             "timeoutUser".into(),
-            self.timeout_user.as_deref().unwrap_or_default().into(),
+            self.rare.timeout_user.as_deref().unwrap_or_default().into(),
         );
         msg.insert("channelName".into(), (*self.channel).into());
         let color = self.author_color.unwrap_or(self.name_color);
         msg.insert("usernameColor".into(), hex_argb_rgb(color).into());
-        msg.insert("count".into(), self.count.into());
+        msg.insert("count".into(), self.rare.count.into());
         msg.insert(
             "timestamp".into(),
             self.time.format("%Y-%m-%dT%H:%M:%S").to_string().into(),
@@ -75,17 +84,17 @@ impl Message {
                     .collect(),
             ),
         );
-        if let Some(c) = self.highlight_color.filter(|_| self.highlighted) {
+        if let Some(c) = self.rare.highlight_color.filter(|_| self.highlighted) {
             msg.insert("highlightColor".into(), hex_argb(c).into());
         }
         if let Some(reply) = &self.reply {
             msg.insert("replyParent".into(), reply.parent_id.clone().into());
         }
-        if let Some(reward) = &self.reward_id {
+        if let Some(reward) = &self.rare.reward_id {
             msg.insert("reward".into(), json!({ "id": reward }));
         }
-        if self.bits > 0 {
-            msg.insert("bits".into(), self.bits.into());
+        if self.rare.bits > 0 {
+            msg.insert("bits".into(), self.rare.bits.into());
         }
         if self.traits.announcement {
             let color = match self.traits.announcement_color {
@@ -137,13 +146,16 @@ impl Message {
             (t.subscription, "Subscription"),
             (t.automod, "AutoMod"),
             (self.history, "RecentMessage"),
-            (t.received_whisper || self.whisper_to.is_some(), "Whisper"),
+            (
+                t.received_whisper || self.rare.whisper_to.is_some(),
+                "Whisper",
+            ),
             (t.redeemed, "RedeemedChannelPointReward"),
             (self.show_in_mentions, "ShowInMentions"),
             (t.first_message, "FirstMessage"),
             (self.reply.is_some(), "ReplyMessage"),
             (t.subscribed_thread, "SubscribedThread"),
-            (self.bits > 0, "CheerMessage"),
+            (self.rare.bits > 0, "CheerMessage"),
             (self.clear_chat, "ClearChat"),
             (self.moderation_action, "ModerationAction"),
             (t.announcement, "Announcement"),
@@ -157,9 +169,9 @@ impl Message {
 
     /// `Message::searchText`: `login display: text` for chat messages.
     fn search_text(&self) -> String {
-        match (&self.kind, &self.sender_login) {
+        match (&self.kind, &self.sender.login) {
             (MessageKind::Chat, Some(login)) => {
-                format!("{login} {}: {}", self.display_name, self.text)
+                format!("{login} {}: {}", self.sender.display_name, self.text)
             }
             _ => self.text.to_string(),
         }

@@ -187,7 +187,7 @@ impl ReplyTarget {
     pub fn new(message: &Message) -> Option<Self> {
         Some(Self {
             id: message.id.clone()?.to_string(),
-            display_name: message.display_name.to_string(),
+            display_name: message.sender.display_name.to_string(),
             message: message.clone(),
         })
     }
@@ -977,7 +977,7 @@ impl SplitInput {
         let font = egui::TextStyle::Small.resolve(ui.style());
         let sep = if m.is_action { " " } else { ": " };
         job.append(
-            &format!("{}{sep}", m.display_name),
+            &format!("{}{sep}", m.sender.display_name),
             0.0,
             egui::TextFormat::simple(font.clone(), egui::Color32::from_rgb(r, g, b)),
         );

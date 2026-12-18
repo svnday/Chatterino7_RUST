@@ -14,7 +14,11 @@ const N: usize = 10_000;
 
 /// What one stored message may cost on average, its slot in the channel
 /// included.
-const BUDGET: isize = 600;
+const BUDGET: isize = 395;
+
+/// What a message may take inline (216 B when this was written): a new
+/// field that few messages use belongs in `Rare`.
+const INLINE_BUDGET: usize = 224;
 
 #[test]
 fn bytes_per_message() {
@@ -67,6 +71,11 @@ fn bytes_per_message() {
     assert!(
         shared <= 16,
         "snapshots should share messages, not copy them"
+    );
+    assert!(
+        size_of::<Message>() <= INLINE_BUDGET,
+        "a message is {} B inline, over {INLINE_BUDGET} B",
+        size_of::<Message>()
     );
     assert!(stored < BUDGET, "{stored} B per message is over {BUDGET} B");
 }

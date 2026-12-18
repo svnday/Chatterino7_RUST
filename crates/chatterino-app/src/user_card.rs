@@ -633,12 +633,13 @@ pub fn timeout_seconds(button: &TimeoutButton) -> i64 {
 /// `checkMessageUserName`: the user's own messages, and system lines that
 /// start with their name (subscriptions, timeouts).
 fn is_users_message(user: &str, msg: &Message) -> bool {
-    if msg.whisper_to.is_some() || user.is_empty() {
+    if msg.rare.whisper_to.is_some() || user.is_empty() {
         return false;
     }
     match msg.kind {
         MessageKind::Chat => msg
-            .sender_login
+            .sender
+            .login
             .as_deref()
             .is_some_and(|l| l.eq_ignore_ascii_case(user)),
         MessageKind::System => msg
@@ -1084,13 +1085,13 @@ mod tests {
     fn finds_a_users_messages() {
         let mut chat = Message::system("");
         chat.kind = MessageKind::Chat;
-        chat.sender_login = Some("forsen".into());
+        chat.set_sender_login(Some("forsen"));
         assert!(is_users_message("Forsen", &chat));
         assert!(!is_users_message("pajlada", &chat));
         let timeout = Message::system("forsen has been timed out for 10m.");
         assert!(is_users_message("forsen", &timeout));
         let mut whisper = chat.clone();
-        whisper.whisper_to = Some("me".into());
+        whisper.set_whisper_to(Some("me"));
         assert!(!is_users_message("forsen", &whisper));
     }
 

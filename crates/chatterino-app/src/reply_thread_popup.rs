@@ -111,7 +111,11 @@ impl ReplyThreadPopups {
             id: self.next_id,
             split,
             channel: channel.to_owned(),
-            root_id: root.id.clone().unwrap_or_default().to_string(),
+            root_id: root
+                .id
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
             root: root.clone(),
             view,
             input,
@@ -188,7 +192,7 @@ impl ReplyThreadPopups {
             let snapshot = thread_channel(channel, root, &popup.root_id);
             let title = format!(
                 "Reply Thread - @{} in #{}",
-                root.sender_login.as_deref().unwrap_or_default(),
+                root.sender.login.as_deref().unwrap_or_default(),
                 channel.name
             );
             let mut window = std::mem::take(&mut popup.window);

@@ -32,7 +32,8 @@ pub fn send_reply(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         .iter()
         .rev()
         .find(|m| {
-            m.sender_login
+            m.sender
+                .login
                 .as_deref()
                 .is_some_and(|login| login.eq_ignore_ascii_case(username))
         })
@@ -41,7 +42,7 @@ pub fn send_reply(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         app.add_system_message(&ctx.channel, "A message from that user wasn't found.");
         return String::new();
     };
-    let Some(id) = msg.id.clone() else {
+    let Some(id) = msg.id.as_ref().map(ToString::to_string) else {
         return String::new();
     };
     // The C++ prepares a thread here, but only holds it weakly, so it is
