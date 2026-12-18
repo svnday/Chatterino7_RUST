@@ -14,6 +14,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 use chatterino_providers::Emote;
 use chatterino_twitch::Badge;
 
+use crate::message::Sender;
+
 /// A set of shared values, swept when it doubles in size.
 struct Table<K, V> {
     map: HashMap<K, V>,
@@ -65,6 +67,7 @@ impl<T: ?Sized + Eq + Hash> Set<T> {
 
 static STRINGS: LazyLock<Mutex<Set<str>>> = LazyLock::new(|| Mutex::new(Set::new()));
 static BADGES: LazyLock<Mutex<Set<[Badge]>>> = LazyLock::new(|| Mutex::new(Set::new()));
+static SENDERS: LazyLock<Mutex<Set<Sender>>> = LazyLock::new(|| Mutex::new(Set::new()));
 /// Twitch emotes by ID and code.
 type EmoteTable = Table<(String, String), Arc<Emote>>;
 static TWITCH_EMOTES: LazyLock<Mutex<EmoteTable>> = LazyLock::new(|| Mutex::new(Table::new()));
@@ -73,6 +76,22 @@ static TWITCH_EMOTES: LazyLock<Mutex<EmoteTable>> = LazyLock::new(|| Mutex::new(
 pub fn str(s: &str) -> Arc<str> {
     let mut set = STRINGS.lock().unwrap_or_else(|e| e.into_inner());
     set.get(s, || Arc::from(s))
+}
+
+/// The shared record of who sent a message: every message with this
+/// login, display name and user ID gets the same one.
+pub fn sender(login: Option<&str>, display_name: &str, user_id: Option<&str>) -> Arc<Sender> {
+    let key = {
+        let mut set = STRINGS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut shared = |s: &str| set.get(s, || Arc::from(s));
+        Sender {
+            login: login.map(&mut shared),
+            display_name: shared(display_name),
+            user_id: user_id.map(&mut shared),
+        }
+    };
+    let mut set = SENDERS.lock().unwrap_or_else(|e| e.into_inner());
+    set.get(&key, || Arc::new(key.clone()))
 }
 
 /// A shared copy of a badge list (`badges` or `badge-info`).
@@ -106,6 +125,13 @@ mod tests {
     #[test]
     fn shares_equal_values() {
         assert!(Arc::ptr_eq(&str("forsen"), &str("forsen")));
+        let a = sender(Some("forsen"), "Forsen", Some("22484632"));
+        assert!(Arc::ptr_eq(
+            &a,
+            &sender(Some("forsen"), "Forsen", Some("22484632"))
+        ));
+        assert!(Arc::ptr_eq(&a.display_name, &str("Forsen")));
+        assert!(!Arc::ptr_eq(&a, &sender(Some("forsen"), "forsen", None)));
         let b = vec![Badge {
             name: "subscriber".into(),
             version: "12".into(),

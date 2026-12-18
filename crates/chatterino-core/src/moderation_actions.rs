@@ -117,18 +117,19 @@ pub enum ActionImage<'a> {
 /// moderation buttons unless they're from the broadcaster, or from a
 /// moderator while we aren't the broadcaster. `me` is our login.
 pub fn has_buttons(msg: &Message, me: Option<&str>) -> bool {
-    if msg.kind != MessageKind::Chat || msg.whisper_to.is_some() || msg.traits.received_whisper {
+    if msg.kind != MessageKind::Chat || msg.rare.whisper_to.is_some() || msg.traits.received_whisper
+    {
         return false;
     }
     // AutoMod's notices to the sender ("Your message is being checked")
     // are Chatterino's own lines, with no buttons in C++.
-    if msg.sender_login.as_deref() == Some("automod") {
+    if msg.sender_login() == Some("automod") {
         return false;
     }
     let channel = msg.channel.trim_start_matches('#');
     let is_sender = |login: &str| login.eq_ignore_ascii_case(channel);
     // You can't time out the broadcaster.
-    if msg.sender_login.as_deref().is_some_and(is_sender) {
+    if msg.sender_login().is_some_and(is_sender) {
         return false;
     }
     // Moderators only by the broadcaster (`user-type=mod`).
@@ -203,7 +204,7 @@ mod tests {
             let mut m = Message::system("hi");
             m.kind = MessageKind::Chat;
             m.channel = "#forsen".into();
-            m.sender_login = Some(login.into());
+            m.set_sender_login(Some(login));
             m.badges = badge
                 .map(|b| {
                     vec![Badge {

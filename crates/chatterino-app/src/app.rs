@@ -2086,8 +2086,7 @@ impl ChatterinoApp {
         {
             let has = |name: &&String| {
                 self.state.channel(name).is_some_and(|c| {
-                    c.threads.contains_key(id)
-                        || c.messages.iter().any(|m| m.id.as_deref() == Some(id))
+                    c.threads.contains_key(id) || c.messages.iter().any(|m| m.has_id(id))
                 })
             };
             if let Some(found) = multi.children.iter().find(has) {
@@ -2117,7 +2116,7 @@ impl ChatterinoApp {
             .messages
             .iter()
             .rev()
-            .find(|m| m.id.as_deref() == Some(id))
+            .find(|m| m.has_id(id))
             .map(|m| &**m)
             .or_else(|| channel.threads.get(id).map(|t| &*t.root));
         let Some(target) = message.and_then(ReplyTarget::new) else {
@@ -4268,7 +4267,8 @@ fn passes_split_filters(
 ) -> bool {
     if exclude_self
         && me.is_some_and(|me| {
-            m.sender_login
+            m.sender
+                .login
                 .as_deref()
                 .is_some_and(|l| l.eq_ignore_ascii_case(me))
         })
