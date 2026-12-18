@@ -2012,7 +2012,7 @@ impl ChatterinoApp {
             PopupContext {
                 channel_of: &channel_of,
                 commands: &self.command_items,
-                completion: completion_settings(&self.session.settings),
+                completion: chatterino_session::completion_settings(&self.session.settings),
                 images: &mut self.images,
                 favourites: &mut self.favourite_emotes,
                 badges: &self.session.emotes.badges,
@@ -2829,7 +2829,7 @@ impl ChatterinoApp {
             .map(|channel| CompletionInput {
                 channel,
                 commands: &self.command_items,
-                settings: completion_settings(&self.session.settings),
+                settings: chatterino_session::completion_settings(&self.session.settings),
                 images: &mut self.images,
                 favourites: &mut self.favourite_emotes,
             });
@@ -3592,19 +3592,6 @@ fn reply_view_options(settings: &Settings) -> ReplyViewOptions {
 }
 
 /// The autocompletion settings (`/behaviour/autocompletion/...`).
-fn completion_settings(settings: &Settings) -> chatterino_core::completion::CompletionSettings {
-    chatterino_core::completion::CompletionSettings {
-        prefix_only_emote_completion: settings.get(&keys::PREFIX_ONLY_EMOTE_COMPLETION),
-        user_completion_only_with_at: settings.get(&keys::USER_COMPLETION_ONLY_WITH_AT),
-        emote_completion_with_colon: settings.get(&keys::EMOTE_COMPLETION_WITH_COLON),
-        show_username_completion_menu: settings.get(&keys::SHOW_USERNAME_COMPLETION_MENU),
-        always_include_broadcaster: settings
-            .get(&keys::ALWAYS_INCLUDE_BROADCASTER_IN_USER_COMPLETIONS),
-        use_smart_emote_completion: settings.get(&keys::USE_SMART_EMOTE_COMPLETION),
-        mention_users_with_comma: settings.get(&keys::MENTION_USERS_WITH_COMMA),
-    }
-}
-
 /// `Window::onAccountSelected`: `Version::fullVersion`, plus the account
 /// on Linux and macOS (Windows shows it in the custom title bar instead).
 fn window_title(login: Option<&str>) -> String {

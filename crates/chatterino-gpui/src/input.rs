@@ -40,6 +40,10 @@ actions!(
         Paste,
         Send,
         Cancel,
+        CompleteNext,
+        CompletePrevious,
+        HistoryPrevious,
+        HistoryNext,
     ]
 );
 
@@ -69,6 +73,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-v", Paste, context),
         KeyBinding::new("enter", Send, context),
         KeyBinding::new("escape", Cancel, context),
+        KeyBinding::new("tab", CompleteNext, context),
+        KeyBinding::new("shift-tab", CompletePrevious, context),
+        KeyBinding::new("up", HistoryPrevious, context),
+        KeyBinding::new("down", HistoryNext, context),
     ]);
 }
 
@@ -77,6 +85,17 @@ pub struct Submit(pub String);
 
 /// Escape was pressed.
 pub struct Cancelled;
+
+/// A key the input leaves to its owner, or a change it reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputEvent {
+    /// Tab (`true`) or Shift+Tab.
+    Complete(bool),
+    /// Up (`true`) or Down.
+    History(bool),
+    /// The user changed the text or moved the cursor.
+    Edited,
+}
 
 /// The input's colors.
 #[derive(Clone, Copy)]
@@ -100,6 +119,7 @@ pub struct ChatInput {
 
 impl EventEmitter<Submit> for ChatInput {}
 impl EventEmitter<Cancelled> for ChatInput {}
+impl EventEmitter<InputEvent> for ChatInput {}
 
 impl Focusable for ChatInput {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -126,8 +146,19 @@ impl ChatInput {
 
     /// Replaces the text; the cursor goes to its end.
     pub fn set_text(&mut self, text: &str) {
-        self.editor.take();
-        self.editor.replace(None, text);
+        self.editor.set(text, usize::MAX);
+    }
+
+    /// The cursor as a count of characters.
+    pub fn cursor_chars(&self) -> usize {
+        self.editor.cursor_chars()
+    }
+
+    /// Replaces the text and puts the cursor after `cursor_chars`
+    /// characters, without that counting as an edit by the user.
+    pub fn set_text_and_cursor(&mut self, text: &str, cursor_chars: usize, cx: &mut Context<Self>) {
+        self.editor.set(text, cursor_chars);
+        cx.notify();
     }
 
     /// After anything that changes the text or the selection.
@@ -144,6 +175,7 @@ impl ChatInput {
     ) {
         edit(&mut self.editor);
         self.changed(window, cx);
+        cx.emit(InputEvent::Edited);
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
@@ -369,6 +401,18 @@ impl Render for ChatInput {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::send))
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(Cancelled)))
+            .on_action(cx.listener(|_, _: &CompleteNext, _, cx| {
+                cx.emit(InputEvent::Complete(true));
+            }))
+            .on_action(cx.listener(|_, _: &CompletePrevious, _, cx| {
+                cx.emit(InputEvent::Complete(false));
+            }))
+            .on_action(cx.listener(|_, _: &HistoryPrevious, _, cx| {
+                cx.emit(InputEvent::History(true));
+            }))
+            .on_action(cx.listener(|_, _: &HistoryNext, _, cx| {
+                cx.emit(InputEvent::History(false));
+            }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))

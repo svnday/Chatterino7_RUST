@@ -1,6 +1,7 @@
 //! The main window: the tab bar, the selected tab's splits and their chat.
 
 mod manage;
+mod typing;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -17,15 +18,14 @@ use chatterino_session::{Legacy, Session, TokenNotice, streamer_mode};
 use chatterino_settings::enums::Renderer;
 use chatterino_settings::{SaveResult, keys};
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, Entity, Focusable, FollowMode, ListAlignment,
-    ListOffset, ListState, SharedString, Subscription, Task, Window, WindowAppearance, div, list,
-    prelude::*, px,
+    AnyElement, ClipboardItem, Context, Div, Focusable, FollowMode, ListAlignment, ListOffset,
+    ListState, SharedString, Task, Window, WindowAppearance, div, list, prelude::*, px,
 };
 use tokio::runtime::Handle;
 
 use self::manage::PromptKind;
 use crate::images::Images;
-use crate::input::{ChatInput, InputColors, Submit};
+use crate::input::{ChatInput, InputColors, InputEvent, Submit};
 use crate::message::{Assets, Style, message_row, theme_color};
 
 const TAB_BAR_HEIGHT: f32 = 28.0;
@@ -129,7 +129,7 @@ pub struct ChatWindow {
     login_warned: bool,
     images: Images,
     /// Each split's input, and what listens for its Enter.
-    inputs: HashMap<SplitId, (Entity<ChatInput>, Subscription)>,
+    inputs: HashMap<SplitId, typing::SplitInput>,
     /// The shown tab changed: its first split's input takes the keys.
     focus_input: bool,
     /// The one-line question that is open, if any.
@@ -256,8 +256,8 @@ impl ChatWindow {
         let size = f64::from(s.get(&keys::CHAT_FONT_SIZE)) * 96.0 / 72.0;
         self.style = Style::new(&self.theme, &s.get(&keys::CHAT_FONT_FAMILY), size as f32);
         let colors = self.input_colors();
-        for (input, _) in self.inputs.values() {
-            input.update(cx, |input, _| input.colors = colors);
+        for entry in self.inputs.values() {
+            entry.input.update(cx, |input, _| input.colors = colors);
         }
         self.style.announcement_header = s.get(&keys::SHOW_ANNOUNCEMENT_HEADER);
         self.style.subscription_header = s.get(&keys::SHOW_SUBSCRIPTION_HEADER);
@@ -321,8 +321,12 @@ impl ChatWindow {
                 let input = cx.new(|cx| ChatInput::new(colors, cx));
                 let sent = cx.subscribe(&input, move |this, _, Submit(text), cx| {
                     this.send(id, text, cx);
+                    this.sent(id, text);
                 });
-                (input, sent)
+                let keys = cx.subscribe(&input, move |this, _, event: &InputEvent, cx| {
+                    this.input_event(id, *event, cx);
+                });
+                typing::SplitInput::new(input, [sent, keys])
             });
         }
     }
@@ -343,8 +347,8 @@ impl ChatWindow {
                     .or(splits.first())
                     .and_then(|split| self.inputs.get(&split.id))
             });
-        if let Some((input, _)) = input {
-            window.focus(&input.focus_handle(cx), cx);
+        if let Some(entry) = input {
+            window.focus(&entry.input.focus_handle(cx), cx);
         }
     }
 
@@ -632,7 +636,7 @@ impl ChatWindow {
             .bg(theme_color(splits.input.background))
             .border_t_1()
             .border_color(theme_color(splits.header.border))
-            .children(self.inputs.get(&split.id).map(|(input, _)| input.clone()));
+            .children(self.inputs.get(&split.id).map(|entry| entry.input.clone()));
         div()
             .absolute()
             .left(px(rect.x))
