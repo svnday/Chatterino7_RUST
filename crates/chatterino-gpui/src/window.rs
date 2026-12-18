@@ -26,7 +26,7 @@ use tokio::runtime::Handle;
 
 use self::manage::PromptKind;
 use crate::images::Images;
-use crate::input::{ChatInput, InputColors, InputEvent, Submit};
+use crate::input::{Cancelled, ChatInput, InputColors, InputEvent, Submit};
 use crate::message::{Assets, OnAction, Style, message_row, theme_color};
 
 const TAB_BAR_HEIGHT: f32 = 28.0;
@@ -338,7 +338,12 @@ impl ChatWindow {
                 let keys = cx.subscribe(&input, move |this, _, event: &InputEvent, cx| {
                     this.input_event(id, *event, cx);
                 });
-                typing::SplitInput::new(input, [sent, keys])
+                // Escape closes the menu and ends an inline reply.
+                let cancelled = cx.subscribe(&input, move |this, _, _: &Cancelled, cx| {
+                    this.menu = None;
+                    this.set_reply(id, None, cx);
+                });
+                typing::SplitInput::new(input, [sent, keys, cancelled])
             });
         }
     }
@@ -385,16 +390,18 @@ impl ChatWindow {
             .flat_map(|tab| tab.splits.splits())
             .find(|s| s.id == split)
             .and_then(split_channel_name);
+        // The reply ends with the send, whatever comes of it.
+        let reply = self
+            .inputs
+            .get_mut(&split)
+            .and_then(typing::SplitInput::take_reply);
         let channel = channel?;
         {
             self.command_channel.clone_from(&channel);
             // A reply goes to its target (`TwitchChannel::sendReply`),
             // without the `@name` the input showed.
-            let reply = self
-                .inputs
-                .get_mut(&split)
-                .and_then(typing::SplitInput::take_reply);
-            let (text, reply_to) = match &reply {
+            // Text that lost its `@name` is no reply any more.
+            let (text, reply_to) = match reply.as_ref().filter(|reply| reply.kept_by(text)) {
                 Some(reply) => (reply.message(text), Some(reply.id.as_str())),
                 None => (text.to_owned(), None),
             };

@@ -17,7 +17,8 @@ use crate::message::{ChatAction, OnAction, theme_color};
 pub(super) struct Menu {
     split: SplitId,
     at: Point<Pixels>,
-    items: Vec<(&'static str, Item)>,
+    /// Label, what it does, and whether it can be picked.
+    items: Vec<(&'static str, Item, bool)>,
 }
 
 #[derive(Clone)]
@@ -102,7 +103,7 @@ impl ChatWindow {
 
     /// The reply entries of `addMessageContextMenuItems`, where replying
     /// is possible (`ChannelView::canReplyToMessages`).
-    fn reply_items(&self, split: SplitId, msg: &Message) -> Vec<(&'static str, Item)> {
+    fn reply_items(&self, split: SplitId, msg: &Message) -> Vec<(&'static str, Item, bool)> {
         let mut items = Vec::new();
         let Some(channel) = self.split_channel(split) else {
             return items;
@@ -112,16 +113,19 @@ impl ChatWindow {
         }
         let root = channel.thread_of(msg).map(|t| &*t.root);
         let status = threads::reply_status(msg, root);
-        if status.can_reply()
-            && let Some(id) = &msg.id
-        {
-            items.push(("Reply to message", Item::Reply(id.to_string())));
-        }
+        // Shown greyed out where the message can't be answered.
+        let id = |msg: &Message| msg.id.as_ref().map(ToString::to_string);
+        let target = id(msg);
+        items.push((
+            "Reply to message",
+            Item::Reply(target.clone().unwrap_or_default()),
+            status.can_reply() && target.is_some(),
+        ));
         if status.has_thread()
-            && status != threads::ReplyStatus::NotReplyableDueToThread
-            && let Some(id) = root.and_then(|root| root.id.as_ref())
+            && let Some(root) = root.and_then(id)
         {
-            items.push(("Reply to original thread", Item::Reply(id.to_string())));
+            let enabled = status != threads::ReplyStatus::NotReplyableDueToThread;
+            items.push(("Reply to original thread", Item::Reply(root), enabled));
         }
         items
     }
@@ -161,12 +165,12 @@ impl ChatWindow {
             ChatAction::Menu { seq, link } => {
                 let mut items = Vec::new();
                 if let Some(link) = link {
-                    items.push(("Open link", Item::OpenLink(link.clone())));
-                    items.push(("Copy link", Item::Copy(link)));
+                    items.push(("Open link", Item::OpenLink(link.clone()), true));
+                    items.push(("Copy link", Item::Copy(link), true));
                 }
                 if let Some(msg) = self.split_message(split, seq) {
-                    items.push(("Copy message", Item::Copy(copy_text(&msg, false))));
-                    items.push(("Copy full message", Item::Copy(copy_text(&msg, true))));
+                    items.push(("Copy message", Item::Copy(copy_text(&msg, false)), true));
+                    items.push(("Copy full message", Item::Copy(copy_text(&msg, true)), true));
                     items.extend(self.reply_items(split, &msg));
                 }
                 if !items.is_empty() {
@@ -209,8 +213,9 @@ impl ChatWindow {
             .bg(theme_color(splits.header.background))
             .text_size(px(12.0))
             .text_color(theme_color(splits.header.text));
-        for (i, (label, item)) in menu.items.iter().enumerate() {
+        for (i, (label, item, enabled)) in menu.items.iter().enumerate() {
             let item = item.clone();
+            let enabled = *enabled;
             panel = panel.child(
                 div()
                     .id(("menu-item", i))
@@ -218,11 +223,18 @@ impl ChatWindow {
                     .px(px(10.0))
                     .flex()
                     .items_center()
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover))
+                    .when(enabled, |item| {
+                        item.cursor_pointer().hover(move |style| style.bg(hover))
+                    })
+                    .when(!enabled, |item| item.opacity(0.5))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
+                            // A greyed out entry keeps the menu open.
+                            if !enabled {
+                                cx.stop_propagation();
+                                return;
+                            }
                             match &item {
                                 Item::OpenLink(url) => open_url(url),
                                 Item::Copy(text) => {

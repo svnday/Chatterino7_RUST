@@ -432,7 +432,8 @@ impl Row<'_, '_> {
         }
         let mention = ChatAction::Mention(user.to_owned());
         let options = self.style.name_right_click;
-        if !self.assets.can_reply {
+        // Only the message's own sender follows the settings.
+        if !self.assets.can_reply || msg.sender.login.is_none() {
             return Some(RightClick::Always(mention));
         }
         let action = |behavior| match behavior {

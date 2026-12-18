@@ -16,7 +16,7 @@ use crate::message::theme_color;
 /// A split's input and what it remembers between keys.
 pub(super) struct SplitInput {
     pub(super) input: Entity<ChatInput>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
     /// The completion Tab is cycling through, until the text changes.
     tab: Option<TabCompletion>,
     history: InputHistory,
@@ -28,6 +28,9 @@ pub(super) struct SplitInput {
 pub(super) struct ReplyTo {
     pub(super) id: String,
     display_name: String,
+    /// The message answered, shown above the input.
+    text: String,
+    color: chatterino_core::Rgb,
 }
 
 impl ReplyTo {
@@ -46,7 +49,7 @@ impl ReplyTo {
 
     /// Whether `text` still starts with `@name` followed by a space or
     /// nothing; otherwise the reply ends (`SplitInput::updateUi`).
-    fn kept_by(&self, text: &str) -> bool {
+    pub(super) fn kept_by(&self, text: &str) -> bool {
         text.strip_prefix(&self.prefix())
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
     }
@@ -82,13 +85,20 @@ fn reply_text(text: &str, old: Option<&str>, new: Option<&str>) -> String {
 }
 
 impl SplitInput {
-    pub(super) fn new(input: Entity<ChatInput>, subscriptions: [Subscription; 2]) -> Self {
+    pub(super) fn new(input: Entity<ChatInput>, subscriptions: [Subscription; 3]) -> Self {
         Self {
             input,
             _subscriptions: subscriptions,
             tab: None,
             history: InputHistory::default(),
             reply: None,
+        }
+    }
+
+    /// Ends the reply once the text no longer starts with its `@name`.
+    fn check_reply(&mut self, text: &str) {
+        if self.reply.as_ref().is_some_and(|r| !r.kept_by(text)) {
+            self.reply = None;
         }
     }
 
@@ -105,6 +115,7 @@ fn complete(
     cursor: usize,
     tab: &mut Option<TabCompletion>,
     forward: bool,
+    ignored_prefix: &str,
     sources: &CompletionSources<'_>,
 ) -> Option<(String, usize)> {
     match tab.as_mut() {
@@ -114,7 +125,7 @@ fn complete(
             if query.chars().count() <= 1 {
                 return None;
             }
-            let first = completion::is_first_word(text, cursor, "");
+            let first = completion::is_first_word(text, cursor, ignored_prefix);
             let completions = completion::tab_completions(&query, first, sources);
             // An empty list still counts as a completion in progress.
             *tab = Some(TabCompletion {
@@ -138,15 +149,9 @@ impl ChatWindow {
             InputEvent::Edited => {
                 if let Some(entry) = self.inputs.get_mut(&split) {
                     entry.tab = None;
-                    let text = entry.input.read(cx);
-                    if entry
-                        .reply
-                        .as_ref()
-                        .is_some_and(|r| !r.kept_by(text.text()))
-                    {
-                        entry.reply = None;
-                        cx.notify();
-                    }
+                    let text = entry.input.read(cx).text().to_owned();
+                    entry.check_reply(&text);
+                    cx.notify();
                 }
             }
             InputEvent::Complete(forward) => self.tab_complete(split, forward, cx),
@@ -167,6 +172,7 @@ impl ChatWindow {
                     return;
                 };
                 entry.tab = None;
+                entry.check_reply(&text);
                 entry.input.update(cx, |input, cx| {
                     let cursor = if step.cursor_to_end {
                         usize::MAX
@@ -204,10 +210,19 @@ impl ChatWindow {
             commands: &commands::completion_items(&self.commands),
             settings: chatterino_session::completion_settings(&self.session.settings),
         };
-        if let Some((text, cursor)) = complete(&text, cursor, &mut entry.tab, forward, &sources) {
+        // A reply's `@name ` doesn't count as the first word.
+        let prefix = entry
+            .reply
+            .as_ref()
+            .map(|reply| format!("{} ", reply.prefix()))
+            .unwrap_or_default();
+        let done = complete(&text, cursor, &mut entry.tab, forward, &prefix, &sources);
+        if let Some((text, cursor)) = done {
             entry.input.update(cx, |input, cx| {
                 input.set_text_and_cursor(&text, cursor, cx);
             });
+            entry.check_reply(&text);
+            cx.notify();
         }
     }
 
@@ -241,6 +256,8 @@ impl ChatWindow {
         let target = ReplyTo {
             id: message_id.to_owned(),
             display_name: message.sender.display_name.to_string(),
+            text: message.text.trim().to_owned(),
+            color: message.name_color,
         };
         self.set_reply(split, Some(target), cx);
         if let Some(entry) = self.inputs.get(&split) {
@@ -276,32 +293,57 @@ impl ChatWindow {
     pub(super) fn reply_bar(&self, split: SplitId, cx: &mut Context<Self>) -> Option<Div> {
         let reply = self.inputs.get(&split)?.reply.as_ref()?;
         let splits = &self.theme.splits;
+        let [r, g, b] = reply.color;
+        let name_color = gpui::rgb((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b));
+        let quote = div()
+            .w_full()
+            .flex()
+            .gap_x(px(4.0))
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(name_color)
+                    .child(SharedString::from(format!("{}:", reply.display_name))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(SharedString::from(reply.text.clone())),
+            );
+        let cancel = div()
+            .id(("cancel-reply", split))
+            .px(px(4.0))
+            .cursor_pointer()
+            .child("\u{00d7}")
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_reply(split, None, cx);
+            }));
+        let top = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(SharedString::from(format!(
+                "Replying to @{}",
+                reply.display_name
+            )))
+            .child(cancel);
         Some(
             div()
                 .w_full()
                 .flex()
+                .flex_col()
                 .flex_none()
-                .items_center()
-                .justify_between()
                 .px(px(8.0))
                 .pt(px(4.0))
                 .text_size(px(11.0))
                 .text_color(theme_color(splits.header.text))
                 .bg(theme_color(splits.input.background))
-                .child(SharedString::from(format!(
-                    "Replying to @{}",
-                    reply.display_name
-                )))
-                .child(
-                    div()
-                        .id(("cancel-reply", split))
-                        .px(px(4.0))
-                        .cursor_pointer()
-                        .child("\u{00d7}")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_reply(split, None, cx);
-                        })),
-                ),
+                .child(top)
+                .child(quote),
         )
     }
 
@@ -338,12 +380,12 @@ mod tests {
             settings: CompletionSettings::default(),
         };
         let mut tab = None;
-        let (first, cursor) = complete("/ba", 3, &mut tab, true, &sources).unwrap();
+        let (first, cursor) = complete("/ba", 3, &mut tab, true, "", &sources).unwrap();
         assert!(first.starts_with("/ban"), "{first}");
-        let (second, cursor) = complete(&first, cursor, &mut tab, true, &sources).unwrap();
+        let (second, cursor) = complete(&first, cursor, &mut tab, true, "", &sources).unwrap();
         assert_ne!(first, second);
         assert!(second.starts_with("/ban"), "{second}");
-        let (back, _) = complete(&second, cursor, &mut tab, false, &sources).unwrap();
+        let (back, _) = complete(&second, cursor, &mut tab, false, "", &sources).unwrap();
         assert_eq!(back, first);
     }
 
@@ -367,6 +409,8 @@ mod tests {
         let reply = ReplyTo {
             id: "1".to_owned(),
             display_name: "Bob".to_owned(),
+            text: String::new(),
+            color: [0; 3],
         };
         assert!(reply.kept_by("@Bob"));
         assert!(reply.kept_by("@Bob hi"));
@@ -385,7 +429,7 @@ mod tests {
             settings: CompletionSettings::default(),
         };
         let mut tab = None;
-        assert_eq!(complete("a", 1, &mut tab, true, &sources), None);
+        assert_eq!(complete("a", 1, &mut tab, true, "", &sources), None);
         assert!(tab.is_none());
     }
 }
