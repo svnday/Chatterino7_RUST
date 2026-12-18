@@ -10,6 +10,36 @@ It is a port, not a reimagining: each feature was built by reading the C++
 code that implements it and reproducing its behavior. `PARITY.md` lists every
 feature with the C++ files it came from.
 
+## Download
+
+**[⬇ Download the installer for Windows](https://github.com/svnday/Chatterino7_RustRebuild/releases/latest/download/Chatterino.Rust.Installer.exe)**
+(64-bit Windows 10 or 11)
+
+1. Run `Chatterino.Rust.Installer.exe`.
+2. Windows may say **"Windows protected your PC"**, because the app is not
+   code-signed. Click **More info**, then **Run anyway**.
+3. Click through the installer, then start **Chatterino Rust** from the Start
+   menu.
+
+Other downloads:
+
+- **Portable** (no install, settings stay in its folder):
+  [Chatterino.Rust.Portable.zip](https://github.com/svnday/Chatterino7_RustRebuild/releases/latest/download/Chatterino.Rust.Portable.zip).
+  Right-click it, **Extract All**, then run `chatterino.exe` from the extracted
+  folder.
+- **Beta**: the newest build of `master`, rebuilt after every change and
+  untested: [nightly installer](https://github.com/svnday/Chatterino7_RustRebuild/releases/download/nightly/Chatterino.Rust.Nightly.Installer.exe),
+  [nightly portable](https://github.com/svnday/Chatterino7_RustRebuild/releases/download/nightly/Chatterino.Rust.Nightly.Portable.zip).
+- Every version and its release notes: [Releases](https://github.com/svnday/Chatterino7_RustRebuild/releases).
+
+**Updates** come by themselves: when a newer version is out, an update
+button appears at the top right of the window; click it, then **Install**.
+To get beta builds instead of stable releases, tick **Settings > General >
+Beta > Receive beta updates**.
+
+The installed app keeps its settings in `%APPDATA%\Chatterino2-Rust`,
+separate from C++ Chatterino. For maintainers: [making a release](docs/releasing.md).
+
 ## Features
 
 - Tabs, splits and popup windows with Chatterino's layout and hotkeys
@@ -19,20 +49,6 @@ feature with the C++ files it came from.
 - Emote picker, tab completion, reply threads and chat commands
 - User cards, user notes, pronouns and moderation tools
 - Live notifications, chatter list, search, chat logging and themes
-
-## Download
-
-Windows builds of `master` are published as the
-[nightly pre-release](https://github.com/svnday/Chatterino7_RustRebuild/releases/tag/nightly):
-
-- **Installer**: run `Chatterino.Rust.Nightly.Installer.exe`. The build is not
-  code-signed, so if SmartScreen says "Windows protected your PC", click
-  **More info**, then **Run anyway**.
-- **Portable**: extract `Chatterino.Rust.Nightly.Portable.zip` and run
-  `chatterino.exe`. Settings stay in that folder.
-
-The installed version keeps its settings in `%APPDATA%\Chatterino2-Rust`,
-separate from C++ Chatterino.
 
 ## Building
 

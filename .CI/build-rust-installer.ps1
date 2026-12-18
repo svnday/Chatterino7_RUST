@@ -51,6 +51,27 @@ ISCC `
     "$PSScriptRoot\chatterino-rust-installer.iss";
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+# update.json: what the app's updater (crates/chatterino-app/src/updates.rs)
+# reads from the release, `releases/latest/download/update.json` for stable
+# and `releases/download/nightly/update.json` for beta.
+$repo = if ($Env:GITHUB_REPOSITORY) { $Env:GITHUB_REPOSITORY } else { "svnday/Chatterino7_RustRebuild" };
+$tag = if ($isTagged) {
+    if ($Env:GITHUB_REF_NAME) { $Env:GITHUB_REF_NAME } else { git describe --tags --exact-match --match 'rust-v*' }
+}
+else { "nightly" };
+$download = "https://github.com/$repo/releases/download/$tag";
+$commit = (git rev-parse HEAD).Trim();
+$commitTime = [int64](git log -1 --format=%ct HEAD).Trim();
+[ordered]@{
+    version       = $version
+    commit        = $commit
+    commit_time   = $commitTime
+    nightly       = -not $isTagged
+    installer_url = "$download/$baseName.Installer.exe"
+    portable_url  = "$download/$baseName.Portable.zip"
+} | ConvertTo-Json | Out-File update.json -Encoding utf8NoBOM;
+Get-Content update.json;
+
 if ($Env:GITHUB_OUTPUT) {
     "BASE_NAME=$baseName" >> "$Env:GITHUB_OUTPUT"
 }

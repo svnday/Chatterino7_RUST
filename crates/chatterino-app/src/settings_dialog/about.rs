@@ -274,6 +274,27 @@ impl AboutPage {
                     for line in s.split('\n') {
                         view::rich_label(ui, line, egui::Color32::WHITE);
                     }
+                                    // Not in C++ (it only has the tab bar button): the
+                    // updater's state, and a way to look again.
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let snap = crate::updates::snapshot();
+                        let text = crate::updates::status_text(&snap);
+                        if !text.is_empty() {
+                            ui.label(text.replace("\n\n", " "));
+                        }
+                        if snap.status == crate::updates::Status::UpdateAvailable {
+                            if ui.link("Install").clicked() {
+                                crate::updates::install();
+                            }
+                        } else if !matches!(
+                            snap.status,
+                            crate::updates::Status::Searching | crate::updates::Status::Downloading
+                        ) && ui.link("Check for updates").clicked()
+                        {
+                            crate::updates::recheck();
+                        }
+                    });
                 });
 
                 group(ui, "About Chatterino...", |ui| {

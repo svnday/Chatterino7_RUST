@@ -35,6 +35,7 @@ mod settings_dialog;
 mod split_input;
 mod streamlink;
 mod toasts;
+mod updates;
 mod user_card;
 mod user_notes;
 mod window_hotkeys;

@@ -444,6 +444,12 @@ impl ChatterinoApp {
         migrate_highlight_settings(&mut session.settings, cc.storage);
         let current_username = accounts::current_username(&session.settings);
         crate::link_info::init(runtime.clone(), http.clone(), cc.egui_ctx.clone());
+        crate::updates::init(
+            runtime.clone(),
+            http.clone(),
+            cc.egui_ctx.clone(),
+            Paths::new(None).ok().map(|p| p.misc),
+        );
         let images = ImageStore::new(
             runtime.clone(),
             http.clone(),
@@ -3399,6 +3405,14 @@ impl eframe::App for ChatterinoApp {
             self.crash_dialog = None;
         }
         self.check_token();
+        // `Updates::checkForUpdates`: on start, when the beta setting
+        // changes, and every few hours.
+        crate::updates::tick(self.session.settings.get(&keys::BETA_UPDATES));
+        if crate::updates::take_quit() {
+            // The updater waits for the app to exit before installing.
+            self.ctx
+                .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+        }
         if self.session.pump().auth_failed {
             // The saved token stopped working (revoked or expired).
             self.login.open = true;
