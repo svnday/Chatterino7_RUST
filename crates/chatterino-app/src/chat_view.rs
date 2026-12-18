@@ -206,6 +206,8 @@ pub struct BadgeOptions {
     pub custom_ffz_vip: bool,
     /// `animateSevenTVBadges`.
     pub animate_seventv: bool,
+    /// `animateEmotes`, which picks animated or still cheermotes.
+    pub animate_emotes: bool,
     /// `displaySevenTVPaints`, `displaySevenTVPaintShadows` and
     /// `largeSevenTVPaintShadows` (the other 7TV cosmetic).
     pub paints: bool,
@@ -228,6 +230,7 @@ impl Default for BadgeOptions {
             custom_ffz_moderator: true,
             custom_ffz_vip: true,
             animate_seventv: true,
+            animate_emotes: true,
             paints: true,
             paint_shadows: true,
             large_paint_shadows: true,
@@ -1785,7 +1788,8 @@ impl LayoutCtx<'_> {
             | Word::Span { .. }
             | Word::Link(_)
             | Word::LinkSpan { .. }
-            | Word::Emote { .. } => {}
+            | Word::Emote { .. }
+            | Word::Cheer(_) => {}
         }
     }
 
@@ -2190,6 +2194,33 @@ impl LayoutCtx<'_> {
                 | Word::LineBreak
                 | Word::ChannelName(_)
                 | Word::Timestamp(_) => self.special_word(lines, word),
+                // BitsStatic or BitsAnimated, then the BitsAmount text.
+                Word::Cheer(cheer) => {
+                    let emote = if self.badge_options.animate_emotes {
+                        &cheer.tier.animated
+                    } else {
+                        &cheer.tier.still
+                    };
+                    let large = emote.images.best_for(3.0).map(|i| i.url.clone());
+                    let amount = cheer.amount.to_string();
+                    if let Some((url, size)) = self.image(&emote.images) {
+                        let item = Item::Image {
+                            rect: Rect::NOTHING,
+                            layers: vec![(url, size)],
+                            tooltip: vec![(large, emote.tooltip.clone())],
+                            dim,
+                            background: None,
+                            menu: vec![ImageMenu::emote(None, emote)],
+                        };
+                        let copy = format!("{}{amount}", cheer.tier.prefix);
+                        lines.add(size, true, true, item, (copy, true));
+                    }
+                    let color = cheer
+                        .tier
+                        .color
+                        .map_or(color, |[r, g, b]| Color32::from_rgb(r, g, b));
+                    self.text(lines, &amount, color, true);
+                }
                 Word::Emote {
                     emote,
                     layers,

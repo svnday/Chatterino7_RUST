@@ -454,6 +454,17 @@ impl Helix {
         }
     }
 
+    /// `Helix::getCheermotes`: the cheermote sets of a channel (global
+    /// ones included).
+    /// <https://dev.twitch.tv/docs/api/reference#get-cheermotes>
+    pub async fn get_cheermotes(&self, broadcaster_id: &str) -> Result<Vec<CheermoteSet>, Error> {
+        let response = self
+            .get("bits/cheermotes", &[("broadcaster_id", broadcaster_id)])
+            .await
+            .map_err(|f| f.into_error(|_, _| ErrorKind::Unknown))?;
+        Ok(response.json::<Data<CheermoteSet>>()?.data)
+    }
+
     /// `Helix::getModerators`: follows the cursor until `max_moderators` are
     /// collected or there are no more pages.
     /// <https://dev.twitch.tv/docs/api/reference#get-moderators>

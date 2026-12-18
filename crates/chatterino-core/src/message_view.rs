@@ -80,6 +80,10 @@ pub fn estimate_height(msg: &Message, width: f32, measure: &dyn TextMeasure) -> 
                 flow.add(measure.text_width(link), line)
             }
             Word::Emote { .. } => flow.add(img_w, img_h - 4.0),
+            Word::Cheer(c) => flow.add(
+                img_w + measure.text_width(&c.amount.to_string()),
+                img_h - 4.0,
+            ),
             Word::Link(l) => flow.add(measure.text_width(&l.original), line),
             Word::Mention(m) => flow.add(measure.text_width(&m.text), line),
             Word::Button(b) => flow.add(measure.text_width(&b.text), line),

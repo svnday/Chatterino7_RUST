@@ -106,17 +106,18 @@ impl Message {
         channel_emotes: &EmoteSets,
         global_emotes: &EmoteSets,
     ) -> Self {
-        Self::from_chat_with(m, &[], channel_emotes, global_emotes, None)
+        Self::from_chat_with(m, &[], channel_emotes, global_emotes, None, None)
     }
 
     /// [`Self::from_chat`] with the sender's 7TV personal emotes and
-    /// `@name` mentions colored.
+    /// `@name` mentions colored, and cheermotes.
     pub fn from_chat_with(
         m: &ChatMessage,
         personal_emotes: &[std::sync::Arc<chatterino_providers::EmoteMap>],
         channel_emotes: &EmoteSets,
         global_emotes: &EmoteSets,
         mentions: Option<&words::MentionCtx<'_>>,
+        cheers: Option<&crate::cheers::CheerCtx<'_>>,
     ) -> Self {
         let time = m
             .timestamp_ms
@@ -147,6 +148,7 @@ impl Message {
                     channel_emotes,
                     global_emotes,
                     mentions,
+                    cheers,
                 );
                 words.shrink_to_fit();
                 words

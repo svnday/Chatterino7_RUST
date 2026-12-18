@@ -73,6 +73,11 @@ enum Update {
         channel: String,
         info: seventv_emotes::ChannelInfo,
     },
+    /// A channel's cheermotes (`refreshCheerEmotes`).
+    Cheers {
+        room_id: String,
+        sets: chatterino_core::cheers::CheerSets,
+    },
     EmoteSet {
         user_id: String,
         actor: String,
@@ -123,6 +128,8 @@ pub struct TwitchServices {
     immediate: HashSet<String>,
     next_refresh: Instant,
     next_immediate: Instant,
+    /// Room IDs whose cheermotes were asked for.
+    cheers_requested: HashSet<String>,
     bttv: Option<BttvLiveUpdates>,
     seventv: Option<SeventvEventApi>,
     /// 7TV user and emote set of each channel (`seventvUserID_` etc.).
@@ -190,6 +197,7 @@ impl TwitchServices {
             immediate: HashSet::new(),
             next_refresh: now + REFRESH_INTERVAL,
             next_immediate: now + IMMEDIATE_REQUEST_INTERVAL,
+            cheers_requested: HashSet::new(),
             bttv,
             seventv,
             seventv_channels: HashMap::new(),
@@ -451,6 +459,22 @@ impl TwitchServices {
         });
     }
 
+    /// `TwitchChannel::refreshCheerEmotes`.
+    fn refresh_cheers(&mut self, room_id: String) {
+        self.cheers_requested.insert(room_id.clone());
+        let (helix, tx, ctx) = (self.helix.clone(), self.tx.clone(), self.ctx.clone());
+        self.runtime.spawn(async move {
+            match helix.get_cheermotes(&room_id).await {
+                Ok(sets) => {
+                    let sets = chatterino_core::cheers::from_helix(&sets);
+                    let _ = tx.send(Update::Cheers { room_id, sets });
+                    ctx.request_repaint();
+                }
+                Err(err) => tracing::debug!(%err, "failed to get cheermotes"),
+            }
+        });
+    }
+
     /// `TwitchLiveController::request`: streams and channel info for
     /// these room IDs, in batches.
     fn request_live(&self, ids: Vec<String>) {
@@ -507,6 +531,19 @@ impl TwitchServices {
         let now = Instant::now();
         // Forget channels that were closed.
         self.live.retain(|_, c| state.channel(&c.channel).is_some());
+        self.cheers_requested
+            .retain(|id| self.live.contains_key(id));
+        if self.helix.has_credentials() {
+            let missing: Vec<String> = self
+                .live
+                .keys()
+                .filter(|id| !self.cheers_requested.contains(*id))
+                .cloned()
+                .collect();
+            for room_id in missing {
+                self.refresh_cheers(room_id);
+            }
+        }
         if now >= self.next_immediate {
             self.next_immediate = now + IMMEDIATE_REQUEST_INTERVAL;
             let ids: Vec<String> = self.immediate.drain().collect();
@@ -540,6 +577,13 @@ impl TwitchServices {
                         channel.update_stream_status(stream, Utc::now());
                         live.was_checked = true;
                     }
+                }
+            }
+            Update::Cheers { room_id, sets } => {
+                if let Some(live) = self.live.get(&room_id)
+                    && let Some(channel) = state.channel_mut(&live.channel)
+                {
+                    channel.cheers = sets;
                 }
             }
             Update::Channels(channels) => {
