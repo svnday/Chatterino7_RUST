@@ -506,6 +506,9 @@ struct SelectState {
     /// `lastDoubleClickPosition_` and when `clickTimer_` (500 ms) started;
     /// a click there within that time selects the whole message.
     last_double_click: Option<(f64, Pos2)>,
+    /// A double click on a message happened this frame
+    /// (`mouseDoubleClickEvent`), for "Double click to open links".
+    double_clicked: bool,
 }
 
 /// Where a pointer is in a view: a message, its layout and the position
@@ -912,6 +915,7 @@ impl ChatView {
                 // frame.
                 let rect = alloc.translate(vec2(0.0, viewport.min.y - settled.start));
                 let copy = handle_selection(ctx.ui, rect, &order, cache, select, split);
+                let double_clicked = std::mem::take(&mut select.double_clicked);
                 if copy {
                     let text = full_selection_text(
                         &select.selection,
@@ -1107,7 +1111,14 @@ impl ChatView {
                         .filter(|c| !c.is_empty())
                         .unwrap_or_else(|| channel.name.clone())
                 };
-                if response.clicked() || response.middle_clicked() {
+                // `linksDoubleClickOnly`: clicks don't open links, double
+                // clicks do (`mouseDoubleClickEvent`).
+                let open_link = if tip_options.double_click_only {
+                    double_clicked
+                } else {
+                    response.clicked() || response.middle_clicked()
+                };
+                if open_link {
                     match link {
                         Some(ElementLink::Url(url)) => open_url(&link_info::open_url(&url)),
                         Some(ElementLink::UserInfo(user) | ElementLink::UserWhisper(user)) => {
@@ -1499,6 +1510,7 @@ fn press(
             return;
         };
         state.double_click = true;
+        state.double_clicked = true;
         state.left_down = false;
         state.last_double_click = Some((time, p));
         match hit.layout.word_at(hit.pos) {

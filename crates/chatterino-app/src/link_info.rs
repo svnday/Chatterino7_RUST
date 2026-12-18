@@ -77,6 +77,9 @@ pub struct TooltipOptions {
     pub unshort: bool,
     /// Streamer mode is on and `streamerModeHideLinkThumbnails` is set.
     pub hide_thumbnails: bool,
+    /// `linksDoubleClickOnly`: links and other elements open on double
+    /// click only.
+    pub double_click_only: bool,
 }
 
 impl Default for TooltipOptions {
@@ -88,6 +91,7 @@ impl Default for TooltipOptions {
             thumbnail_size: 0,
             unshort: false,
             hide_thumbnails: false,
+            double_click_only: false,
         }
     }
 }
@@ -103,6 +107,7 @@ impl TooltipOptions {
             hide_thumbnails: settings.get(&keys::ENABLE_STREAMER_MODE)
                 == StreamerModeSetting::Enabled
                 && settings.get(&keys::STREAMER_MODE_HIDE_LINK_THUMBNAILS),
+            double_click_only: settings.get(&keys::LINKS_DOUBLE_CLICK_ONLY),
         }
     }
 
@@ -134,6 +139,7 @@ static OPTIONS: RwLock<TooltipOptions> = RwLock::new(TooltipOptions {
     thumbnail_size: 0,
     unshort: false,
     hide_thumbnails: false,
+    double_click_only: false,
 });
 
 /// Called every frame with the current settings.
