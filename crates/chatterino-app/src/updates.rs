@@ -25,11 +25,11 @@ use eframe::egui;
 use serde::Deserialize;
 use tokio::runtime::Handle;
 
-pub const REPO_URL: &str = "https://github.com/svnday/Chatterino7_RUST";
+pub const REPO_URL: &str = "https://github.com/svnday/rusterino";
 const STABLE_INFO_URL: &str =
-    "https://github.com/svnday/Chatterino7_RUST/releases/latest/download/update.json";
+    "https://github.com/svnday/rusterino/releases/latest/download/update.json";
 const BETA_INFO_URL: &str =
-    "https://github.com/svnday/Chatterino7_RUST/releases/download/nightly/update.json";
+    "https://github.com/svnday/rusterino/releases/download/nightly/update.json";
 /// How often to look again while the app stays open.
 const RECHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 

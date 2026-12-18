@@ -18,7 +18,7 @@ feature with the C++ files it came from.
 
 ## Download
 
-**[⬇ Download the installer for Windows](https://github.com/svnday/Chatterino7_RUST/releases/latest/download/Rusterino.Installer.exe)**
+**[⬇ Download the installer for Windows](https://github.com/svnday/rusterino/releases/latest/download/Rusterino.Installer.exe)**
 (64-bit Windows 10 or 11)
 
 1. Run `Rusterino.Installer.exe`.
@@ -29,13 +29,13 @@ feature with the C++ files it came from.
 Other downloads:
 
 - **Portable** (no install, settings stay in its folder):
-  [Rusterino.Portable.zip](https://github.com/svnday/Chatterino7_RUST/releases/latest/download/Rusterino.Portable.zip).
+  [Rusterino.Portable.zip](https://github.com/svnday/rusterino/releases/latest/download/Rusterino.Portable.zip).
   Right-click it, **Extract All**, then run `rusterino.exe` from the extracted
   folder.
 - **Beta**: the newest build of `master`, rebuilt after every change and
-  untested: [nightly installer](https://github.com/svnday/Chatterino7_RUST/releases/download/nightly/Rusterino.Nightly.Installer.exe),
-  [nightly portable](https://github.com/svnday/Chatterino7_RUST/releases/download/nightly/Rusterino.Nightly.Portable.zip).
-- Every version and its release notes: [Releases](https://github.com/svnday/Chatterino7_RUST/releases).
+  untested: [nightly installer](https://github.com/svnday/rusterino/releases/download/nightly/Rusterino.Nightly.Installer.exe),
+  [nightly portable](https://github.com/svnday/rusterino/releases/download/nightly/Rusterino.Nightly.Portable.zip).
+- Every version and its release notes: [Releases](https://github.com/svnday/rusterino/releases).
 
 **Updates** come by themselves: when a newer version is out, an update
 button appears at the top right of the window; click it, then **Install**.
@@ -69,9 +69,9 @@ and delete the `Chatterino2-Rust` folder.
 
 ## Support
 
-- **Bugs**: [open a bug report](https://github.com/svnday/Chatterino7_RUST/issues/new?template=bug_report.yml).
+- **Bugs**: [open a bug report](https://github.com/svnday/rusterino/issues/new?template=bug_report.yml).
   It asks for your app version (Settings > About) and Windows version.
-- **Questions and ideas**: [open an issue](https://github.com/svnday/Chatterino7_RUST/issues/new),
+- **Questions and ideas**: [open an issue](https://github.com/svnday/rusterino/issues/new),
   or message `sundei` on Discord.
 
 ## Building

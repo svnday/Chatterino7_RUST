@@ -201,7 +201,7 @@ impl LastRunCrashDialog {
                     ui.label("Please");
                     ui.hyperlink_to(
                         "report the crash",
-                        "https://github.com/svnday/Chatterino7_RUST/issues/new",
+                        "https://github.com/svnday/rusterino/issues/new",
                     );
                     ui.label("so it can be prevented in the future.");
                 });

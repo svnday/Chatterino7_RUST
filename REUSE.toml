@@ -3,7 +3,7 @@
 
 version = 1
 SPDX-PackageName = "chatterino-rust"
-SPDX-PackageDownloadLocation = "https://github.com/svnday/Chatterino7_RUST"
+SPDX-PackageDownloadLocation = "https://github.com/svnday/rusterino"
 
 [[annotations]]
 # AVIF decoder test images, generated with FFmpeg testsrc2 (from the
