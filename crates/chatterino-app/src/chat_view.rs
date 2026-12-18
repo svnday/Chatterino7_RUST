@@ -11,18 +11,25 @@
 //!
 //! Clicks follow `ChannelView::handleMouseClick` and `handleLinkClick`:
 //! left or middle click opens a link or a user's card; right click on a
-//! username mentions them, anywhere else opens the message context menu
+//! username mentions them or replies (`usernameRightClickBehavior`),
+//! anywhere else opens the message context menu
 //! (`ChannelView::addContextMenuItems`).
+//!
+//! Replies get a "Replying to @user: ..." line above them
+//! (`MessageBuilder::parseThread`, `ReplyCurveElement`,
+//! `SingleLineTextElement`) and, with `showReplyButton`, a reply button.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use chatterino_core::highlights::Rgba;
 use chatterino_core::theme::{Rgba as ThemeRgba, Theme};
+use chatterino_core::threads::{self, Reply};
 use chatterino_core::{
     AUTOMOD_CHANNEL, Channel, MENTIONS_CHANNEL, Message, MessageKind, Rgb, Word, WordAction,
 };
 use chatterino_providers::{Emote, ImageSet};
+use chatterino_settings::enums::{KeyboardModifier, UsernameRightClickBehavior};
 use eframe::egui::{self, Color32, FontId, Galley, Pos2, Rect, Sense, Vec2, pos2, vec2};
 
 use crate::emotes::Badges;
@@ -44,6 +51,8 @@ enum Item {
         galley: Arc<Galley>,
         link: Option<ElementLink>,
     },
+    /// `ReplyCurveLayoutElement`: the curve in front of a reply's context.
+    Curve { rect: Rect },
     /// An emote or badge; several URLs for zero-width layers.
     Image {
         rect: Rect,
@@ -60,7 +69,7 @@ impl Item {
     fn rect(&self) -> Rect {
         match self {
             Item::Text { pos, galley, .. } => Rect::from_min_size(*pos, galley.size()),
-            Item::Image { rect, .. } => *rect,
+            Item::Image { rect, .. } | Item::Curve { rect } => *rect,
         }
     }
 }
@@ -78,6 +87,10 @@ pub enum ElementLink {
         allow: bool,
         id: String,
     },
+    /// `Link::ViewThread` with the thread's root message id.
+    ViewThread(String),
+    /// `Link::ReplyToMessage` with the message id.
+    ReplyToMessage(String),
 }
 
 /// An emote's or badge's images for "Open" and "Copy" in the context menu
@@ -130,6 +143,37 @@ pub enum ChatAction {
         id: String,
         channel: String,
     },
+    /// Start replying to a message (`ChannelView::setInputReply`), by id;
+    /// it may be a thread root that is only kept by its thread.
+    Reply { message_id: String },
+    /// Open a reply thread (`ChannelView::showReplyThreadPopup`).
+    ViewThread { root_id: String },
+}
+
+/// How a view shows replies, from the settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplyViewOptions {
+    /// `/appearance/hideReplyContext`.
+    pub hide_reply_context: bool,
+    /// `/appearance/showReplyButton`.
+    pub show_reply_button: bool,
+    /// `usernameRightClickBehavior`, `usernameRightClickBehaviorWithModifier`
+    /// and `usernameRightClickModifier`.
+    pub right_click: UsernameRightClickBehavior,
+    pub right_click_with_modifier: UsernameRightClickBehavior,
+    pub right_click_modifier: KeyboardModifier,
+}
+
+impl Default for ReplyViewOptions {
+    fn default() -> Self {
+        Self {
+            hide_reply_context: false,
+            show_reply_button: false,
+            right_click: UsernameRightClickBehavior::Mention,
+            right_click_with_modifier: UsernameRightClickBehavior::Reply,
+            right_click_modifier: KeyboardModifier::Shift,
+        }
+    }
 }
 
 /// The element a context menu was opened on.
@@ -206,6 +250,10 @@ pub struct ChatView {
     /// never ignores highlights, and with several channels (`Some(true)`)
     /// messages show their channel name.
     pub search: Option<bool>,
+    /// A reply thread popup's view (`ChannelView::Context::ReplyThread`):
+    /// no reply context lines, reply buttons or reply menu entries.
+    pub thread_view: bool,
+    replies: ReplyViewOptions,
     colors: Colors,
     fonts: ChatFonts,
 }
@@ -214,6 +262,8 @@ pub struct ChatView {
 #[derive(Clone)]
 struct ChatFonts {
     medium: FontId,
+    /// `ChatMediumSmall`, for reply contexts.
+    small: FontId,
     bold: FontId,
     timestamp: FontId,
 }
@@ -222,6 +272,7 @@ impl ChatFonts {
     fn new(fonts: &Fonts) -> Self {
         Self {
             medium: fonts.font(FontStyle::ChatMedium),
+            small: fonts.font(FontStyle::ChatMediumSmall),
             bold: fonts.font(FontStyle::ChatMediumBold),
             timestamp: fonts.font(FontStyle::TimestampMedium),
         }
@@ -234,6 +285,8 @@ impl Default for ChatView {
             splits: HashMap::new(),
             cleared_before: HashMap::new(),
             search: None,
+            thread_view: false,
+            replies: ReplyViewOptions::default(),
             filtered: HashMap::new(),
             menu: None,
             fade_history: false,
@@ -242,6 +295,7 @@ impl Default for ChatView {
             colors: Colors::from_theme(&Theme::default()),
             fonts: ChatFonts {
                 medium: FontId::proportional(13.0),
+                small: FontId::proportional(10.4),
                 bold: FontId::proportional(13.0),
                 timestamp: FontId::proportional(13.0),
             },
@@ -255,6 +309,26 @@ impl ChatView {
     pub fn set_fonts(&mut self, fonts: Fonts) {
         self.fonts = ChatFonts::new(&fonts);
         self.splits.clear();
+    }
+
+    /// Uses new reply settings, laying messages out again if they change
+    /// how messages look.
+    pub fn set_reply_options(&mut self, options: ReplyViewOptions) {
+        let relayout = (options.hide_reply_context, options.show_reply_button)
+            != (
+                self.replies.hide_reply_context,
+                self.replies.show_reply_button,
+            );
+        self.replies = options;
+        if relayout {
+            self.splits.clear();
+        }
+    }
+
+    /// `ChannelView::canReplyToMessages`: not in reply thread or search
+    /// popups, nor in `/whispers`, `/mentions` and other special channels.
+    fn can_reply(&self, channel: &Channel) -> bool {
+        !self.thread_view && self.search.is_none() && !channel.is_special()
     }
 
     pub fn set_theme(&mut self, theme: &Theme) {
@@ -295,6 +369,8 @@ impl ChatView {
         filter: Option<MessageFilter<'_>>,
     ) -> Vec<ChatAction> {
         let mut actions = Vec::new();
+        let can_reply = self.can_reply(channel);
+        let replies = self.replies;
         let menu = &mut self.menu;
         let cleared_before = self.cleared_before.get(&split).copied().unwrap_or(0);
         let skip = channel.messages.partition_point(|m| m.seq < cleared_before);
@@ -350,6 +426,11 @@ impl ChatView {
                     ),
                     color_usernames: self.color_usernames,
                     bold_usernames: self.bold_usernames,
+                    // ChannelView::getFlags: no RepliedMessage in reply
+                    // threads or with hideReplyContext; no ReplyButton
+                    // where replying isn't possible.
+                    reply_context: !self.thread_view && !self.replies.hide_reply_context,
+                    reply_button: self.replies.show_reply_button && can_reply,
                     colors,
                     fonts,
                     width,
@@ -435,6 +516,13 @@ impl ChatView {
                             Item::Text { pos, galley, .. } => {
                                 painter.galley(origin + pos.to_vec2(), galley.clone(), colors.text);
                             }
+                            Item::Curve { rect: r } => {
+                                paint_reply_curve(
+                                    &painter,
+                                    r.translate(origin.to_vec2()),
+                                    colors.system,
+                                );
+                            }
                             Item::Image {
                                 rect: r,
                                 layers,
@@ -509,14 +597,33 @@ impl ChatView {
                                 channel: channel.name.clone(),
                             })
                         }
+                        Some(ElementLink::ViewThread(root_id)) => {
+                            actions.push(ChatAction::ViewThread { root_id });
+                        }
+                        Some(ElementLink::ReplyToMessage(id)) => {
+                            let msg = hovered.and_then(|(seq, _)| {
+                                channel.messages.iter().find(|m| m.seq == seq)
+                            });
+                            if let Some(msg) = msg {
+                                let root = channel.thread_of(msg).map(|t| &*t.root);
+                                if threads::reply_status(msg, root)
+                                    != threads::ReplyStatus::NotReplyable
+                                {
+                                    actions.push(ChatAction::Reply { message_id: id });
+                                }
+                            }
+                        }
                         None => {}
                     }
                 } else if response.secondary_clicked()
                     && let Some((seq, item)) = hovered
                 {
                     if let Some(ElementLink::UserInfo(user)) = link {
-                        // usernameRightClickBehavior's default, Mention.
-                        actions.push(ChatAction::Mention(user));
+                        let msg = channel.messages.iter().find(|m| m.seq == seq);
+                        let modifiers = ctx.ui.input(|i| i.modifiers);
+                        actions.extend(username_right_click(
+                            &replies, can_reply, msg, user, modifiers,
+                        ));
                     } else if let Some(ElementLink::UserWhisper(user)) = link {
                         actions.push(ChatAction::Whisper(user));
                     } else {
@@ -536,7 +643,8 @@ impl ChatView {
                         if let Some(target) = menu.as_ref()
                             && let Some(msg) = channel.messages.iter().find(|m| m.seq == target.seq)
                         {
-                            context_menu(ui, target, msg, &mut actions);
+                            let reply = can_reply.then(|| channel.thread_of(msg).map(|t| &*t.root));
+                            context_menu(ui, target, msg, reply, &mut actions);
                         }
                     });
                     if !response.context_menu_opened() {
@@ -550,10 +658,13 @@ impl ChatView {
 
 /// `ChannelView::addContextMenuItems`: image, link, message, Twitch link
 /// and hidden (Shift) items, in that order.
+/// `reply` is `Some` (with the message's thread root, if any) where
+/// replying is possible.
 fn context_menu(
     ui: &mut egui::Ui,
     target: &MenuTarget,
     msg: &Message,
+    reply: Option<Option<&Message>>,
     actions: &mut Vec<ChatAction>,
 ) {
     // addImageContextMenuItems
@@ -593,6 +704,9 @@ fn context_menu(
     if ui.button("Copy full message").clicked() {
         copy(ui, &copy_text(msg, true));
     }
+    if let Some(root) = reply {
+        reply_menu_items(ui, msg, root, actions);
+    }
 
     // addTwitchLinkContextMenuItems
     if let Some(name) = url.and_then(twitch_channel_from_url) {
@@ -628,6 +742,111 @@ fn context_menu(
     {
         copy(ui, id);
     }
+}
+
+/// The reply entries of `addMessageContextMenuItems`, by
+/// `Message::isReplyable`.
+fn reply_menu_items(
+    ui: &mut egui::Ui,
+    msg: &Message,
+    root: Option<&Message>,
+    actions: &mut Vec<ChatAction>,
+) {
+    let status = threads::reply_status(msg, root);
+    if ui
+        .add_enabled(status.can_reply(), egui::Button::new("Reply to message"))
+        .clicked()
+        && let Some(id) = &msg.id
+    {
+        actions.push(ChatAction::Reply {
+            message_id: id.clone(),
+        });
+        ui.close();
+    }
+    if status.has_thread()
+        && let Some(root) = root
+    {
+        let enabled = status != threads::ReplyStatus::NotReplyableDueToThread;
+        if ui
+            .add_enabled(enabled, egui::Button::new("Reply to original thread"))
+            .clicked()
+            && let Some(id) = &root.id
+        {
+            actions.push(ChatAction::Reply {
+                message_id: id.clone(),
+            });
+            ui.close();
+        }
+    }
+    if let Some(root_id) = msg.reply.as_ref().and_then(|r| r.thread.clone())
+        && root.is_some()
+        && ui.button("View thread").clicked()
+    {
+        actions.push(ChatAction::ViewThread { root_id });
+        ui.close();
+    }
+}
+
+/// Right click on a username (`ChannelView::handleMouseClick`): on the
+/// message's own sender it does what `usernameRightClickBehavior` says, or
+/// `usernameRightClickBehaviorWithModifier` while exactly the chosen
+/// modifier is held; elsewhere it mentions.
+fn username_right_click(
+    options: &ReplyViewOptions,
+    can_reply: bool,
+    msg: Option<&Message>,
+    user: String,
+    modifiers: egui::Modifiers,
+) -> Option<ChatAction> {
+    let own = msg.filter(|m| {
+        m.sender_login
+            .as_deref()
+            .is_some_and(|login| login.eq_ignore_ascii_case(&user))
+    });
+    let behavior = match own {
+        Some(_) if can_reply => {
+            let held = match options.right_click_modifier {
+                KeyboardModifier::None => return None,
+                KeyboardModifier::Shift => egui::Modifiers::SHIFT,
+                KeyboardModifier::Control => egui::Modifiers::CTRL,
+                KeyboardModifier::Alt => egui::Modifiers::ALT,
+                KeyboardModifier::Meta => egui::Modifiers::MAC_CMD,
+            };
+            if modifiers.matches_exact(held) {
+                options.right_click_with_modifier
+            } else {
+                options.right_click
+            }
+        }
+        _ => UsernameRightClickBehavior::Mention,
+    };
+    match behavior {
+        UsernameRightClickBehavior::Mention => Some(ChatAction::Mention(user)),
+        UsernameRightClickBehavior::Reply => Some(ChatAction::Reply {
+            message_id: own?.id.clone()?,
+        }),
+        UsernameRightClickBehavior::Ignore => None,
+    }
+}
+
+/// `ReplyCurveLayoutElement::paint`: a line rising from the bottom that
+/// bends right toward the reply's context.
+fn paint_reply_curve(painter: &egui::Painter, rect: Rect, color: Color32) {
+    // Width 18, pen 1.5, corner radius 6 and margin 2, as in the C++.
+    let (radius, margin) = (6.0, 2.0);
+    let left = rect.left() + margin + 4.0;
+    let mid = rect.center().y;
+    let bottom = rect.bottom() + margin;
+    let mut points = vec![pos2(left, bottom), pos2(left, mid + radius)];
+    for i in 1..=6 {
+        let a = std::f32::consts::FRAC_PI_2 * i as f32 / 6.0;
+        points.push(pos2(
+            left + radius - radius * a.cos(),
+            mid + radius - radius * a.sin(),
+        ));
+    }
+    points.push(pos2(rect.right() - margin, mid));
+    painter.add(egui::Shape::line(points, egui::Stroke::new(1.5, color)));
 }
 
 /// `addEmoteContextMenuItems`: "Open" and "Copy" submenus with each image
@@ -798,6 +1017,9 @@ struct LayoutCtx<'a> {
     /// `colorUsernames` and `boldUsernames`, for mentions.
     color_usernames: bool,
     bold_usernames: bool,
+    /// `MessageElementFlag::RepliedMessage` and `ReplyButton`.
+    reply_context: bool,
+    reply_button: bool,
     colors: Colors,
     fonts: ChatFonts,
     width: f32,
@@ -861,6 +1083,9 @@ impl Lines {
             let pos = pos2(MARGIN_X + p.x, self.y + height - p.size.y + extra);
             self.items.push(match p.item {
                 Item::Text { galley, link, .. } => Item::Text { pos, galley, link },
+                Item::Curve { .. } => Item::Curve {
+                    rect: Rect::from_min_size(pos, p.size),
+                },
                 Item::Image {
                     layers,
                     tooltip,
@@ -938,6 +1163,56 @@ impl LayoutCtx<'_> {
             }
             Word::Text(_) | Word::Link(_) | Word::Emote { .. } => {}
         }
+    }
+
+    /// `MessageBuilder::parseThread`: the curve, "Replying to", the
+    /// parent's name and its text cut to one line, then a line break.
+    fn reply_context_line(&self, lines: &mut Lines, reply: &Reply) {
+        let colors = self.colors;
+        let small = self.fonts.small.clone();
+        let height = self.galley_in("Ag".into(), colors.text, &small).size().y;
+        lines.add(
+            vec2(18.0, height),
+            false,
+            false,
+            Item::Curve {
+                rect: Rect::NOTHING,
+            },
+        );
+        let view = reply.thread.clone().map(ElementLink::ViewThread);
+        self.text_with_link(
+            lines,
+            "Replying to",
+            colors.system,
+            true,
+            view.clone(),
+            &small,
+        );
+        if !reply.name.is_empty() {
+            let name = format!("@{}{}", reply.name, if reply.is_action { "" } else { ":" });
+            let color = reply.color.map_or(colors.text, rgb);
+            let link = Some(ElementLink::UserInfo(reply.login.clone()));
+            self.text_with_link(lines, &name, color, true, link, &small);
+        }
+        let color = match reply.color {
+            Some(c) if reply.is_action => rgb(c),
+            _ => colors.text,
+        };
+        // SingleLineTextElement: elided to what is left of the line.
+        let remaining = (lines.max_width - lines.x).max(10.0);
+        let mut job = egui::text::LayoutJob::single_section(
+            reply.text.clone(),
+            egui::TextFormat::simple(small, color),
+        );
+        job.wrap = egui::text::TextWrapping {
+            max_width: remaining,
+            max_rows: 1,
+            break_anywhere: true,
+            overflow_character: Some('…'),
+        };
+        let galley = self.ui.painter().layout_job(job);
+        lines.add(galley.size(), false, false, text_item(galley, view));
+        lines.break_line();
     }
 
     fn galley(&self, text: String, color: Color32) -> Arc<Galley> {
@@ -1037,6 +1312,12 @@ impl LayoutCtx<'_> {
                 true,
             );
         }
+        if self.reply_context
+            && msg.kind == MessageKind::Chat
+            && let Some(reply) = &msg.reply
+        {
+            self.reply_context_line(&mut lines, reply);
+        }
         let time = msg.time.format(TIMESTAMP_FORMAT).to_string();
         // TimestampElement draws in the system color.
         let timestamp = self.fonts.timestamp.clone();
@@ -1076,9 +1357,6 @@ impl LayoutCtx<'_> {
                 let name = format!("{}:", msg.display_name);
                 let link = Some(ElementLink::UserInfo(user));
                 self.text_with_link(&mut lines, &name, name_color, true, link, &bold);
-                if let Some(parent) = &msg.reply_to {
-                    self.text(&mut lines, &format!("↪ @{parent}"), colors.system, true);
-                }
             }
             let body_color = if msg.is_action {
                 name_color
@@ -1089,6 +1367,20 @@ impl LayoutCtx<'_> {
                 self.text(&mut lines, "<message deleted>", text_color, true);
             } else {
                 self.words(&mut lines, &msg.words, body_color, dim);
+            }
+            // The reply button, not on whispers, announcements or subs.
+            if self.reply_button
+                && msg.whisper_to.is_none()
+                && !msg.traits.announcement
+                && !msg.traits.subscription
+                && let Some(id) = &msg.id
+            {
+                let link = match msg.reply.as_ref().and_then(|r| r.thread.clone()) {
+                    Some(root) => ElementLink::ViewThread(root),
+                    None => ElementLink::ReplyToMessage(id.clone()),
+                };
+                let font = self.fonts.medium.clone();
+                self.text_with_link(&mut lines, "↩", colors.system, false, Some(link), &font);
             }
         }
 

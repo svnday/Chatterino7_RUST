@@ -38,7 +38,8 @@ pub struct Message {
     /// Position in its channel; set when the message is added.
     pub seq: u64,
     pub is_action: bool,
-    pub reply_to: Option<String>,
+    /// The "Replying to @user: ..." context of a reply.
+    pub reply: Option<crate::threads::Reply>,
     /// `MessageFlag::Highlighted`: one or more highlights matched.
     pub highlighted: bool,
     /// The background a matching highlight asked for (`highlightColor`),
@@ -118,7 +119,7 @@ impl Message {
             user_id: m.sender_id.clone(),
             seq: 0,
             is_action: m.is_action,
-            reply_to: m.reply_parent.as_ref().map(|p| p.display_name.clone()),
+            reply: crate::threads::Reply::from_tags(m, false),
             highlighted: false,
             highlight_color: None,
             show_in_mentions: false,
@@ -164,7 +165,7 @@ impl Message {
             user_id: None,
             seq: 0,
             is_action: false,
-            reply_to: None,
+            reply: None,
             highlighted: false,
             highlight_color: None,
             show_in_mentions: false,

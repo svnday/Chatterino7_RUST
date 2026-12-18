@@ -22,6 +22,7 @@ mod emote_popup;
 mod emotes;
 mod fonts;
 mod images;
+mod reply_thread_popup;
 mod search_popup;
 mod settings_dialog;
 mod sound;

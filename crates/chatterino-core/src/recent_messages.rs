@@ -222,6 +222,7 @@ impl Channel {
             ignores: &ignores,
             login: None,
             moderation: crate::moderation::ModerationOptions::default(),
+            replies: crate::threads::ReplyOptions::default(),
         };
         self.build_recent_messages_highlighted(lines, &highlighter)
     }
@@ -288,6 +289,7 @@ impl Channel {
             msg.seq = self.prev_seq;
             self.messages.push_front(msg);
         }
+        self.index_threads();
     }
 
     /// `Channel::fillInMissingMessages`: inserts history after a reconnect,
@@ -336,6 +338,7 @@ impl Channel {
         while self.messages.len() > self.limit {
             self.messages.pop_front();
         }
+        self.index_threads();
     }
 }
 
@@ -352,6 +355,7 @@ impl ChatState {
             ignores: &self.ignores,
             login: self.login.as_deref(),
             moderation: self.moderation,
+            replies: self.replies,
         };
         let channel = self.channels.iter_mut().find(|c| c.name == name)?;
         Some(channel.build_recent_messages_highlighted(lines, &highlighter))
