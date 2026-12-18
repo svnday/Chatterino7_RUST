@@ -315,9 +315,13 @@ struct MenuTarget {
 #[derive(Default)]
 struct SplitView {
     index: MessageIndex,
-    /// `ChannelView::pauses_`: while paused, the index doesn't follow the
-    /// channel.
+    /// `ChannelView::pauses_`.
     pauses: Pauses,
+    /// `getMessagesSnapshot`: the channel as it was when the pause began,
+    /// shown until it ends.
+    frozen: Option<Box<Channel>>,
+    /// The frame this view was last shown in, to notice it was hidden.
+    last_frame: u64,
     memory: ViewMemory,
     /// The reply target being brought into view, and frames left to try
     /// (heights of messages laid out on the way can change).
@@ -671,7 +675,14 @@ impl ChatView {
         let (now, moving, modifiers, focused) =
             ui.input(|i| (i.time, i.pointer.is_moving(), i.modifiers, i.focused));
         let over = ui.ui_contains_pointer();
-        let pauses = &mut self.views.entry(split).or_default().pauses;
+        let frame = ui.ctx().cumulative_frame_nr();
+        let view = self.views.entry(split).or_default();
+        // A view that wasn't shown last frame got `leaveEvent`.
+        if view.last_frame + 1 < frame {
+            view.pauses.unpause(PauseReason::Mouse);
+        }
+        view.last_frame = frame;
+        let pauses = &mut view.pauses;
         if over {
             if moving {
                 pauses.hover(self.pause_on_hover, now);
@@ -787,10 +798,29 @@ impl ChatView {
     ) -> Vec<ChatAction> {
         let pausable = self.pausable;
         let now = ui.input(|i| i.time);
-        let ui_ctx = ui.ctx().clone();
         if pausable {
             self.update_pauses(ui, split);
         }
+        // While paused, show the channel as it was when the pause began
+        // (`getMessagesSnapshot`); new messages wait.
+        let paused = {
+            let view = self.views.entry(split).or_default();
+            let paused = pausable && view.pauses.update(now);
+            if paused {
+                if view.frozen.is_none() {
+                    view.frozen = Some(Box::new(channel.clone()));
+                }
+                if let Some(end) = view.pauses.next_end() {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_secs_f64(
+                            (end - now).max(0.0),
+                        ));
+                }
+            } else {
+                view.frozen = None;
+            }
+            paused
+        };
         let mut actions = Vec::new();
         let can_reply = self.can_reply(channel);
         let is_multi = self.multi.is_some();
@@ -802,6 +832,7 @@ impl ChatView {
         let cache = self.splits.entry(split).or_default();
         let select = self.selections.entry(split).or_default();
         let view = self.views.entry(split).or_default();
+        let channel: &Channel = view.frozen.as_deref().unwrap_or(channel);
         let reply_target = self.reply_target.as_deref();
 
         egui::ScrollArea::vertical()
@@ -864,20 +895,9 @@ impl ChatView {
                     line: sample.size().y,
                     char_width: sample.size().x / 43.0,
                 };
-                // While paused the view keeps its messages; new ones wait.
-                let paused = pausable && view.pauses.update(now);
-                let removed = if paused {
-                    if let Some(end) = view.pauses.next_end() {
-                        ui_ctx.request_repaint_after(std::time::Duration::from_secs_f64(
-                            (end - now).max(0.0),
-                        ));
-                    }
-                    0.0
-                } else {
-                    view.index.sync(channel, filter, &mut |m| {
-                        message_view::estimate_height(m, width, &measure)
-                    })
-                };
+                let removed = view.index.sync(channel, filter, &mut |m| {
+                    message_view::estimate_height(m, width, &measure)
+                });
                 // Lay out what's in view, keeping it still while real
                 // heights replace guesses.
                 let follow = viewport.max.y >= view.memory.total - 1.0;
