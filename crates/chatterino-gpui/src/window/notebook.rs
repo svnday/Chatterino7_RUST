@@ -1,0 +1,784 @@
+//! The tab bar (`Notebook`, `SplitNotebook`, `NotebookTab`): the tabs on
+//! their side of the window, wrapped into rows, the "+" button, the
+//! window's own buttons and the divider line, with the selected tab's
+//! splits in the rest (`Notebook::performLayout`, laid out by
+//! `chatterino_core::notebook_layout`).
+//!
+//! Tabs are reordered by dragging, hidden by the visibility setting
+//! ("live only") or all at once, and tab groups (a Rust addition) show as
+//! one item that opens in the strip.
+
+use std::collections::{HashMap, HashSet};
+
+use chatterino_core::layout::{Rect, Split};
+use chatterino_core::notebook::{self as nb, LiveStatus, Visibility};
+use chatterino_core::notebook_layout::{self as nl, NotebookLayout, TAB_HEIGHT, TabLocation};
+use chatterino_core::tab_groups::{self, StripItem};
+use chatterino_core::theme::TabColors;
+use chatterino_settings::enums::{NotebookTabLocation, NotebookTabVisibility, TabStyle};
+use chatterino_settings::keys;
+use gpui::{
+    AnyElement, ClickEvent, Context, Div, MouseButton, MouseMoveEvent, Pixels, Point, ScrollEvent,
+    SharedString, Window, div, point, prelude::*, px,
+};
+
+use super::ChatWindow;
+use super::manage::PromptKind;
+use crate::message::theme_color;
+
+/// The tabs' text size.
+const TAB_FONT_SIZE: f32 = 12.0;
+/// Wheel movement, in pixels, that switches one tab.
+const WHEEL_STEP: f32 = 20.0;
+
+/// The tab bars' state between frames.
+#[derive(Default)]
+pub(super) struct Notebook {
+    /// "Hide all tabs" (`showTabs_`), until the app restarts.
+    tabs_hidden: bool,
+    /// The tab groups shown open in each window's strip (by window uid),
+    /// until the app restarts.
+    expanded: HashMap<u64, HashSet<String>>,
+    /// Where each window's page (its splits) starts, by window uid.
+    pages: HashMap<u64, Point<Pixels>>,
+    /// The tab or group being dragged to a new place.
+    drag: Option<TabDrag>,
+    /// Wheel movement not yet turned into a tab switch.
+    wheel: f32,
+    /// Where the account button is in the main window.
+    account_button: Option<Rect>,
+}
+
+/// A tab or group being dragged in its window's strip.
+pub(super) struct TabDrag {
+    window: u64,
+    dragged: Dragged,
+    /// The dragged item's size: only that much of a target counts
+    /// (`Notebook::tabAt`), so a small tab over a big one doesn't swap
+    /// back and forth.
+    size: (f32, f32),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Dragged {
+    /// A tab, by uid.
+    Tab(u64),
+    /// A whole group, by name.
+    Group(String),
+}
+
+/// What a tab shows.
+#[derive(Clone)]
+struct TabInfo {
+    uid: u64,
+    title: String,
+    selected: bool,
+    live: LiveStatus,
+    always_show: bool,
+    group: Option<String>,
+    /// Set for a tab group's item in the strip.
+    is_group: bool,
+}
+
+/// A window's tab bar, laid out.
+pub(super) struct NotebookView {
+    location: TabLocation,
+    layout: NotebookLayout,
+    items: Vec<(StripItem, TabInfo)>,
+    buttons: Vec<AnyElement>,
+    /// Which of the buttons is the account button.
+    account_button: Option<usize>,
+    show_x: bool,
+    show_live: bool,
+    compact: bool,
+}
+
+impl NotebookView {
+    /// Where the splits go, in the window.
+    pub(super) fn page(&self) -> Rect {
+        self.layout.page
+    }
+}
+
+impl ChatWindow {
+    /// The setting alone, which picks the `tabVisibilityFilter_`.
+    fn filter_visibility(&self) -> Visibility {
+        match self.session.settings.get(&keys::TAB_VISIBILITY) {
+            NotebookTabVisibility::LiveOnly => Visibility::LiveOnly,
+            _ => Visibility::All,
+        }
+    }
+
+    /// Where the page starts in the window `uid`.
+    pub(super) fn page_origin(&self, uid: u64) -> Point<Pixels> {
+        self.notebook
+            .pages
+            .get(&uid)
+            .copied()
+            .unwrap_or_else(|| point(px(0.0), px(TAB_HEIGHT)))
+    }
+
+    /// The current window's tabs, as the strip shows them.
+    fn tab_infos(&self) -> Vec<TabInfo> {
+        self.window()
+            .tabs
+            .iter()
+            .map(|tab| {
+                let names = tab.splits.splits().into_iter().flat_map(split_channels);
+                let live = LiveStatus::of(names.filter_map(|name| {
+                    self.session
+                        .state
+                        .channel(&name)
+                        .map(|c| (c.live.status.live, c.live.status.rerun))
+                }));
+                TabInfo {
+                    uid: tab.uid.0,
+                    title: tab.title(),
+                    selected: tab.selected,
+                    live,
+                    always_show: tab.always_show,
+                    group: tab.group.clone(),
+                    is_group: false,
+                }
+            })
+            .collect()
+    }
+
+    /// `selectNextTab` / `selectPreviousTab`, skipping tabs the filter
+    /// hides.
+    pub(super) fn select_neighbor_tab(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let visibility = self.filter_visibility();
+        let passes: Vec<bool> = self
+            .tab_infos()
+            .iter()
+            .map(|t| nb::passes_filter(visibility, t.always_show, t.live.live))
+            .collect();
+        if let Some(i) = nb::neighbor(&passes, self.selected_tab(), forward) {
+            self.select_tab(i, cx);
+        }
+    }
+
+    /// The window's own buttons at the end of the tab rows, with their
+    /// widths: only the main window has them.
+    fn notebook_buttons(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Vec<(f32, AnyElement)>, Option<usize>) {
+        let mut buttons = Vec::new();
+        if !self.window().main {
+            return (buttons, None);
+        }
+        let tabs = &self.theme.tabs;
+        let state = &self.session.state;
+        if !state.connected && !state.status.is_empty() {
+            let status = state.status.clone();
+            let width = text_width(&status, window) + 16.0;
+            buttons.push((
+                width,
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size_full()
+                    .text_color(theme_color(self.theme.messages.text_colors.system))
+                    .child(SharedString::from(status))
+                    .into_any_element(),
+            ));
+        }
+        let account = self
+            .session
+            .account
+            .as_ref()
+            .map_or("Log in".to_owned(), |a| a.login.clone());
+        let account_button = Some(buttons.len());
+        buttons.push((
+            text_width(&account, window) + 16.0,
+            div()
+                .size_full()
+                .child(self.account_button(cx))
+                .into_any_element(),
+        ));
+        let label = "Switch to egui";
+        let text = theme_color(tabs.regular.text);
+        let border = theme_color(tabs.divider_line);
+        buttons.push((
+            text_width(label, window) + 26.0,
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .id("switch-to-egui")
+                        .px(px(8.0))
+                        .py(px(2.0))
+                        .rounded(px(3.0))
+                        .border_1()
+                        .border_color(border)
+                        .text_color(text)
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| this.switch_to_egui(cx)))
+                        .child(label),
+                )
+                .into_any_element(),
+        ));
+        (buttons, account_button)
+    }
+
+    /// Where a popup `width` wide goes under the account button.
+    pub(super) fn account_popup_origin(&self, width: f32) -> Point<Pixels> {
+        match self.notebook.account_button {
+            Some(rect) => point(
+                px((rect.x + rect.w - width).max(0.0)),
+                px(rect.y + rect.h),
+            ),
+            None => point(px(0.0), px(TAB_HEIGHT)),
+        }
+    }
+
+    /// Lays out the current window's tab bar in a window this big.
+    pub(super) fn notebook_layout(
+        &mut self,
+        width: f32,
+        height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> NotebookView {
+        let s = &self.session.settings;
+        let location = tab_location(s.get(&keys::TAB_DIRECTION));
+        let show_x = s.get(&keys::SHOW_TAB_CLOSE_BUTTON);
+        let show_live = s.get(&keys::SHOW_TAB_LIVE);
+        let compact = s.get(&keys::TAB_STYLE) == TabStyle::Compact;
+        let grow_lines = s.get(&keys::GROW_WRAPPED_NOTEBOOK_LINES);
+        let visibility = self.filter_visibility();
+        let uid = self.window().uid.0;
+        let tabs = self.tab_infos();
+        let shown: Vec<bool> = tabs
+            .iter()
+            .map(|t| nb::is_tab_shown(visibility, t.selected, t.always_show, t.live.live))
+            .collect();
+        // The strip: shown tabs, each tab group as one item unless open.
+        let groups: Vec<Option<&str>> = tabs.iter().map(|t| t.group.as_deref()).collect();
+        let names = tab_groups::group_names(&self.window().tabs);
+        let expanded = self.notebook.expanded.entry(uid).or_default();
+        // Groups that closed or emptied are no longer open.
+        expanded.retain(|n| names.contains(n));
+        let expanded = expanded.clone();
+        let strip = tab_groups::expand_groups(tab_groups::strip_items(&groups, &shown), |n| {
+            expanded.contains(n)
+        });
+        let items: Vec<(StripItem, TabInfo)> = strip
+            .into_iter()
+            .map(|item| {
+                let info = match &item {
+                    StripItem::Tab(i) => tabs[*i].clone(),
+                    StripItem::Group { name, members } => group_info(name, members, &tabs),
+                    StripItem::GroupHeader { name, .. } => header_info(name),
+                };
+                (item, info)
+            })
+            .collect();
+        // `minimumTabWidth`.
+        let divider = if compact { 1.5 } else { 1.0 };
+        let widths: Vec<f32> = items
+            .iter()
+            .map(|(_, info)| {
+                let extra = if show_x && !info.is_group { 32.0 } else { 16.0 } / divider;
+                (text_width(&info.title, window) + extra)
+                    .floor()
+                    .clamp(TAB_HEIGHT, 150.0)
+            })
+            .collect();
+        let (buttons, account_button) = self.notebook_buttons(window, cx);
+        let (button_widths, buttons): (Vec<f32>, Vec<AnyElement>) = buttons.into_iter().unzip();
+        let layout = nl::layout(&nl::LayoutInput {
+            location,
+            width,
+            height,
+            tab_widths: &widths,
+            buttons: &button_widths,
+            show_tabs: !self.notebook.tabs_hidden,
+            grow_lines,
+        });
+        self.notebook
+            .pages
+            .insert(uid, point(px(layout.page.x), px(layout.page.y)));
+        NotebookView {
+            location,
+            layout,
+            items,
+            buttons,
+            account_button,
+            show_x,
+            show_live,
+            compact,
+        }
+    }
+
+    /// The tab bar around `page` (the selected tab's splits).
+    pub(super) fn notebook(
+        &mut self,
+        mut view: NotebookView,
+        page: Div,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let uid = self.window().uid.0;
+        let theme = &self.theme.tabs;
+        let mut root = div()
+            .size_full()
+            .relative()
+            .bg(theme_color(theme.regular.backgrounds.regular));
+        // `Notebook::wheelEvent`: the wheel over the tab rows switches
+        // tabs. Behind the tabs, so they still get their clicks.
+        root = root.child(
+            place(strip_rect(&view))
+                .id("tab-strip")
+                .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                    this.tab_wheel(event, window, cx);
+                })),
+        );
+        for (i, (rect, element)) in view
+            .layout
+            .buttons
+            .iter()
+            .zip(std::mem::take(&mut view.buttons))
+            .enumerate()
+        {
+            if view.account_button == Some(i) {
+                self.notebook.account_button = Some(*rect);
+            }
+            root = root.child(
+                place(*rect)
+                    .id(("notebook-button", i))
+                    .text_size(px(TAB_FONT_SIZE))
+                    .child(element),
+            );
+        }
+        for (i, ((item, info), rect)) in view.items.iter().zip(&view.layout.tabs).enumerate() {
+            root = root.child(self.tab_element(i, uid, item, info, *rect, &view, cx));
+        }
+        if let Some(rect) = view.layout.add_button {
+            let hover = theme_color(theme.regular.backgrounds.hover);
+            root = root.child(
+                place(rect)
+                    .id("new-tab")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(14.0))
+                    .text_color(theme_color(theme.regular.text))
+                    .hover(move |style| style.bg(hover))
+                    .cursor_pointer()
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.open_prompt(PromptKind::NewTab, cx)),
+                    )
+                    .child("+"),
+            );
+        }
+        // Notebook::paintEvent: the divider lines.
+        for line in &view.layout.lines {
+            root = root.child(place(*line).bg(theme_color(theme.divider_line)));
+        }
+        root.child(place(view.layout.page).child(page))
+    }
+
+    /// One strip item: a tab, a tab group, or an open group's header
+    /// (`NotebookTab::paintEvent`).
+    #[expect(clippy::too_many_arguments)]
+    fn tab_element(
+        &self,
+        i: usize,
+        window_uid: u64,
+        item: &StripItem,
+        info: &TabInfo,
+        rect: Rect,
+        view: &NotebookView,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = &self.theme.tabs;
+        let location = view.location;
+        let colors: &TabColors = if info.selected {
+            &theme.selected
+        } else {
+            &theme.regular
+        };
+        // The unselected tab sits back from the page by a pixel.
+        let offset = if info.selected { 0.0 } else { 1.0 };
+        let mut bg = div().absolute().size_full();
+        bg = match location {
+            TabLocation::Top => bg.top(px(offset)),
+            TabLocation::Left => bg.left(px(offset)),
+            TabLocation::Right => bg.right(px(offset)),
+            TabLocation::Bottom => bg.bottom(px(offset)),
+        };
+        let thickness = px(if info.selected { 2.0 } else { 1.0 });
+        let line = match location {
+            TabLocation::Top => div()
+                .absolute()
+                .top(px(offset))
+                .left_0()
+                .right_0()
+                .h(thickness),
+            TabLocation::Bottom => div()
+                .absolute()
+                .bottom(px(offset))
+                .left_0()
+                .right_0()
+                .h(thickness),
+            TabLocation::Left => div()
+                .absolute()
+                .left(px(offset))
+                .top_0()
+                .bottom_0()
+                .w(thickness),
+            TabLocation::Right => div()
+                .absolute()
+                .right(px(offset))
+                .top_0()
+                .bottom_0()
+                .w(thickness),
+        };
+        let line_hover = theme_color(colors.line.hover);
+        let group_name = SharedString::from(format!("tab-{window_uid}-{i}"));
+        let draw_x = view.show_x && !info.is_group;
+        let divider = if view.compact { 1.5 } else { 1.0 };
+        let text_offset = (4.0 / divider as f32).floor();
+        let text_color = theme_color(colors.text);
+        let mut tab = place(rect)
+            .id(("notebook-tab", info.uid))
+            .group(group_name.clone())
+            .child(bg.bg(theme_color(colors.backgrounds.regular)))
+            .child(
+                line.bg(theme_color(colors.line.regular))
+                    .group_hover(group_name.clone(), move |s| s.bg(line_hover)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(text_offset))
+                    .right(px(if draw_x {
+                        TAB_HEIGHT / 2.0 + text_offset
+                    } else {
+                        text_offset
+                    }))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(px(TAB_FONT_SIZE))
+                    .text_color(text_color)
+                    .child(SharedString::from(info.title.clone())),
+            );
+        // The live indicator: live wins over rerun.
+        if view.show_live && (info.live.live || info.live.rerun) {
+            let color = if info.live.live {
+                theme.live_indicator
+            } else {
+                theme.rerun_indicator
+            };
+            tab = tab.child(
+                div()
+                    .absolute()
+                    .top(px(4.0 + offset))
+                    .right(px(3.0))
+                    .size(px(4.0))
+                    .rounded_full()
+                    .bg(theme_color(color)),
+            );
+        }
+        let uid = info.uid;
+        if draw_x {
+            let shade = gpui::rgba(0x0000_0040);
+            tab = tab.child(
+                div()
+                    .id(("close-tab", uid))
+                    .absolute()
+                    .text_size(px(TAB_FONT_SIZE))
+                    .right(px(4.0))
+                    .top(px((rect.h - 16.0) / 2.0 - 1.0 + offset))
+                    .size(px(16.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(text_color)
+                    .when(!info.selected, |x| {
+                        x.opacity(0.0)
+                            .group_hover(group_name.clone(), |s| s.opacity(1.0))
+                    })
+                    .hover(move |s| s.bg(shade))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        // The second click of a double click would close
+                        // the tab that moved here.
+                        if event.click_count() > 1 {
+                            return;
+                        }
+                        if let Some(index) = this.tab_index(uid) {
+                            this.close_tab(index, cx);
+                        }
+                    }))
+                    .child("×"),
+            );
+        }
+        let size = (rect.w, rect.h);
+        let dragged = match (item, &info.group) {
+            (StripItem::Group { name, .. }, _) => Dragged::Group(name.clone()),
+            _ => Dragged::Tab(uid),
+        };
+        // What a drag passing over this item moves to: the first tab of a
+        // group or header, else the tab. Inside an open group only its own
+        // tabs reorder.
+        let target = match item {
+            StripItem::Tab(i) => Some(*i),
+            StripItem::Group { members, .. } | StripItem::GroupHeader { members, .. } => {
+                members.first().copied()
+            }
+        };
+        let own_group = info.group.clone();
+        let item = item.clone();
+        tab.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                // mousePressEvent: a press selects the tab and picks it up.
+                if let StripItem::Tab(index) = item {
+                    this.select_tab(index, cx);
+                }
+                this.notebook.drag = Some(TabDrag {
+                    window: window_uid,
+                    dragged: dragged.clone(),
+                    size,
+                });
+                cx.notify();
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Middle,
+            cx.listener(move |this, _, _, cx| {
+                if let Some(index) = this.tab_index(uid) {
+                    this.close_tab(index, cx);
+                }
+            }),
+        )
+        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            this.tab_clicked(uid, event, cx);
+        }))
+        .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+            if let Some(target) = target {
+                this.dragged_over(window_uid, target, own_group.as_deref(), rect, event, cx);
+            }
+        }))
+        .into_any_element()
+    }
+
+    /// The tab's index in the current window.
+    fn tab_index(&self, uid: u64) -> Option<usize> {
+        self.window().tabs.iter().position(|t| t.uid.0 == uid)
+    }
+
+    /// A click on a strip item: a double click renames a tab; a group
+    /// opens in the strip; an open group's header closes it again.
+    fn tab_clicked(&mut self, uid: u64, event: &ClickEvent, cx: &mut Context<Self>) {
+        let window = self.window().uid.0;
+        if let Some(name) = group_name_of(uid, &self.window().tabs) {
+            let expanded = self.notebook.expanded.entry(window).or_default();
+            if !expanded.remove(&name) {
+                expanded.insert(name);
+            }
+            cx.notify();
+            return;
+        }
+        let renaming = !self
+            .session
+            .settings
+            .get(&keys::DISABLE_TAB_RENAMING_ON_CLICK);
+        if event.click_count() >= 2
+            && renaming
+            && let Some(index) = self.tab_index(uid)
+        {
+            self.open_prompt(PromptKind::RenameTab(index), cx);
+        }
+    }
+
+    /// `NotebookTab::mouseMoveEvent`: the dragged tab or group takes the
+    /// place of the item under the mouse. A split dragged over a tab
+    /// opens it (`NotebookTab::dragEnterEvent`).
+    fn dragged_over(
+        &mut self,
+        window_uid: u64,
+        target: usize,
+        target_group: Option<&str>,
+        rect: Rect,
+        event: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if !event.dragging() {
+            return;
+        }
+        if self.dragging_split() {
+            if self.selected_tab() != target && self.window().uid.0 == window_uid {
+                self.select_tab(target, cx);
+                cx.notify();
+            }
+            return;
+        }
+        let Some(drag) = &self.notebook.drag else {
+            return;
+        };
+        if drag.window != window_uid || self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
+            return;
+        }
+        let x = event.position.x.as_f32() - rect.x;
+        let y = event.position.y.as_f32() - rect.y;
+        if x < 0.0 || y < 0.0 || x >= drag.size.0.min(rect.w) || y >= drag.size.1.min(rect.h) {
+            return;
+        }
+        let tabs = &self.window().tabs;
+        let core_drag = match &drag.dragged {
+            Dragged::Tab(uid) => {
+                let Some(index) = tabs.iter().position(|t| t.uid.0 == *uid) else {
+                    return;
+                };
+                // A tab outside the target's open group passes the group
+                // at its header only.
+                if target_group.is_some() && tabs[index].group.as_deref() != target_group {
+                    return;
+                }
+                tab_groups::Drag::Tab(index)
+            }
+            Dragged::Group(name) => tab_groups::Drag::Group(name.clone()),
+        };
+        if tab_groups::drag_over(&mut self.window_mut().tabs, &core_drag, target) {
+            self.session.save_layout();
+            cx.notify();
+        }
+    }
+
+    /// The left button came up: a tab drag ends.
+    pub(super) fn tab_drag_released(&mut self) -> bool {
+        self.notebook.drag.take().is_some()
+    }
+
+    /// Whether a tab is being dragged.
+    pub(super) fn dragging_tab(&self) -> bool {
+        self.notebook.drag.is_some()
+    }
+
+    /// `Notebook::wheelEvent` / `scrollTabs`: one tab per wheel notch.
+    fn tab_wheel(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(window.line_height());
+        self.notebook.wheel += delta.y.as_f32() + delta.x.as_f32();
+        if self.notebook.wheel.abs() >= WHEEL_STEP {
+            let up = self.notebook.wheel > 0.0;
+            self.notebook.wheel = 0.0;
+            self.select_neighbor_tab(!up, cx);
+            cx.notify();
+        }
+    }
+}
+
+/// The strip: the side of the window the tabs are on.
+fn strip_rect(view: &NotebookView) -> Rect {
+    let page = view.layout.page;
+    let (w, h) = (page.x + page.w, page.y + page.h);
+    match view.location {
+        TabLocation::Top => Rect::new(0.0, 0.0, w.max(page.w), page.y),
+        TabLocation::Bottom => Rect::new(0.0, page.y + page.h, page.w, h),
+        TabLocation::Left => Rect::new(0.0, 0.0, page.x, h.max(page.h)),
+        TabLocation::Right => Rect::new(page.x + page.w, 0.0, w, h),
+    }
+}
+
+/// A div covering `rect`.
+fn place(rect: Rect) -> Div {
+    div()
+        .absolute()
+        .left(px(rect.x))
+        .top(px(rect.y))
+        .w(px(rect.w))
+        .h(px(rect.h))
+}
+
+/// How wide `text` is in the tabs' font.
+fn text_width(text: &str, window: &mut Window) -> f32 {
+    let style = window.text_style();
+    let run = style.to_run(text.len());
+    window
+        .text_system()
+        .layout_line(text, px(TAB_FONT_SIZE), &[run], None)
+        .width
+        .as_f32()
+}
+
+fn tab_location(location: NotebookTabLocation) -> TabLocation {
+    match location {
+        NotebookTabLocation::Top => TabLocation::Top,
+        NotebookTabLocation::Left => TabLocation::Left,
+        NotebookTabLocation::Right => TabLocation::Right,
+        NotebookTabLocation::Bottom => TabLocation::Bottom,
+    }
+}
+
+/// Every channel a split shows, for its tab's live indicator.
+fn split_channels(split: &Split) -> Vec<String> {
+    match (&split.multi, split.kind.as_str()) {
+        (Some(m), "multi") => m.children.clone(),
+        _ => super::split_channel_name(split).into_iter().collect(),
+    }
+}
+
+/// The strip item of a tab group: its name (and the selected tab's title
+/// when it holds the selected tab), and live when one of its tabs is.
+fn group_info(name: &str, members: &[usize], tabs: &[TabInfo]) -> TabInfo {
+    let selected = members.iter().find(|&&i| tabs[i].selected);
+    let title = match selected {
+        Some(&i) => format!("{name}: {}", tabs[i].title),
+        None => name.to_owned(),
+    };
+    TabInfo {
+        uid: group_uid_of(name),
+        title,
+        selected: selected.is_some(),
+        live: LiveStatus {
+            live: members.iter().any(|&i| tabs[i].live.live),
+            rerun: members.iter().any(|&i| tabs[i].live.rerun),
+        },
+        always_show: false,
+        group: Some(name.to_owned()),
+        is_group: true,
+    }
+}
+
+/// The header of a group shown open in the strip: a click closes it.
+fn header_info(name: &str) -> TabInfo {
+    TabInfo {
+        uid: group_uid_of(name),
+        title: format!("{name} ▾"),
+        selected: false,
+        live: LiveStatus::default(),
+        always_show: false,
+        group: Some(name.to_owned()),
+        is_group: true,
+    }
+}
+
+/// An id for a group's strip item that no tab uses (tab uids count up
+/// from one).
+fn group_uid_of(name: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    name.hash(&mut hasher);
+    hasher.finish() | 1 << 63
+}
+
+/// The group whose strip item has this uid.
+fn group_name_of(uid: u64, tabs: &[chatterino_core::layout::Tab]) -> Option<String> {
+    tab_groups::group_names(tabs)
+        .into_iter()
+        .find(|name| group_uid_of(name) == uid)
+}

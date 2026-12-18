@@ -290,10 +290,12 @@ impl ChatWindow {
                 .on_click(cx.listener(move |this, _, _, cx| this.choose_account(name.clone(), cx))),
             );
         }
+        // Under the account button.
+        let origin = self.account_popup_origin(200.0);
         let panel = div()
             .absolute()
-            .top(px(super::TAB_BAR_HEIGHT))
-            .right(px(4.0))
+            .left(origin.x)
+            .top(origin.y)
             .w(px(200.0))
             .p(px(4.0))
             .flex()

@@ -12,10 +12,10 @@ use chatterino_core::layout::{
 };
 use gpui::{
     Context, CursorStyle, Div, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Window, canvas, div, point, prelude::*, px,
+    MouseUpEvent, Pixels, Point, Window, canvas, div, prelude::*, px,
 };
 
-use super::{ChatWindow, TAB_BAR_HEIGHT};
+use super::ChatWindow;
 use crate::message::theme_color;
 
 /// How far the mouse moves with the button down before a header press
@@ -67,11 +67,6 @@ pub(super) enum Moving {
     Pressed(Press),
     Split(Box<SplitDrag>),
     Divider(Resize),
-}
-
-/// Where the splits start in a window: under the tab bar.
-fn body_origin() -> Point<Pixels> {
-    point(px(0.0), px(TAB_BAR_HEIGHT))
 }
 
 impl ChatWindow {
@@ -138,6 +133,7 @@ impl ChatWindow {
             return;
         }
         let screen = window.bounds().origin + event.position;
+        let page = self.page_origin(uid);
         match &mut self.moving {
             Moving::Nothing => {}
             Moving::Pressed(press) => {
@@ -158,7 +154,7 @@ impl ChatWindow {
             }
             Moving::Divider(resize) => {
                 if resize.window == uid {
-                    let local = event.position - body_origin();
+                    let local = event.position - page;
                     let at = if resize.handle.vertical {
                         local.y
                     } else {
@@ -216,6 +212,9 @@ impl ChatWindow {
     /// preview was, in whichever window (`DropOverlay::dropEvent`), or
     /// goes back where it was.
     fn mouse_released(&mut self, uid: u64, cx: &mut Context<Self>) {
+        if self.tab_drag_released() {
+            cx.notify();
+        }
         let source = match &self.moving {
             Moving::Nothing => return,
             Moving::Pressed(press) => press.window,
@@ -314,7 +313,7 @@ impl ChatWindow {
         uid: u64,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        if matches!(self.moving, Moving::Nothing) {
+        if matches!(self.moving, Moving::Nothing) && !self.dragging_tab() {
             return None;
         }
         let this = cx.entity();
@@ -355,7 +354,7 @@ impl ChatWindow {
         let colors = &self.theme.splits;
         let mut overlay = div().absolute().size_full();
         if let Moving::Split(drag) = &self.moving {
-            let origin = window.bounds().origin + body_origin();
+            let origin = window.bounds().origin + self.page_origin(here);
             let local = drag.pointer - origin;
             let (x, y) = (local.x.as_f32(), local.y.as_f32());
             let selected = self.selected_tab();
