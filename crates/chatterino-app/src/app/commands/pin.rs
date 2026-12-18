@@ -412,6 +412,9 @@ pub fn unpin(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
             };
             Some(match helix.unpin_chat_message(&room, &me, &id).await {
                 Ok(()) => {
+                    // Forget the pin now; the refresh brings it back if
+                    // another message was unpinned.
+                    notifier.clear(&channel);
                     notifier.refresh(&channel);
                     Message::system("Unpinned message.")
                 }

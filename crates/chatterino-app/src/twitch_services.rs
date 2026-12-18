@@ -483,7 +483,7 @@ impl TwitchServices {
         self.pinned.retain(|c, _| state.channel(c).is_some());
         self.pinned_requests
             .retain(|c, _| state.channel(c).is_some());
-        if self.user_id.is_empty() {
+        if self.user_id.is_empty() || !self.helix.has_credentials() {
             return;
         }
         let mut wanted = Vec::new();

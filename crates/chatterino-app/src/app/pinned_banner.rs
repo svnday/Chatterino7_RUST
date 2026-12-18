@@ -81,15 +81,18 @@ impl ChatterinoApp {
     /// shows. Call once a frame, before the header.
     pub(super) fn update_pinned_banner(&mut self, split: SplitId, channel: &str) -> bool {
         let now = Instant::now();
-        // `tickProgress`: the pin ran out.
+        // `tickProgress`: the pin ran out. Wake up for it even while the
+        // banner is hidden, so the header button goes away.
         if let Some(end) = self
             .services
             .pinned(channel)
             .and_then(|p| p.ends_at.as_deref())
             .and_then(parse_time)
-            && Utc::now() >= end
         {
-            self.services.clear_pinned(channel);
+            match (end - Utc::now()).to_std() {
+                Ok(left) => self.ctx.request_repaint_after(left),
+                Err(_) => self.services.clear_pinned(channel),
+            }
         }
         let key = self.services.pinned(channel).map(pin_key);
         let always = self.settings.get(&keys::ALWAYS_SHOW_PINNED_MESSAGE);
@@ -179,6 +182,8 @@ impl ChatterinoApp {
                 .max_rect(rect)
                 .id_salt(("pinned-banner", split)),
         );
+        // A short split keeps its input box: the banner stays in `rect`.
+        child.set_clip_rect(rect.intersect(ui.clip_rect()));
         let frame = egui::Frame::new()
             .fill(rgba(colors.background))
             .inner_margin(egui::Margin::symmetric(8, 6));
@@ -227,7 +232,7 @@ impl ChatterinoApp {
             // The message, up to `messageMaxHeight_` tall.
             egui::ScrollArea::vertical()
                 .id_salt(("pinned-message", split))
-                .max_height(MESSAGE_MAX_HEIGHT)
+                .max_height(MESSAGE_MAX_HEIGHT.min((rect.height() - 60.0).max(14.0)))
                 .show(ui, |ui| {
                     ui.add(egui::Label::new(RichText::new(&pin.message.text).size(14.5)).wrap());
                 });
@@ -258,6 +263,6 @@ impl ChatterinoApp {
             }
             None => {}
         }
-        banner.height() + 1.0
+        (banner.height() + 1.0).min(rect.height().max(0.0))
     }
 }
