@@ -1,5 +1,6 @@
 mod commands;
 mod notebook;
+mod pinned_banner;
 mod room_modes;
 mod split_menu;
 mod windows;
@@ -303,6 +304,13 @@ enum OverlayButton {
 /// A token check's result for an account login.
 type TokenCheck = (String, TokenStatus);
 
+/// Pasted or dropped files waiting for the upload confirmation.
+struct PendingUpload {
+    split: SplitId,
+    channel: String,
+    files: Vec<crate::image_uploader::UploadFile>,
+}
+
 pub struct ChatterinoApp {
     runtime: Handle,
     ctx: egui::Context,
@@ -328,6 +336,10 @@ pub struct ChatterinoApp {
     saved_layout: String,
     /// Each split's input box.
     inputs: HashMap<SplitId, SplitInput>,
+    /// Uploads pasted and dropped images (`ImageUploader`).
+    uploader: crate::image_uploader::ImageUploader,
+    /// Files waiting for "Image upload" to be confirmed.
+    upload_prompt: Option<PendingUpload>,
     /// Multi-channel splits' merged messages (chatterino7's
     /// `MultiChannel`), by split.
     multi: HashMap<SplitId, MultiChannel>,
@@ -341,6 +353,8 @@ pub struct ChatterinoApp {
     channel_dialog: Option<ChannelDialog>,
     /// Asking for slow mode seconds or the followers only time.
     room_mode_prompt: Option<room_modes::RoomModePrompt>,
+    /// Each split's `PinnedMessageWidget`.
+    pinned_banners: HashMap<SplitId, chatterino_core::pinned::PinnedBanner>,
     dragging: Option<ResizeHandle>,
     split_drag: Option<SplitDrag>,
     /// Every setting, saved in `settings.json` next to the layout.
@@ -428,6 +442,7 @@ impl ChatterinoApp {
         runtime: Handle,
         extra_channels: &[String],
     ) -> Self {
+        cc.egui_ctx.add_plugin(crate::clipboard_keys::ClipboardKeys);
         let saved: SavedTabs = cc
             .storage
             .and_then(|s| eframe::get_value(s, TABS_KEY))
@@ -517,7 +532,14 @@ impl ChatterinoApp {
             cc.egui_ctx.clone(),
         );
         let logger = chatterino_core::logging::Logger::new(log_settings(&settings));
+        let uploader = crate::image_uploader::ImageUploader::new(
+            runtime.clone(),
+            http.clone(),
+            cc.egui_ctx.clone(),
+        );
         let mut app = Self {
+            uploader,
+            upload_prompt: None,
             runtime,
             ctx: cc.egui_ctx.clone(),
             client,
@@ -552,6 +574,7 @@ impl ChatterinoApp {
             focused: None,
             channel_dialog: None,
             room_mode_prompt: None,
+            pinned_banners: HashMap::new(),
             dragging: None,
             split_drag: None,
             settings,
@@ -1338,6 +1361,7 @@ impl ChatterinoApp {
             .map(|s| s.id)
             .collect();
         self.inputs.retain(|id, _| live.contains(id));
+        self.pinned_banners.retain(|id, _| live.contains(id));
         self.chat_view.retain(&live);
     }
 
@@ -2701,6 +2725,14 @@ impl ChatterinoApp {
         // Header (`SplitHeader`): title centered; room modes, the menu and
         // the add-split button on the right.
         let header = egui::Rect::from_min_size(rect.min, vec2(rect.width(), HEADER_HEIGHT));
+        // `pinButton_` and `PinnedMessageWidget`: whether the banner shows.
+        let pin_banner = (split.kind == "twitch")
+            .then(|| {
+                channel_name
+                    .as_deref()
+                    .map(|name| self.update_pinned_banner(id, name))
+            })
+            .flatten();
         let channel = channel_name.as_deref().and_then(|c| self.state.channel(c));
         // SplitHeader::updateChannelText
         let (title, tooltip) = channel.map_or_else(
@@ -2846,6 +2878,11 @@ impl ChatterinoApp {
                 moderation_click = Some(false);
             }
         }
+        // `pinButton_`: the channel has a pinned message.
+        let pin_toggled = match (pin_banner, channel_name.as_deref()) {
+            (Some(shown), Some(name)) => self.pin_button_ui(&mut header_ui, name, shown),
+            _ => false,
+        };
         title_response.context_menu(|ui| {
             if let Some(a) = split_menu::menu_ui(ui, &self.split_menu_entries(&split)) {
                 menu = Some(a);
@@ -2874,6 +2911,9 @@ impl ChatterinoApp {
         }
         if let (Some(mode), Some(name)) = (room_mode, channel_name.as_deref()) {
             self.room_mode_picked(id, name, mode);
+        }
+        if pin_toggled && let Some(banner) = self.pinned_banners.get_mut(&id) {
+            banner.toggle();
         }
         // The moderation button: a left click toggles moderation mode, or
         // opens the settings first when there are no buttons yet; other
@@ -2955,7 +2995,30 @@ impl ChatterinoApp {
             images: &mut self.images,
             favourites: &mut self.favourite_emotes,
         });
+        // `ResizingTextEdit::insertFromMimeData` and `Split::dropEvent`:
+        // with the uploader on, a pasted or dropped image is uploaded.
+        let uploads =
+            self.settings.get(&keys::IMAGE_UPLOADER_ENABLED) && self.upload_prompt.is_none();
+        let pasted = uploads
+            && input_ui.ctx().memory(|m| m.has_focus(input_id))
+            && crate::image_uploader::paste_pressed(input_ui.ctx());
+        let pasted = pasted
+            .then(crate::image_uploader::read_clipboard)
+            .and_then(|c| match c {
+                crate::image_uploader::Clipboard::Files(files) => Some(files),
+                crate::image_uploader::Clipboard::Text => None,
+            });
+        if pasted.is_some() {
+            crate::image_uploader::take_paste(input_ui.ctx());
+        }
+        let drop_fallback = self.focused == Some(id);
+        let dropped = uploads
+            .then(|| crate::image_uploader::take_dropped(input_ui.ctx(), rect, drop_fallback))
+            .flatten();
         let send = input.show(&mut input_ui, input_id, &hint, completion);
+        if let Some(files) = pasted.or(dropped) {
+            self.start_upload(id, &name, files);
+        }
         // egui keeps a focused widget per window: only the selected
         // window's input box picks the focused split.
         if self.window().uid.0 == self.selected_window
@@ -2972,6 +3035,17 @@ impl ChatterinoApp {
             }
             None => {}
         }
+
+        // `PinnedMessageWidget`, between the header and the messages.
+        let body_top = if split.kind == "twitch" {
+            let area = egui::Rect::from_min_max(
+                egui::pos2(rect.min.x, body_top),
+                egui::pos2(rect.max.x, rect.max.y - input_height),
+            );
+            body_top + self.pinned_banner_ui(ui, id, &name, area)
+        } else {
+            body_top
+        };
 
         // Messages.
         let chat_rect = egui::Rect::from_min_max(
@@ -3294,6 +3368,135 @@ fn badge_options(settings: &Settings) -> BadgeOptions {
     }
 }
 
+/// The `/external/imageUploader/*` settings for an upload.
+fn uploader_settings(settings: &Settings) -> crate::image_uploader::UploaderSettings {
+    crate::image_uploader::UploaderSettings {
+        url: settings.get(&keys::IMAGE_UPLOADER_URL),
+        form_field: settings.get(&keys::IMAGE_UPLOADER_FORM_FIELD),
+        headers: settings.get(&keys::IMAGE_UPLOADER_HEADERS),
+        link: settings.get(&keys::IMAGE_UPLOADER_LINK),
+        deletion_link: settings.get(&keys::IMAGE_UPLOADER_DELETION_LINK),
+        log_dir: crate::settings_dialog::moderation::logs_dir(settings),
+    }
+}
+
+impl ChatterinoApp {
+    /// `SplitInput::handleImagePaste`: reports a bad file, asks first
+    /// with `askOnImageUpload`, then uploads.
+    fn start_upload(
+        &mut self,
+        split: SplitId,
+        channel: &str,
+        files: Result<Vec<crate::image_uploader::UploadFile>, String>,
+    ) {
+        let files = match files {
+            Ok(files) => files,
+            Err(err) => {
+                self.add_system_message(
+                    channel,
+                    &format!("An error occurred trying to process your image: {err}"),
+                );
+                return;
+            }
+        };
+        let pending = PendingUpload {
+            split,
+            channel: channel.to_owned(),
+            files,
+        };
+        if self.settings.get(&keys::ASK_ON_IMAGE_UPLOAD) {
+            self.upload_prompt = Some(pending);
+        } else {
+            self.run_upload(pending);
+        }
+    }
+
+    fn run_upload(&mut self, pending: PendingUpload) {
+        self.uploader.upload(
+            pending.files,
+            pending.split,
+            pending.channel,
+            uploader_settings(&self.settings),
+        );
+    }
+
+    /// The "Image upload" question: Cancel, Yes, or Yes and don't ask again.
+    fn upload_prompt_window(&mut self) {
+        if self.upload_prompt.is_none() {
+            return;
+        }
+        // Like the C++ message box, the prompt takes the keyboard: the split
+        // input must not see the Enter that confirms it.
+        self.ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        let mut choice = None;
+        egui::Modal::new(egui::Id::unique("image-upload-prompt")).show(&self.ctx, |ui| {
+            ui.set_max_width(360.0);
+            ui.heading("Image upload");
+            ui.label(crate::image_uploader::CONFIRM_TEXT);
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked()
+                    || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+                {
+                    choice = Some(None);
+                }
+                if ui.button("Yes").clicked()
+                    || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+                {
+                    choice = Some(Some(false));
+                }
+                if ui.button("Yes, don't ask again").clicked() {
+                    choice = Some(Some(true));
+                }
+            });
+        });
+        let Some(choice) = choice else {
+            return;
+        };
+        let pending = self.upload_prompt.take();
+        if let Some(input) = pending.as_ref().and_then(|p| self.inputs.get(&p.split)) {
+            input.focus(&self.ctx);
+        }
+        if let (Some(dont_ask), Some(pending)) = (choice, pending) {
+            if dont_ask {
+                self.settings.set(&keys::ASK_ON_IMAGE_UPLOAD, false);
+            }
+            self.run_upload(pending);
+        }
+    }
+
+    /// Upload results: system messages, and each link typed into the
+    /// input of the split it was pasted in.
+    fn poll_uploads(&mut self) {
+        use crate::image_uploader::UploadEvent;
+        for event in self.uploader.poll() {
+            match event {
+                UploadEvent::System { channel, text } => self.add_system_message(&channel, &text),
+                UploadEvent::Uploaded {
+                    split,
+                    channel,
+                    link,
+                    text,
+                } => {
+                    // `textEdit->insertPlainText(link + " ")`.
+                    if let Some(input) = self.inputs.get_mut(&split) {
+                        input.insert_text(&self.ctx, &format!("{link} "));
+                    }
+                    if let Some(channel) = self.state.channel_mut(&channel) {
+                        let mut message = chatterino_core::Message::system(&text);
+                        message.no_notification = true;
+                        channel.push(message);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Technorino's client detection settings, as the chat views draw them.
 fn client_view(settings: &Settings) -> crate::chat_view::ClientView {
     let on = settings.get(&keys::CLIENT_DETECTION);
@@ -3427,6 +3630,8 @@ impl eframe::App for ChatterinoApp {
             self.ctx.request_repaint_after(theme::AUTO_RELOAD_INTERVAL);
         }
         self.emotes.poll(&mut self.state);
+        self.poll_uploads();
+        self.upload_prompt_window();
         if self.settings_dialog.take_login_request() {
             self.login.open = true;
         }

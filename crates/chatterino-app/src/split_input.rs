@@ -359,6 +359,26 @@ impl SplitInput {
         }
     }
 
+    /// Inserts `insert` at the text cursor (`QTextEdit::insertPlainText`),
+    /// or at the end when the box has no cursor yet.
+    pub fn insert_text(&mut self, ctx: &egui::Context, insert: &str) {
+        let len = self.text.chars().count();
+        let at = self
+            .id
+            .and_then(|id| cursor(ctx, id))
+            .unwrap_or(len)
+            .min(len);
+        let byte = self
+            .text
+            .char_indices()
+            .nth(at)
+            .map_or(self.text.len(), |(b, _)| b);
+        self.text.insert_str(byte, insert);
+        if let Some(id) = self.id {
+            self.set_text_cursor(ctx, id, at + insert.chars().count());
+        }
+    }
+
     /// Draws the text box and handles its hotkeys.
     /// The emote picker is open.
     pub fn emote_picker_open(&self) -> bool {
