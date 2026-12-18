@@ -11,10 +11,12 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use chatterino_core::format_time::long_friendly_duration;
 use chatterino_core::highlights::BlacklistUser;
 use chatterino_core::layout::SplitId;
+use chatterino_core::user_data::{UserDataStore, notes_preview};
 use chatterino_core::{Channel, ChatState, Message, MessageKind};
 use chatterino_helix::Helix;
 use chatterino_helix::User;
 use chatterino_providers::ivr::{self, Subage};
+use chatterino_providers::pronouns::Pronouns;
 use chatterino_settings::TimeoutButton;
 use chrono::{DateTime, Local, Utc};
 use eframe::egui::{self, Color32, RichText, vec2};
@@ -23,8 +25,11 @@ use tokio::runtime::Handle;
 use crate::chat_view::{ChatAction, ChatView};
 use crate::emotes::Badges;
 use crate::images::ImageStore;
+use crate::user_notes::{NotesDialog, NotesResult};
 
 const TEXT_UNAVAILABLE: &str = "(not available)";
+const TEXT_UNSPECIFIED: &str = "(unspecified)";
+const TEXT_LOADING: &str = "(loading...)";
 /// `/misc/scrollback/usercardLimit`'s minimum size for the message list.
 const MESSAGES_MIN_SIZE: egui::Vec2 = vec2(400.0, 275.0);
 const AVATAR_SIZE: f32 = 100.0;
@@ -54,6 +59,8 @@ pub enum CardAction {
     SystemMessage { channel: String, text: String },
     /// A click in the card's message list.
     Chat { split: SplitId, action: ChatAction },
+    /// OK in the notes editor (`UserDataController::setUserNotes`).
+    SetNotes { user_id: String, notes: String },
 }
 
 /// What the app knows that the cards need each frame.
@@ -65,6 +72,12 @@ pub struct CardEnv<'a> {
     pub auto_close: bool,
     pub blacklist: &'a [BlacklistUser],
     pub blocked_user_ids: &'a HashSet<String>,
+    /// Notes (and colors) by user ID.
+    pub user_data: &'a UserDataStore,
+    /// Streamer mode is on and `/streamerMode/hideUserNotes` is set.
+    pub hide_notes: bool,
+    /// `/misc/showPronouns`
+    pub show_pronouns: bool,
 }
 
 enum Loaded {
@@ -73,7 +86,12 @@ enum Loaded {
     Live(Option<u64>),
     Followage(String),
     Subage(Subage),
-    Block { blocked: bool, ok: bool },
+    Block {
+        blocked: bool,
+        ok: bool,
+    },
+    /// `None`: unspecified, or the lookup failed.
+    Pronouns(Option<String>),
 }
 
 struct Card {
@@ -96,6 +114,10 @@ struct Card {
     followage: Option<(String, String)>,
     subage: Option<String>,
     live_viewers: Option<u64>,
+    /// The "Pronouns: ..." line, when `/misc/showPronouns` is on.
+    pronouns: Option<String>,
+    notes_dialog: Option<NotesDialog>,
+    notes_cache: egui_commonmark::CommonMarkCache,
     /// The user loaded, so Block and Ignore highlights can be used.
     loaded: bool,
     blocked: bool,
@@ -118,6 +140,7 @@ pub struct UserCards {
     cards: Vec<Card>,
     next_id: u64,
     view: ChatView,
+    pronouns: Pronouns,
 }
 
 impl UserCards {
@@ -133,6 +156,7 @@ impl UserCards {
             cards: Vec::new(),
             next_id: 0,
             view: ChatView::default(),
+            pronouns: Pronouns::default(),
         }
     }
 
@@ -165,6 +189,11 @@ impl UserCards {
             followage: None,
             subage: None,
             live_viewers: None,
+            pronouns: env
+                .show_pronouns
+                .then(|| format!("Pronouns: {TEXT_LOADING}")),
+            notes_dialog: None,
+            notes_cache: Default::default(),
             loaded: false,
             blocked: false,
             block_busy: false,
@@ -201,6 +230,7 @@ impl UserCards {
             self.tx.clone(),
             self.ctx.clone(),
         );
+        let pronouns = env.show_pronouns.then(|| self.pronouns.clone());
         self.runtime.spawn(async move {
             let send = |loaded| {
                 let _ = tx.send((card, loaded));
@@ -220,6 +250,14 @@ impl UserCards {
                 }
             };
             send(Loaded::User(Some(user.clone())));
+
+            if let Some(pronouns) = pronouns {
+                let result = pronouns.get_user_pronouns(&http, &user.login).await;
+                if result.is_err() {
+                    tracing::warn!("Error getting pronouns");
+                }
+                send(Loaded::Pronouns(result.ok().flatten()));
+            }
 
             match helix.get_channel_followers(&user.id, None).await {
                 Ok(f) => send(Loaded::Followers(f.total)),
@@ -306,6 +344,12 @@ impl UserCards {
                     }
                 }
                 Loaded::Subage(subage) => card.subage = subage.label(),
+                Loaded::Pronouns(pronouns) => {
+                    if card.pronouns.is_some() {
+                        let text = pronouns.as_deref().unwrap_or(TEXT_UNSPECIFIED);
+                        card.pronouns = Some(format!("Pronouns: {text}"));
+                    }
+                }
                 Loaded::Block { blocked, ok } => {
                     card.block_busy = false;
                     let user = &card.user_name;
@@ -371,12 +415,28 @@ impl UserCards {
                         &mut block_changes,
                     );
                 });
+            // A click in the notes editor (also its OK) doesn't close the card.
+            let editing_notes = card.notes_dialog.is_some();
+            if let Some(dialog) = &mut card.notes_dialog {
+                match dialog.show(ctx, egui::Id::unique(("usernotes", card.id))) {
+                    NotesResult::Open => {}
+                    NotesResult::Save(notes) => {
+                        actions.push(CardAction::SetNotes {
+                            user_id: card.user_id.clone(),
+                            notes,
+                        });
+                        card.notes_dialog = None;
+                    }
+                    NotesResult::Cancel => card.notes_dialog = None,
+                }
+            }
             card.frames += 1;
             // The "Automatically close usercard when it loses focus" setting:
             // a click outside an unpinned card closes it.
             if env.auto_close
                 && !card.pinned
                 && !card.confirm_block
+                && !editing_notes
                 && card.frames > 2
                 && let Some(r) = &response
                 && ctx.input(|i| i.pointer.any_pressed())
@@ -594,6 +654,9 @@ fn card_ui(
                     });
                 }
             });
+            if let Some(pronouns) = &card.pronouns {
+                ui.label(pronouns);
+            }
             ui.label(&card.followers);
             let created = ui.label(&card.created);
             if let Some(tip) = &card.created_tooltip {
@@ -651,6 +714,18 @@ fn card_ui(
                 });
             }
         }
+        if ui
+            .add_enabled(card.loaded, egui::Button::new("Add notes"))
+            .clicked()
+        {
+            let notes = env.user_data.get(&card.user_id).map(|u| u.notes.as_str());
+            let name = if card.user_name.is_empty() {
+                &card.name
+            } else {
+                &card.user_name
+            };
+            card.notes_dialog = Some(NotesDialog::new(name, notes.unwrap_or_default()));
+        }
         if ui.button("Whisper").clicked() && !card.user_name.is_empty() {
             actions.push(CardAction::Whisper {
                 split: card.split,
@@ -677,6 +752,12 @@ fn card_ui(
             }
         }
     });
+
+    // The notes preview (`updateNotes`), rendered as Markdown.
+    let notes = env.user_data.get(&card.user_id).map(|u| u.notes.as_str());
+    if let Some(text) = notes_preview(notes, env.hide_notes) {
+        egui_commonmark::CommonMarkViewer::new().show(ui, &mut card.notes_cache, text);
+    }
 
     // Third line: TimeoutWidget, for moderators.
     if has_mod_rights && !is_myself {

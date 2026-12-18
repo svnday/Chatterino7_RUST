@@ -337,6 +337,8 @@ pub struct ChatterinoApp {
     services: TwitchServices,
     /// Open user cards (`UserInfoPopup`).
     user_cards: UserCards,
+    /// `user-data.json`: notes and colors by user ID.
+    user_data: chatterino_core::user_data::UserDataStore,
     /// Open `SearchPopup`s.
     search_popups: SearchPopups,
     /// Open `ReplyThreadPopup`s.
@@ -461,6 +463,9 @@ impl ChatterinoApp {
             saved_layout: String::new(),
             inputs: HashMap::new(),
             commands: commands::load(),
+            user_data: settings_dir()
+                .map(|d| chatterino_core::user_data::UserDataStore::load(d.join("user-data.json")))
+                .unwrap_or_default(),
             command_items: Vec::new(),
             favourite_emotes: settings.get(&keys::FAVOURITE_EMOTES),
             focused: None,
@@ -1360,6 +1365,13 @@ impl ChatterinoApp {
         }
     }
 
+    /// Whether user cards hide notes: streamer mode with
+    /// `/streamerMode/hideUserNotes`.
+    fn hide_user_notes(&self) -> bool {
+        self.settings.get(&keys::ENABLE_STREAMER_MODE) == StreamerModeSetting::Enabled
+            && self.settings.get(&keys::STREAMER_MODE_HIDE_USER_NOTES)
+    }
+
     /// Draws the open user cards and does what they ask.
     fn user_cards_ui(&mut self, ctx: &egui::Context) {
         let timeout_buttons = self.settings.get(&keys::TIMEOUT_BUTTONS);
@@ -1371,6 +1383,9 @@ impl ChatterinoApp {
             auto_close: self.settings.get(&keys::AUTO_CLOSE_USER_POPUP),
             blacklist: &blacklist,
             blocked_user_ids: &self.state.ignores().blocked_user_ids,
+            user_data: &self.user_data,
+            hide_notes: self.hide_user_notes(),
+            show_pronouns: self.settings.get(&keys::SHOW_PRONOUNS),
         };
         let actions = self.user_cards.show(
             ctx,
@@ -1440,6 +1455,7 @@ impl ChatterinoApp {
                 }
             }
             CardAction::Chat { split, action } => self.chat_action(split, action),
+            CardAction::SetNotes { user_id, notes } => self.user_data.set_notes(&user_id, &notes),
         }
     }
 
@@ -1592,6 +1608,9 @@ impl ChatterinoApp {
                     auto_close: false,
                     blacklist: &blacklist,
                     blocked_user_ids: &self.state.ignores().blocked_user_ids,
+                    user_data: &self.user_data,
+                    hide_notes: false,
+                    show_pronouns: self.settings.get(&keys::SHOW_PRONOUNS),
                 };
                 self.user_cards.open(&user, &channel, split, &env);
             }
