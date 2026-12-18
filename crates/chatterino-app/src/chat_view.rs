@@ -2672,7 +2672,12 @@ impl LayoutCtx<'_> {
 /// Whether `modifier` and no other is held (Qt compares
 /// `KeyboardModifiers` for equality). `None` never counts as held.
 fn only_modifier_held(modifier: KeyboardModifier, m: egui::Modifiers) -> bool {
-    let meta = || windows_key_down(m);
+    exactly_held(modifier, m, || windows_key_down(m))
+}
+
+/// [`only_modifier_held`] with the Windows key's state from `meta`, asked
+/// only when it matters.
+fn exactly_held(modifier: KeyboardModifier, m: egui::Modifiers, meta: impl Fn() -> bool) -> bool {
     match modifier {
         KeyboardModifier::None => false,
         KeyboardModifier::Shift => m.shift && !m.ctrl && !m.alt && !meta(),
@@ -3036,16 +3041,21 @@ mod tests {
     #[test]
     fn only_exact_modifiers_count() {
         let m = egui::Modifiers::SHIFT;
-        assert!(only_modifier_held(KeyboardModifier::Shift, m));
-        assert!(!only_modifier_held(
+        let none = egui::Modifiers::NONE;
+        let up = || false;
+        let down = || true;
+        assert!(exactly_held(KeyboardModifier::Shift, m, up));
+        assert!(!exactly_held(KeyboardModifier::Shift, m, down));
+        assert!(!exactly_held(
             KeyboardModifier::Shift,
-            m | egui::Modifiers::CTRL
+            m | egui::Modifiers::CTRL,
+            up
         ));
-        assert!(!only_modifier_held(KeyboardModifier::Control, m));
-        assert!(!only_modifier_held(
-            KeyboardModifier::None,
-            egui::Modifiers::NONE
-        ));
+        assert!(!exactly_held(KeyboardModifier::Control, m, up));
+        assert!(!exactly_held(KeyboardModifier::None, none, up));
+        assert!(exactly_held(KeyboardModifier::Meta, none, down));
+        assert!(!exactly_held(KeyboardModifier::Meta, none, up));
+        assert!(!exactly_held(KeyboardModifier::Meta, m, down));
     }
 
     #[test]
