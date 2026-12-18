@@ -693,7 +693,7 @@ impl ChatWindow {
         // `Split::drag`: the header picks the split up.
         let header = header.on_mouse_down(
             gpui::MouseButton::Left,
-            cx.listener(move |this, event, _, _| this.split_header_pressed(split_id, event)),
+            cx.listener(move |this, event, _, cx| this.split_header_pressed(split_id, event, cx)),
         );
         let header_hover = theme_color(splits.header.border);
         let header_button = |name: &'static str, label: &'static str| {

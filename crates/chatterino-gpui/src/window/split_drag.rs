@@ -8,7 +8,7 @@
 //! where the split would land in it.
 
 use chatterino_core::layout::{
-    Direction, Placement, Rect, ResizeHandle, Split, SplitId, SplitTree,
+    self, Direction, DropTarget, Placement, Rect, ResizeHandle, Split, SplitId, SplitTree,
 };
 use gpui::{
     Context, CursorStyle, Div, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -41,10 +41,17 @@ pub(super) struct SplitDrag {
     /// The mouse on the screen, in logical pixels.
     pointer: Point<Pixels>,
     /// The window (uid) and the place in its selected tab it would land.
-    hover: Option<(u64, Option<Vec<usize>>, Direction)>,
+    hover: Option<Landing>,
+    /// Each window's drop places as last drawn, with where that window
+    /// is on the screen: the drop is decided where the button comes up.
+    targets: Vec<(u64, Point<Pixels>, Vec<DropTarget>)>,
     /// Escape puts it back, before any key binding sees the key.
     _escape: gpui::Subscription,
 }
+
+/// A window (uid), and a place in its selected tab: next to the node at
+/// a path (`None` is the whole tab).
+type Landing = (u64, Option<Vec<usize>>, Direction);
 
 /// A divider being dragged, in the window `window`.
 pub(super) struct Resize {
@@ -80,9 +87,20 @@ impl ChatWindow {
         std::mem::take(&mut self.drag_ended)
     }
 
+    /// Whether a new press may start something: nothing is moving, or
+    /// only a press whose release went unheard.
+    fn may_press(&self) -> bool {
+        matches!(self.moving, Moving::Nothing | Moving::Pressed(_))
+    }
+
     /// The left button went down on a split's header.
-    pub(super) fn split_header_pressed(&mut self, split: SplitId, event: &MouseDownEvent) {
-        if event.button != MouseButton::Left || !matches!(self.moving, Moving::Nothing) {
+    pub(super) fn split_header_pressed(
+        &mut self,
+        split: SplitId,
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button != MouseButton::Left || !self.may_press() {
             return;
         }
         self.drag_ended = false;
@@ -91,11 +109,13 @@ impl ChatWindow {
             window: self.window().uid.0,
             at: event.position,
         });
+        // Draws the mouse follower.
+        cx.notify();
     }
 
     /// The left button went down on a divider.
     fn divider_pressed(&mut self, handle: ResizeHandle) {
-        if matches!(self.moving, Moving::Nothing) {
+        if self.may_press() {
             self.moving = Moving::Divider(Resize {
                 handle,
                 window: self.window().uid.0,
@@ -125,7 +145,7 @@ impl ChatWindow {
                     let moved = event.position - press.at;
                     if moved.x.abs().max(moved.y.abs()) >= px(START_DISTANCE) {
                         let split = press.split;
-                        self.start_split_drag(split, screen, cx);
+                        self.start_split_drag(uid, split, screen, cx);
                         cx.notify();
                     }
                 }
@@ -145,8 +165,7 @@ impl ChatWindow {
                         local.x
                     };
                     let handle = resize.handle.clone();
-                    let selected = self.selected_tab();
-                    if let Some(tab) = self.window_mut().tabs.get_mut(selected) {
+                    if let Some(tab) = self.shown_tab(uid) {
                         tab.splits.drag_handle(&handle, at.as_f32());
                     }
                     cx.notify();
@@ -156,10 +175,17 @@ impl ChatWindow {
     }
 
     /// `Split::drag`: takes the split out of its tab until it is dropped.
-    fn start_split_drag(&mut self, id: SplitId, pointer: Point<Pixels>, cx: &mut Context<Self>) {
-        let tab = self.selected_tab();
-        let window = self.window().uid.0;
-        let Some(tree) = self.window_mut().tabs.get_mut(tab).map(|t| &mut t.splits) else {
+    fn start_split_drag(
+        &mut self,
+        window: u64,
+        id: SplitId,
+        pointer: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = self
+            .layout_window(window)
+            .map_or(0, |w| w.tabs.iter().position(|t| t.selected).unwrap_or(0));
+        let Some(tree) = self.shown_tab(window).map(|t| &mut t.splits) else {
             self.moving = Moving::Nothing;
             return;
         };
@@ -179,6 +205,7 @@ impl ChatWindow {
                 original,
                 pointer,
                 hover: None,
+                targets: Vec::new(),
                 _escape: escape,
             })),
             None => Moving::Nothing,
@@ -199,7 +226,11 @@ impl ChatWindow {
             return;
         }
         match std::mem::take(&mut self.moving) {
-            Moving::Split(drag) => {
+            Moving::Split(mut drag) => {
+                // Where the button came up, if that is known.
+                if let Some(hover) = drag_target(&drag) {
+                    drag.hover = hover;
+                }
                 // The header's click isn't a click after a drag.
                 self.drag_ended = true;
                 self.drop_split(*drag);
@@ -210,6 +241,34 @@ impl ChatWindow {
                 cx.notify();
             }
             Moving::Nothing | Moving::Pressed(_) => {}
+        }
+    }
+
+    /// The window `uid` in the layout.
+    fn layout_window(&self, uid: u64) -> Option<&layout::Window> {
+        self.session.layout.windows.iter().find(|w| w.uid.0 == uid)
+    }
+
+    /// The selected tab of the window `uid`.
+    fn shown_tab(&mut self, uid: u64) -> Option<&mut layout::Tab> {
+        let window = self
+            .session
+            .layout
+            .windows
+            .iter_mut()
+            .find(|w| w.uid.0 == uid)?;
+        let selected = window.tabs.iter().position(|t| t.selected).unwrap_or(0);
+        window.tabs.get_mut(selected)
+    }
+
+    /// Before the layout changes some other way, or the window something
+    /// is dragged from closes: a dragged split goes back where it was, so
+    /// it is never missing from the layout.
+    pub(super) fn stop_moving(&mut self) {
+        if let Moving::Split(mut drag) = std::mem::take(&mut self.moving) {
+            drag.hover = None;
+            self.drag_ended = true;
+            self.drop_split(*drag);
         }
     }
 
@@ -270,8 +329,8 @@ impl ChatWindow {
                         }
                     });
                     let released = this.clone();
-                    window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
-                        if phase.bubble() {
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                        if phase.bubble() && event.button == MouseButton::Left {
                             released.update(cx, |this, cx| this.mouse_released(uid, cx));
                         }
                     });
@@ -296,14 +355,18 @@ impl ChatWindow {
         let colors = &self.theme.splits;
         let mut overlay = div().absolute().size_full();
         if let Moving::Split(drag) = &self.moving {
-            let local = drag.pointer - window.bounds().origin - body_origin();
+            let origin = window.bounds().origin + body_origin();
+            let local = drag.pointer - origin;
             let (x, y) = (local.x.as_f32(), local.y.as_f32());
             let selected = self.selected_tab();
             let targets = match self.window().tabs.get(selected) {
-                Some(tab) if area.contains(x, y) => tab.splits.drop_targets(placement, area),
-                _ => Vec::new(),
+                Some(tab) => tab.splits.drop_targets(placement, area),
+                None => Vec::new(),
             };
-            let target = targets.into_iter().find(|t| t.rect.contains(x, y));
+            let target = targets
+                .iter()
+                .find(|t| area.contains(x, y) && t.rect.contains(x, y))
+                .cloned();
             if let Some(t) = &target {
                 overlay = overlay.child(
                     place(t.rect)
@@ -315,6 +378,8 @@ impl ChatWindow {
             // Another window's hover stands until the mouse is over this
             // one's splits.
             if let Moving::Split(drag) = &mut self.moving {
+                drag.targets.retain(|(uid, _, _)| *uid != here);
+                drag.targets.push((here, origin, targets));
                 match target {
                     Some(t) => drag.hover = Some((here, t.node, t.direction)),
                     None if drag.hover.as_ref().is_some_and(|h| h.0 == here) => {
@@ -356,6 +421,31 @@ impl ChatWindow {
         }
         overlay
     }
+}
+
+/// Where the dragged split would land if the button came up now: in the
+/// window it came from if the mouse is over that one's splits, else in
+/// another one under the mouse. `None` when no window has been drawn.
+fn drag_target(drag: &SplitDrag) -> Option<Option<Landing>> {
+    if drag.targets.is_empty() {
+        return None;
+    }
+    let source = drag
+        .targets
+        .iter()
+        .filter(|(uid, _, _)| *uid == drag.window);
+    let others = drag
+        .targets
+        .iter()
+        .filter(|(uid, _, _)| *uid != drag.window);
+    Some(source.chain(others).find_map(|(uid, origin, targets)| {
+        let local = drag.pointer - *origin;
+        let (x, y) = (local.x.as_f32(), local.y.as_f32());
+        targets
+            .iter()
+            .find(|t| t.rect.contains(x, y))
+            .map(|t| (*uid, t.node.clone(), t.direction))
+    }))
 }
 
 /// A div covering `rect`, in the splits' coordinates.

@@ -390,12 +390,13 @@ impl SplitTree {
         let Some((index, parent_path)) = handle.path.split_last() else {
             return;
         };
-        if *index == 0 {
-            return;
-        }
         let Some(Node::Container(parent)) = self.node_mut(parent_path) else {
             return;
         };
+        // A handle from another tree's layout can point past this one's.
+        if *index == 0 || *index >= parent.items.len() {
+            return;
+        }
         let (start, len) = if handle.vertical {
             (handle.span.y, handle.span.h)
         } else {
