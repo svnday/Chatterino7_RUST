@@ -474,7 +474,7 @@ impl ChatterinoApp {
             (tutorial.next_frame - now).max(0.01),
         ));
         let mut open = true;
-        egui::Window::new(format!("Chatterino - {}", tutorial.title))
+        egui::Window::new(format!("Rusterino - {}", tutorial.title))
             .open(&mut open)
             .resizable(false)
             .collapsible(false)

@@ -90,6 +90,7 @@ pub(super) fn close_tab(layout: &mut WindowLayout, index: usize) {
 
 impl ChatWindow {
     pub(super) fn open_prompt(&mut self, kind: PromptKind, cx: &mut Context<Self>) {
+        self.menu = None;
         let colors = self.input_colors();
         let initial = match kind {
             PromptKind::RenameTab(index) => self
@@ -244,6 +245,7 @@ impl ChatWindow {
         self.session.save_layout();
         self.focus_input = true;
         self.sync_views(cx);
+        self.emote_picker_layout_changed(cx);
         cx.notify();
     }
 
