@@ -43,6 +43,7 @@ SolidCompression=yes
 WizardStyle=modern
 UsePreviousTasks=no
 UninstallDisplayIcon={app}\{#MyAppExeName}
+SetupIconFile=..\resources\icon.ico
 RestartIfNeededByRun=no
 
 [Languages]
