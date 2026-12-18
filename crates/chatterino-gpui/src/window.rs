@@ -1,6 +1,7 @@
 //! The main window: the tab bar, the selected tab's splits and their chat.
 
 mod chat;
+mod chatter_list;
 mod dialogs;
 mod emote_picker;
 mod manage;

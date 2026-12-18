@@ -1,6 +1,7 @@
 //! Dialogs in windows of their own, as the egui renderer's
 //! `popup_viewport` windows (`UserInfoPopup` and the others are
-//! top-level windows in C++): user cards and search popups so far.
+//! top-level windows in C++): user cards, search popups and chatter
+//! lists so far.
 //!
 //! The [`ChatWindow`] keeps every dialog's state. A dialog's window only
 //! has a thin root view that draws through it, so a dialog reads the
@@ -18,6 +19,7 @@ use gpui::{
 use chatterino_core::layout::SplitId;
 
 use super::ChatWindow;
+use super::chatter_list::ChatterListDialog;
 use super::search::SearchDialog;
 use super::user_card::CardDialog;
 use crate::message::theme_color;
@@ -26,6 +28,7 @@ use crate::message::theme_color;
 pub(super) enum Dialog {
     UserCard(Box<CardDialog>),
     Search(Box<SearchDialog>),
+    ChatterList(Box<ChatterListDialog>),
 }
 
 impl Dialog {
@@ -33,6 +36,7 @@ impl Dialog {
         match self {
             Self::UserCard(card) => card.title(),
             Self::Search(search) => search.title(),
+            Self::ChatterList(list) => list.title(),
         }
     }
 }
@@ -243,6 +247,7 @@ impl ChatWindow {
     /// Applies what finished loading for the dialogs. Called every tick.
     pub(super) fn tick_dialogs(&mut self, cx: &mut Context<Self>) {
         self.poll_user_cards(cx);
+        self.poll_chatter_lists();
         // Each window's title follows its dialog's.
         for open in self.dialogs.open.values_mut() {
             let title = open.dialog.title();
@@ -265,11 +270,13 @@ impl ChatWindow {
         let kind = match self.dialogs.open.get(&id).map(|open| &open.dialog) {
             Some(Dialog::UserCard(_)) => DialogKind::UserCard,
             Some(Dialog::Search(_)) => DialogKind::Search,
+            Some(Dialog::ChatterList(_)) => DialogKind::ChatterList,
             None => return None,
         };
         Some(match kind {
             DialogKind::UserCard => self.render_user_card(id, window, cx),
             DialogKind::Search => self.render_search(id, window, cx),
+            DialogKind::ChatterList => self.render_chatter_list(id, window, cx),
         })
     }
 
@@ -282,7 +289,7 @@ impl ChatWindow {
                 cx.notify();
                 close
             }
-            Some(Dialog::Search(_)) | None => true,
+            Some(Dialog::Search(_) | Dialog::ChatterList(_)) | None => true,
         }
     }
 
@@ -293,7 +300,7 @@ impl ChatWindow {
             .get(&chatterino_settings::keys::AUTO_CLOSE_USER_POPUP);
         match self.dialogs.get_mut(id) {
             Some(Dialog::UserCard(card)) => auto_close && card.closes_on_focus_loss(),
-            Some(Dialog::Search(_)) | None => false,
+            Some(Dialog::Search(_) | Dialog::ChatterList(_)) | None => false,
         }
     }
 }
@@ -302,6 +309,7 @@ impl ChatWindow {
 enum DialogKind {
     UserCard,
     Search,
+    ChatterList,
 }
 
 /// A tooltip with one line of text.

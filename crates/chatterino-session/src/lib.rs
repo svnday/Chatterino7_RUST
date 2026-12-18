@@ -6,6 +6,7 @@
 
 pub mod accounts;
 mod chat_options;
+pub mod chatter_list;
 pub mod commands;
 pub mod emotes;
 mod repaint;

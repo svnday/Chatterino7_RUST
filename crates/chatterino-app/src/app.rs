@@ -1624,24 +1624,8 @@ impl ChatterinoApp {
         else {
             return;
         };
-        let Some(channel) = self.session.state.channel(&name) else {
+        let Some(request) = crate::chatter_list::Request::new(&self.session, &name, split) else {
             return;
-        };
-        let Some(room_id) = channel.room_state.room_id.clone() else {
-            return;
-        };
-        let request = crate::chatter_list::Request {
-            channel: name,
-            room_id,
-            my_user_id: self
-                .session
-                .account
-                .as_ref()
-                .map(|a| a.user_id.clone())
-                .unwrap_or_default(),
-            is_broadcaster: channel.is_broadcaster(),
-            has_mod_rights: channel.has_mod_rights(),
-            split,
         };
         self.chatter_lists.open(
             &self.session.runtime,
