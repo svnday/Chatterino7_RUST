@@ -26,6 +26,8 @@ pub enum WindowAction {
     NewSplit,
     /// `moveTab`: `next`, `previous` or an index.
     MoveTab(Option<String>),
+    /// `setTabVisibility`: `on`, `off`, `toggle` or `liveOnly`.
+    SetTabVisibility(Option<String>),
     /// `toggleLocalR9K`: show or hide similar messages.
     ToggleLocalR9K,
     /// `changeMultichannelContext`: `next`, `prev` or an index; `None`
@@ -73,6 +75,7 @@ pub fn load(hotkeys: &Hotkeys) -> Vec<Hotkey> {
                     | "removeTab"
                     | "newSplit"
                     | "moveTab"
+                    | "setTabVisibility"
             ),
             Category::Split => {
                 matches!(
@@ -98,6 +101,9 @@ fn action_of(hotkey: &Hotkey) -> Option<WindowAction> {
         "selectTabHistoryForward" => Some(WindowAction::HistoryForward),
         "toggleLocalR9K" => Some(WindowAction::ToggleLocalR9K),
         "newTab" => Some(WindowAction::NewTab),
+        "setTabVisibility" => Some(WindowAction::SetTabVisibility(
+            hotkey.arguments.first().cloned(),
+        )),
         "removeTab" => Some(WindowAction::RemoveTab),
         "newSplit" => Some(WindowAction::NewSplit),
         "moveTab" => Some(WindowAction::MoveTab(hotkey.arguments.first().cloned())),
