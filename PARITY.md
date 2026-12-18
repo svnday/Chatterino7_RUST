@@ -15,10 +15,7 @@ Status: ✅ done · 🟡 partial · ⚠️ built but deviates from C++ (must fix
 
 ## Visual reference
 
-![Chatterino 2.5.6 with several channels](docs/rust-port/chatterino-2.5.6-reference.png)
-
-Chatterino 2.5.6 (from Julian), the look the Rust app has to match. Top to
-bottom:
+The look of Chatterino 2.5.6 that the Rust app has to match. Top to bottom:
 
 - **Custom title bar**: "Chatterino 2.5.6", the account switcher (current
   login), the settings gear, and the window buttons.
