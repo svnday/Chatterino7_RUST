@@ -76,6 +76,8 @@ pub struct RoomModePrompt {
     mode: RoomMode,
     seconds: i32,
     time: String,
+    /// Frames shown; the field takes focus on the first ones.
+    frames: u8,
 }
 
 /// Draws the menu's entries; returns the one clicked.
@@ -107,6 +109,7 @@ impl ChatterinoApp {
                     mode,
                     seconds: 10,
                     time: "15m".to_owned(),
+                    frames: 0,
                 });
             }
         }
@@ -126,16 +129,36 @@ impl ChatterinoApp {
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
-                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                // Taken here so the split, popups and dialogs below don't
+                // also act on them.
+                let enter =
+                    ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                let escape =
+                    ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                let first = prompt.frames < 3;
+                prompt.frames = prompt.frames.saturating_add(1);
                 if prompt.mode == RoomMode::Slow {
                     ui.label("Seconds:");
                     let response = ui.add(egui::DragValue::new(&mut prompt.seconds).range(0..=500));
-                    response.request_focus();
+                    if first {
+                        response.request_focus();
+                    }
                 } else {
                     ui.label("Time:");
-                    let response = ui.text_edit_singleline(&mut prompt.time);
-                    response.request_focus();
+                    let output = egui::TextEdit::singleline(&mut prompt.time).show(ui);
+                    if first {
+                        // QInputDialog selects the default text, so typing
+                        // replaces it.
+                        output.response.request_focus();
+                        let mut state = output.state;
+                        state
+                            .cursor
+                            .set_char_range(Some(egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(0),
+                                egui::text::CCursor::new(prompt.time.chars().count()),
+                            )));
+                        state.store(ui.ctx(), output.response.id);
+                    }
                 }
                 ui.horizontal(|ui| {
                     if ui.button("OK").clicked() || enter {
@@ -150,6 +173,10 @@ impl ChatterinoApp {
             return;
         };
         let prompt = self.room_mode_prompt.take().expect("open");
+        // Back to the split's input, as after Qt's modal dialog.
+        if let Some(input) = self.inputs.get(&prompt.split) {
+            input.focus(ctx);
+        }
         if ok {
             let command = if prompt.mode == RoomMode::Slow {
                 format!("/slow {}", prompt.seconds)

@@ -3204,7 +3204,11 @@ impl eframe::App for ChatterinoApp {
         self.user_cards.set_header_options(header_options);
         let hidden = crate::chat_view::HiddenMessages {
             moderated: self.settings.get(&keys::HIDE_MODERATED),
-            moderation_actions: self.settings.get(&keys::HIDE_MODERATION_ACTIONS),
+            // Streamer mode's "Hide moderation actions" (only "Enabled"
+            // counts: detecting streaming software isn't ported).
+            moderation_actions: self.settings.get(&keys::HIDE_MODERATION_ACTIONS)
+                || (self.settings.get(&keys::ENABLE_STREAMER_MODE) == StreamerModeSetting::Enabled
+                    && self.settings.get(&keys::STREAMER_MODE_HIDE_MOD_ACTIONS)),
         };
         self.chat_view.set_hidden_messages(hidden);
         self.search_popups.set_hidden_messages(hidden);

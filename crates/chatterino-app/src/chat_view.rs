@@ -802,6 +802,11 @@ impl ChatView {
         if hidden != self.hidden {
             self.hidden = hidden;
             self.splits.clear();
+            // Hidden messages have height 0 in the indexes, which would
+            // keep some of them from being laid out again.
+            for view in self.views.values_mut() {
+                view.index.forget_heights();
+            }
         }
     }
 
