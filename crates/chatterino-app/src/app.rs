@@ -1,5 +1,6 @@
 mod commands;
 mod notebook;
+mod pinned_banner;
 mod room_modes;
 mod split_menu;
 mod windows;
@@ -352,6 +353,8 @@ pub struct ChatterinoApp {
     channel_dialog: Option<ChannelDialog>,
     /// Asking for slow mode seconds or the followers only time.
     room_mode_prompt: Option<room_modes::RoomModePrompt>,
+    /// Each split's `PinnedMessageWidget`.
+    pinned_banners: HashMap<SplitId, chatterino_core::pinned::PinnedBanner>,
     dragging: Option<ResizeHandle>,
     split_drag: Option<SplitDrag>,
     /// Every setting, saved in `settings.json` next to the layout.
@@ -571,6 +574,7 @@ impl ChatterinoApp {
             focused: None,
             channel_dialog: None,
             room_mode_prompt: None,
+            pinned_banners: HashMap::new(),
             dragging: None,
             split_drag: None,
             settings,
@@ -1356,6 +1360,7 @@ impl ChatterinoApp {
             .map(|s| s.id)
             .collect();
         self.inputs.retain(|id, _| live.contains(id));
+        self.pinned_banners.retain(|id, _| live.contains(id));
         self.chat_view.retain(&live);
     }
 
@@ -2718,6 +2723,14 @@ impl ChatterinoApp {
         // Header (`SplitHeader`): title centered; room modes, the menu and
         // the add-split button on the right.
         let header = egui::Rect::from_min_size(rect.min, vec2(rect.width(), HEADER_HEIGHT));
+        // `pinButton_` and `PinnedMessageWidget`: whether the banner shows.
+        let pin_banner = (split.kind == "twitch")
+            .then(|| {
+                channel_name
+                    .as_deref()
+                    .map(|name| self.update_pinned_banner(id, name))
+            })
+            .flatten();
         let channel = channel_name.as_deref().and_then(|c| self.state.channel(c));
         // SplitHeader::updateChannelText
         let (title, tooltip) = channel.map_or_else(
@@ -2863,6 +2876,11 @@ impl ChatterinoApp {
                 moderation_click = Some(false);
             }
         }
+        // `pinButton_`: the channel has a pinned message.
+        let pin_toggled = match (pin_banner, channel_name.as_deref()) {
+            (Some(shown), Some(name)) => self.pin_button_ui(&mut header_ui, name, shown),
+            _ => false,
+        };
         title_response.context_menu(|ui| {
             if let Some(a) = split_menu::menu_ui(ui, &self.split_menu_entries(&split)) {
                 menu = Some(a);
@@ -2891,6 +2909,9 @@ impl ChatterinoApp {
         }
         if let (Some(mode), Some(name)) = (room_mode, channel_name.as_deref()) {
             self.room_mode_picked(id, name, mode);
+        }
+        if pin_toggled && let Some(banner) = self.pinned_banners.get_mut(&id) {
+            banner.toggle();
         }
         // The moderation button: a left click toggles moderation mode, or
         // opens the settings first when there are no buttons yet; other
@@ -3012,6 +3033,17 @@ impl ChatterinoApp {
             }
             None => {}
         }
+
+        // `PinnedMessageWidget`, between the header and the messages.
+        let body_top = if split.kind == "twitch" {
+            let area = egui::Rect::from_min_max(
+                egui::pos2(rect.min.x, body_top),
+                egui::pos2(rect.max.x, rect.max.y - input_height),
+            );
+            body_top + self.pinned_banner_ui(ui, id, &name, area)
+        } else {
+            body_top
+        };
 
         // Messages.
         let chat_rect = egui::Rect::from_min_max(
