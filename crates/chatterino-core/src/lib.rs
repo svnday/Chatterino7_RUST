@@ -36,6 +36,7 @@ pub mod own_emotes;
 pub mod paths;
 pub mod pause;
 pub mod personal_emotes;
+pub mod popup_window;
 pub mod quick_switcher;
 pub mod recent_messages;
 pub mod search;

@@ -46,6 +46,8 @@ pub enum CardAction {
     Command { channel: String, text: String },
     /// `SplitInput::setWhisperTarget`.
     Whisper { split: SplitId, user: String },
+    /// "Open channel in a new popup window" in the avatar's menu.
+    OpenChannelInPopup(String),
     /// "Open channel in a new tab" in the avatar's menu.
     OpenChannelInTab(String),
     /// "Ignore highlights" toggled.
@@ -730,6 +732,12 @@ fn card_ui(
                 }
                 if ui.button("Copy avatar link").clicked() {
                     ui.ctx().copy_text(url);
+                    ui.close();
+                }
+                if ui.button("Open channel in a new popup window").clicked() {
+                    actions.push(CardAction::OpenChannelInPopup(
+                        card.user_name.to_lowercase(),
+                    ));
                     ui.close();
                 }
                 if ui.button("Open channel in a new tab").clicked() {

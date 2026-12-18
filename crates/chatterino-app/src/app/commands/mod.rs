@@ -59,6 +59,7 @@ pub fn register_builtins(commands: &mut Commands) {
     commands.register("/chatters", twitch::chatters);
     commands.register("/mods", technorino::get_moderators);
     commands.register("/popout", misc::popout);
+    commands.register("/popup", misc::popup);
     commands.register("/clearmessages", misc::clearmessages);
     commands.register("/openurl", misc::open_url);
     commands.register("/raw", misc::send_raw_message);
