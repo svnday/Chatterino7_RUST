@@ -118,16 +118,16 @@ const ATTRIBUTIONS: &[&str] = &[
     "<a href=\"https://freesound.org/people/yfjesse/sounds/235911/\">Notification Sound</a> by <a href=\"https://freesound.org/people/yfjesse/\">freesound.org/people/yfjesse</a>",
 ];
 
-/// `Version::buildString`: "Chatterino 0.1.0 (commit abc1234) built with
+/// `Version::buildString`: "Rusterino 0.1.0 (commit abc1234) built with
 /// rustc 1.x".
 pub fn build_string() -> String {
-    let mut s = format!("Chatterino Rust {}", env!("CARGO_PKG_VERSION"));
+    let mut s = format!("Rusterino {}", env!("CARGO_PKG_VERSION"));
     if cfg!(debug_assertions) {
         s.push_str(" DEBUG");
     }
     let hash = env!("CHATTERINO_GIT_HASH");
     s.push_str(&format!(
-        " (commit <a href=\"https://github.com/svnday/Chatterino7_RustRebuild/commit/{hash}\">{hash}</a>"
+        " (commit <a href=\"https://github.com/svnday/rusterino/commit/{hash}\">{hash}</a>"
     ));
     s.push_str(if env!("CHATTERINO_GIT_MODIFIED") == "1" {
         " modified)"
@@ -274,6 +274,27 @@ impl AboutPage {
                     for line in s.split('\n') {
                         view::rich_label(ui, line, egui::Color32::WHITE);
                     }
+                                    // Not in C++ (it only has the tab bar button): the
+                    // updater's state, and a way to look again.
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let snap = crate::updates::snapshot();
+                        let text = crate::updates::status_text(&snap);
+                        if !text.is_empty() {
+                            ui.label(text.replace("\n\n", " "));
+                        }
+                        if snap.status == crate::updates::Status::UpdateAvailable {
+                            if ui.link("Install").clicked() {
+                                crate::updates::install();
+                            }
+                        } else if !matches!(
+                            snap.status,
+                            crate::updates::Status::Searching | crate::updates::Status::Downloading
+                        ) && ui.link("Check for updates").clicked()
+                        {
+                            crate::updates::recheck();
+                        }
+                    });
                 });
 
                 group(ui, "About Chatterino...", |ui| {
@@ -337,7 +358,7 @@ impl AboutPage {
         if let Some(i) = self.license {
             let (name, _, text) = LICENSES[i];
             let mut open = true;
-            egui::Window::new(format!("Chatterino - License for {name}"))
+            egui::Window::new(format!("Rusterino - License for {name}"))
                 .id(egui::Id::unique("about-license"))
                 .open(&mut open)
                 .default_size([500.0, 400.0])
@@ -424,7 +445,7 @@ mod tests {
 
     #[test]
     fn build_string_names_commit() {
-        assert!(build_string().starts_with("Chatterino Rust "));
+        assert!(build_string().starts_with("Rusterino "));
         assert!(build_string().contains("(commit <a href="));
         assert!(running_string().starts_with("Running on "));
     }

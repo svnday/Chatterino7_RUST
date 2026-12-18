@@ -84,7 +84,7 @@ pub fn install(crash_dir: PathBuf) {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let report = format!(
-            "Chatterino {} crashed\n{info}\n\nBacktrace:\n{}\n",
+            "Rusterino {} crashed\n{info}\n\nBacktrace:\n{}\n",
             env!("CARGO_PKG_VERSION"),
             std::backtrace::Backtrace::force_capture()
         );
@@ -167,7 +167,7 @@ impl LastRunCrashDialog {
     pub fn new(crash_dir: &Path) -> Self {
         let title = MESSAGES[fastrand::usize(..MESSAGES.len())];
         Self {
-            title: format!("Chatterino - {title}"),
+            title: format!("Rusterino - {title}"),
             reports: crash_dir.join("reports"),
         }
     }
@@ -183,7 +183,7 @@ impl LastRunCrashDialog {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.label("Chatterino unexpectedly crashed and restarted.");
+                ui.label("Rusterino unexpectedly crashed and restarted.");
                 ui.label(
                     egui::RichText::new("You can disable automatic restarts in the settings.")
                         .italics(),
@@ -201,7 +201,7 @@ impl LastRunCrashDialog {
                     ui.label("Please");
                     ui.hyperlink_to(
                         "report the crash",
-                        "https://github.com/svnday/Chatterino7_RustRebuild/issues/new",
+                        "https://github.com/svnday/rusterino/issues/new",
                     );
                     ui.label("so it can be prevented in the future.");
                 });
