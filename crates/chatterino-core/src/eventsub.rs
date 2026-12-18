@@ -9,14 +9,14 @@
 //! `Connection.cpp` (`onChannelModerate`, `hideDeletionActions`) and the
 //! subscriptions made in `TwitchChannel::refreshPubSub`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use chatterino_helix::SubscriptionRequest;
 use chrono::{DateTime, Local, Utc};
 use serde_json::Value;
 
 use crate::moderation::ModerationOptions;
-use crate::{Channel, Message, format_duration};
+use crate::{Channel, Message, Rgb, Word, WordAction, format_duration};
 
 /// The subscriptions `TwitchChannel::refreshPubSub` keeps for a channel.
 /// Moderators get moderation actions; everyone else gets the AutoMod
@@ -39,7 +39,13 @@ pub fn channel_subscriptions(
         ]),
     };
     if is_mod {
-        vec![make("channel.moderate", "2", "moderator_user_id")]
+        vec![
+            make("channel.moderate", "2", "moderator_user_id"),
+            make("automod.message.hold", "2", "moderator_user_id"),
+            make("automod.message.update", "2", "moderator_user_id"),
+            make("channel.suspicious_user.message", "1", "moderator_user_id"),
+            make("channel.suspicious_user.update", "1", "moderator_user_id"),
+        ]
     } else {
         vec![
             make("channel.chat.user_message_hold", "1", "user_id"),
@@ -49,25 +55,68 @@ pub fn channel_subscriptions(
 }
 
 /// Builds a system line from parts the way `emplaceSystemTextAndUpdate`
-/// does: each part is followed by a space unless glued to the next.
-#[derive(Default)]
-struct Line {
+/// and `appendUser` do: the words to draw, and the message text (which
+/// names users by login, as C++ does).
+struct Line<'a> {
+    words: Vec<Word>,
     text: String,
+    colors: &'a HashMap<String, Rgb>,
 }
 
-impl Line {
-    fn word(&mut self, word: &str) -> &mut Self {
+impl<'a> Line<'a> {
+    fn new(colors: &'a HashMap<String, Rgb>) -> Self {
+        Self {
+            words: Vec::new(),
+            text: String::new(),
+            colors,
+        }
+    }
+
+    fn space(&mut self) {
         if !self.text.is_empty() && !self.text.ends_with(' ') {
             self.text.push(' ');
         }
+    }
+
+    fn word(&mut self, word: &str) -> &mut Self {
+        self.space();
         self.text.push_str(word);
+        self.words.push(Word::Text(word.to_owned()));
         self
     }
 
     /// Appends without a space before (punctuation after a name).
     fn glue(&mut self, word: &str) -> &mut Self {
         self.text.push_str(word);
+        match self.words.last_mut() {
+            Some(Word::Text(t)) => t.push_str(word),
+            Some(Word::Mention { trailing_space, .. }) => {
+                *trailing_space = false;
+                self.words.push(Word::Text(word.to_owned()));
+            }
+            _ => self.words.push(Word::Text(word.to_owned())),
+        }
         self
+    }
+
+    /// `EventSubMessageBuilder::appendUser`.
+    fn user(&mut self, name: &str, login: &str) -> &mut Self {
+        self.space();
+        self.text.push_str(login);
+        self.words.push(Word::Mention {
+            text: name.to_owned(),
+            login: login.to_owned(),
+            color: self.colors.get(login).copied(),
+            text_fallback: false,
+            trailing_space: true,
+        });
+        self
+    }
+
+    fn message(self, time: DateTime<Local>) -> Message {
+        let mut msg = system(&self.text, time);
+        msg.words = self.words;
+        msg
     }
 }
 
@@ -75,14 +124,16 @@ fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
-/// `appendUser`: the display name (`MentionElement`).
-fn user(v: &Value, prefix: &str) -> String {
+/// A user's display name and login from `<prefix>name` / `<prefix>login`.
+fn user(v: &Value, prefix: &str) -> (String, String) {
+    let login = str_of(v, &format!("{prefix}login")).to_owned();
     let name = str_of(v, &format!("{prefix}name"));
-    if name.is_empty() {
-        str_of(v, &format!("{prefix}login")).to_owned()
+    let name = if name.is_empty() {
+        login.clone()
     } else {
         name.to_owned()
-    }
+    };
+    (name, login)
 }
 
 fn system(text: &str, time: DateTime<Local>) -> Message {
@@ -98,6 +149,18 @@ pub fn clear_chat_message(actor: &str, count: u32, time: DateTime<Local>) -> Mes
         text.push_str(&format!(" ({count} times)"));
     }
     let mut msg = system(&text, time);
+    // MentionElement(actor, actor, System, System): no user color.
+    if let Some(Word::Text(first)) = msg.words.first().cloned()
+        && first == actor
+    {
+        msg.words[0] = Word::Mention {
+            text: actor.to_owned(),
+            login: actor.to_owned(),
+            color: None,
+            text_fallback: false,
+            trailing_space: true,
+        };
+    }
     msg.clear_chat = true;
     msg.moderation_action = true;
     msg.pubsub = true;
@@ -124,6 +187,7 @@ pub fn moderate(
     event: &Value,
     time: DateTime<Utc>,
     options: &ModerationOptions,
+    colors: &HashMap<String, Rgb>,
 ) -> ModerateOutcome {
     let time = time.with_timezone(&Local);
     let action = str_of(event, "action");
@@ -143,7 +207,7 @@ pub fn moderate(
     };
     let data = event.get(field).cloned().unwrap_or(Value::Null);
     let target = user(&data, "user_");
-    let target_login = str_of(&data, "user_login").to_owned();
+    let target_login = target.1.clone();
     let reason = str_of(&data, "reason");
 
     // handleModerateMessage: clear, timeouts and bans always show.
@@ -156,29 +220,31 @@ pub fn moderate(
             ));
         }
         "timeout" | "shared_chat_timeout" | "ban" | "shared_chat_ban" => {
-            let mut line = Line::default();
+            let mut line = Line::new(colors);
             if action.ends_with("timeout") {
                 let expires = DateTime::parse_from_rfc3339(str_of(&data, "expires_at"))
                     .map_or(time.with_timezone(&Utc), |t| t.with_timezone(&Utc));
                 let secs = (expires - time.with_timezone(&Utc)).num_milliseconds() as f64 / 1000.0;
                 let secs = secs.round().max(0.0) as u64;
-                line.word(&moderator)
+                line.user(&moderator.0, &moderator.1)
                     .word("timed out")
-                    .word(&target)
+                    .user(&target.0, &target.1)
                     .word("for")
                     .word(&format_duration(secs));
             } else {
-                line.word(&moderator).word("banned").word(&target);
+                line.user(&moderator.0, &moderator.1)
+                    .word("banned")
+                    .user(&target.0, &target.1);
             }
             if let Some(source) = &source {
-                line.word("in").word(source);
+                line.word("in").user(&source.0, &source.1);
             }
             if reason.is_empty() {
                 line.glue(".");
             } else {
                 line.glue(":").word(reason);
             }
-            let mut msg = system(&line.text, time);
+            let mut msg = line.message(time);
             msg.timeout = true;
             msg.moderation_action = true;
             msg.pubsub = true;
@@ -193,11 +259,11 @@ pub fn moderate(
         return ModerateOutcome::Nothing;
     }
 
-    let mut line = Line::default();
+    let mut line = Line::new(colors);
     let mut moderation_action = false;
     let mut untimeout = false;
-    let mode = |line: &mut Line, mode: &str, on: bool, duration: Option<String>| {
-        line.word(&moderator)
+    let mode = |line: &mut Line<'_>, mode: &str, on: bool, duration: Option<String>| {
+        line.user(&moderator.0, &moderator.1)
             .word("turned")
             .word(if on { "on" } else { "off" })
             .word(mode)
@@ -208,20 +274,22 @@ pub fn moderate(
     };
     match action {
         "vip" => {
-            line.word(&moderator)
+            line.user(&moderator.0, &moderator.1)
                 .word("has added")
-                .word(&target)
+                .user(&target.0, &target.1)
                 .word("as a VIP of this channel.");
         }
         "unvip" => {
-            line.word(&moderator)
+            line.user(&moderator.0, &moderator.1)
                 .word("has removed")
-                .word(&target)
+                .user(&target.0, &target.1)
                 .word("as a VIP of this channel.");
         }
         "warn" => {
             moderation_action = true;
-            line.word(&moderator).word("has warned").word(&target);
+            line.user(&moderator.0, &moderator.1)
+                .word("has warned")
+                .user(&target.0, &target.1);
             let mut reasons: Vec<&str> = Vec::new();
             if !reason.is_empty() {
                 reasons.push(reason);
@@ -248,19 +316,21 @@ pub fn moderate(
             } else {
                 "untimedout"
             };
-            line.word(&moderator).word(verb).word(&target);
+            line.user(&moderator.0, &moderator.1)
+                .word(verb)
+                .user(&target.0, &target.1);
             if let Some(source) = &source {
-                line.word("in").word(source);
+                line.word("in").user(&source.0, &source.1);
             }
             line.glue(".");
         }
         "delete" | "shared_chat_delete" => {
             moderation_action = true;
-            line.word(&moderator)
+            line.user(&moderator.0, &moderator.1)
                 .word("deleted message from")
-                .word(&target);
+                .user(&target.0, &target.1);
             if let Some(source) = &source {
-                line.word("in").word(source);
+                line.word("in").user(&source.0, &source.1);
             }
             line.word("saying:");
             let body = str_of(&data, "message_body");
@@ -304,7 +374,7 @@ pub fn moderate(
                 .and_then(Value::as_array)
                 .map(|t| t.iter().filter_map(Value::as_str).collect())
                 .unwrap_or_default();
-            line.word(&moderator)
+            line.user(&moderator.0, &moderator.1)
                 .word(if str_of(&data, "action") == "add" {
                     "added"
                 } else {
@@ -320,25 +390,25 @@ pub fn moderate(
                 .word("on AutoMod.");
         }
         "mod" | "unmod" => {
-            line.word(&moderator)
+            line.user(&moderator.0, &moderator.1)
                 .word(if action == "mod" {
                     "modded"
                 } else {
                     "unmodded"
                 })
-                .word(&target)
+                .user(&target.0, &target.1)
                 .glue(".");
         }
         "raid" => {
-            line.word(&moderator)
+            line.user(&moderator.0, &moderator.1)
                 .word("initiated a raid to")
-                .word(&target)
+                .user(&target.0, &target.1)
                 .glue(".");
         }
         "unraid" => {
-            line.word(&moderator)
+            line.user(&moderator.0, &moderator.1)
                 .word("canceled the raid to")
-                .word(&target)
+                .user(&target.0, &target.1)
                 .glue(".");
         }
         "approve_unban_request" | "deny_unban_request" => {
@@ -347,10 +417,10 @@ pub fn moderate(
                 .get("is_approved")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            line.word(&moderator)
+            line.user(&moderator.0, &moderator.1)
                 .word(if approved { "approved" } else { "denied" })
                 .word("the unban request from")
-                .word(&target);
+                .user(&target.0, &target.1);
             let message = str_of(&data, "moderator_message");
             if message.is_empty() {
                 line.glue(".");
@@ -363,7 +433,7 @@ pub fn moderate(
             return ModerateOutcome::Nothing;
         }
     }
-    let mut msg = system(&line.text, time);
+    let mut msg = line.message(time);
     msg.moderation_action = moderation_action;
     msg.untimeout = untimeout;
     msg.pubsub = untimeout;
@@ -415,7 +485,297 @@ pub fn user_message_notice(kind: &str, event: &Value, time: DateTime<Utc>) -> Op
     Some(msg)
 }
 
+/// `stringifyAutomodReason`.
+fn automod_reason(event: &Value, message: &str, hide_terms: bool) -> String {
+    match str_of(event, "reason") {
+        "automod" => {
+            let automod = &event["automod"];
+            format!(
+                "{} level {}",
+                str_of(automod, "category"),
+                automod.get("level").and_then(Value::as_i64).unwrap_or(0)
+            )
+        }
+        "blocked_term" => {
+            let chars: Vec<char> = message.chars().collect();
+            // Deduped case-insensitively, empty terms dropped (a blocked
+            // emote can hit an empty range, a Twitch bug).
+            let mut hit: Vec<String> = Vec::new();
+            let terms = event["blocked_term"]["terms_found"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            for term in &terms {
+                let boundary = &term["boundary"];
+                let start = boundary["start_pos"].as_u64().unwrap_or(0) as usize;
+                let end = (boundary["end_pos"].as_u64().unwrap_or(0) as usize + 1).min(chars.len());
+                if start >= end {
+                    continue;
+                }
+                let text: String = chars[start..end].iter().collect();
+                if !hit.iter().any(|h| h.to_lowercase() == text.to_lowercase()) {
+                    hit.push(text);
+                }
+            }
+            if hit.is_empty() {
+                return "blocked term usage".to_owned();
+            }
+            hit.sort_by_key(|h| h.to_lowercase());
+            let mut out = if hit.len() == 1 {
+                "matches 1 blocked term".to_owned()
+            } else {
+                format!("matches {} blocked terms", hit.len())
+            };
+            if hide_terms {
+                return out;
+            }
+            out.push_str(" \"");
+            out.push_str(&hit.join("\", \""));
+            out.push('"');
+            out
+        }
+        other => other.replace('_', " "),
+    }
+}
+
+/// `localizedDisplayName` with the default `usernameDisplayMode`
+/// (username and localized name): `login(Name)` for localized names.
+fn localized_display_name(login: &str, name: &str) -> String {
+    if name.is_empty() || name.eq_ignore_ascii_case(login) {
+        if name.is_empty() {
+            login.to_owned()
+        } else {
+            name.to_owned()
+        }
+    } else {
+        format!("{login}({name})")
+    }
+}
+
+/// A line headed by AutoMod's blue bold name, like `makeAutomodHoldMessage`
+/// and `makeSuspiciousUserMessage` build.
+fn automod_style(name: &str, text: &str, time: DateTime<Local>) -> Message {
+    let mut msg = system(text, time);
+    msg.kind = crate::MessageKind::Chat;
+    msg.display_name = name.to_owned();
+    // QColor(0, 0, 255)
+    msg.name_color = [0, 0, 255];
+    msg.words.clear();
+    msg
+}
+
+fn text_words(text: &str) -> impl Iterator<Item = Word> + '_ {
+    text.split(' ')
+        .filter(|w| !w.is_empty())
+        .map(|w| Word::Text(w.to_owned()))
+}
+
+/// The second line both AutoMod and suspicious-user messages end with:
+/// `#channel`, timestamp, then the user's name and message.
+fn held_message_tail(
+    msg: &mut Message,
+    channel: &str,
+    time: DateTime<Local>,
+    name: &str,
+    login: &str,
+    text: &str,
+    colors: &HashMap<String, Rgb>,
+) {
+    msg.words.push(Word::LineBreak);
+    msg.words.push(Word::ChannelName(channel.to_owned()));
+    msg.words.push(Word::Timestamp(time));
+    msg.words.push(Word::Mention {
+        text: format!("{name}:"),
+        login: login.to_owned(),
+        color: colors.get(login).copied(),
+        text_fallback: true,
+        trailing_space: true,
+    });
+    msg.words.extend(text_words(text));
+}
+
+/// `makeAutomodHoldMessage`: the held message with Allow and Deny.
+pub fn automod_hold_message(
+    event: &Value,
+    time: DateTime<Utc>,
+    colors: &HashMap<String, Rgb>,
+    hide_blocked_terms: bool,
+) -> Message {
+    let time = time.with_timezone(&Local);
+    let id = str_of(event, "message_id");
+    let text = str_of(&event["message"], "text");
+    let login = str_of(event, "user_login");
+    let display = localized_display_name(login, str_of(event, "user_name"));
+    let reason = automod_reason(event, text, hide_blocked_terms);
+    let header = format!("Held a message for reason: {reason}. Allow will post it in chat.");
+    let mut msg = automod_style(
+        "AutoMod",
+        &format!("AutoMod: {header} Allow Deny {display}: {text}"),
+        time,
+    );
+    msg.id = Some(format!("automod_{id}"));
+    msg.channel = str_of(event, "broadcaster_user_login").to_owned();
+    msg.sender_login = Some(login.to_owned());
+    msg.moderation_action = true;
+    msg.pubsub = true;
+    msg.words.extend(text_words(&header));
+    msg.words.push(Word::Button {
+        text: "Allow".to_owned(),
+        color: [0, 255, 0],
+        action: WordAction::AutoModAllow(id.to_owned()),
+    });
+    msg.words.push(Word::Button {
+        text: "Deny".to_owned(),
+        color: [255, 0, 0],
+        action: WordAction::AutoModDeny(id.to_owned()),
+    });
+    let channel = msg.channel.clone();
+    held_message_tail(&mut msg, &channel, time, &display, login, text, colors);
+    msg
+}
+
+/// `makeSuspiciousUserMessage`; `None` unless the user is restricted
+/// (monitored users' messages come over IRC).
+pub fn suspicious_user_message(
+    event: &Value,
+    time: DateTime<Utc>,
+    colors: &HashMap<String, Rgb>,
+) -> Option<Message> {
+    if str_of(event, "low_trust_status") != "restricted" {
+        return None;
+    }
+    let time = time.with_timezone(&Local);
+    let mut header = "Restricted".to_owned();
+    let types: Vec<&str> = event["types"]
+        .as_array()
+        .map(|t| t.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if types.contains(&"ban_evader_detector") {
+        let evader = if str_of(event, "ban_evasion_evaluation") == "likely" {
+            "likely"
+        } else {
+            "possible"
+        };
+        header.push_str(&format!(". Detected as {evader} ban evader"));
+    }
+    if types.contains(&"shared_channel_ban") {
+        let n = event["shared_ban_channel_ids"]
+            .as_array()
+            .map_or(0, Vec::len);
+        header.push_str(&format!(". Banned in {n} shared channels"));
+    }
+    let (name, login) = user(event, "user_");
+    let text = str_of(&event["message"], "text");
+    let mut msg = automod_style(
+        "Suspicious User",
+        &format!("Suspicious User: {header} {name}: {text}"),
+        time,
+    );
+    msg.channel = str_of(event, "broadcaster_user_login").to_owned();
+    msg.sender_login = Some(login.clone());
+    msg.pubsub = true;
+    msg.words.extend(text_words(&header));
+    let channel = msg.channel.clone();
+    held_message_tail(&mut msg, &channel, time, &name, &login, text, colors);
+    Some(msg)
+}
+
+/// `makeSuspiciousUserUpdate`.
+pub fn suspicious_user_update(
+    event: &Value,
+    time: DateTime<Utc>,
+    colors: &HashMap<String, Rgb>,
+) -> Message {
+    let moderator = user(event, "moderator_user_");
+    let target = user(event, "user_");
+    let mut line = Line::new(colors);
+    line.user(&moderator.0, &moderator.1);
+    match str_of(event, "low_trust_status") {
+        "active_monitoring" => {
+            line.word("added")
+                .user(&target.0, &target.1)
+                .word("as a monitored suspicious chatter.");
+        }
+        "restricted" => {
+            line.word("added")
+                .user(&target.0, &target.1)
+                .word("as a restricted suspicious chatter.");
+        }
+        _ => {
+            line.word("removed")
+                .user(&target.0, &target.1)
+                .word("from the suspicious user list.");
+        }
+    }
+    let mut msg = line.message(time.with_timezone(&Local));
+    msg.moderation_action = true;
+    msg
+}
+
+impl crate::ChatState {
+    /// Routes an EventSub notification to its channel by
+    /// `broadcaster_user_login` (`Connection::on*`); AutoMod catches also
+    /// go to `/automod`.
+    pub fn apply_eventsub(&mut self, kind: &str, event: &Value, time: DateTime<Utc>) {
+        let login = str_of(event, "broadcaster_user_login").to_owned();
+        let options = self.moderation;
+        match kind {
+            "automod.message.hold" => {
+                let Some(channel) = self.channel_mut(&login) else {
+                    return;
+                };
+                let msg = automod_hold_message(
+                    event,
+                    time,
+                    &channel.user_colors,
+                    options.hide_blocked_term_text,
+                );
+                channel.push(msg.clone());
+                self.automod.push(msg);
+            }
+            // Grey out Allow/Deny once a mod acted.
+            "automod.message.update" => {
+                let id = format!("automod_{}", str_of(event, "message_id"));
+                if let Some(channel) = self.channel_mut(&login) {
+                    channel.disable_message(&id);
+                }
+                self.automod.disable_message(&id);
+            }
+            "channel.suspicious_user.message" => {
+                if let Some(channel) = self.channel_mut(&login)
+                    && let Some(msg) = suspicious_user_message(event, time, &channel.user_colors)
+                {
+                    channel.push(msg);
+                }
+            }
+            "channel.suspicious_user.update" => {
+                if let Some(channel) = self.channel_mut(&login) {
+                    let msg = suspicious_user_update(event, time, &channel.user_colors);
+                    channel.push(msg);
+                }
+            }
+            _ => match self.channel_mut(&login) {
+                Some(channel) => channel.apply_eventsub(kind, event, time, &options),
+                None => {
+                    tracing::debug!("{kind} event for broadcaster we're not interested in: {login}")
+                }
+            },
+        }
+    }
+}
+
 impl Channel {
+    /// `Channel::disableMessage`.
+    pub fn disable_message(&mut self, id: &str) {
+        if let Some(msg) = self
+            .messages
+            .iter_mut()
+            .find(|m| m.id.as_deref() == Some(id))
+        {
+            msg.disabled = true;
+        }
+    }
+
     /// Applies an EventSub notification for this channel.
     pub fn apply_eventsub(
         &mut self,
@@ -425,7 +785,7 @@ impl Channel {
         options: &ModerationOptions,
     ) {
         match kind {
-            "channel.moderate" => match moderate(event, time, options) {
+            "channel.moderate" => match moderate(event, time, options, &self.user_colors) {
                 ModerateOutcome::Message(msg) => self.push(msg),
                 ModerateOutcome::Timeout(msg) => {
                     self.add_or_replace_timeout(msg, options.stack_style)
@@ -466,11 +826,37 @@ mod tests {
             .with_timezone(&Utc)
     }
 
+    /// What the line shows: mentions by display name.
+    fn shown(msg: &Message) -> String {
+        let mut out = String::new();
+        for word in &msg.words {
+            let (text, space) = match word {
+                Word::Text(t) => (t.as_str(), true),
+                Word::Mention {
+                    text,
+                    trailing_space,
+                    ..
+                } => (text.as_str(), *trailing_space),
+                _ => continue,
+            };
+            out.push_str(text);
+            if space {
+                out.push(' ');
+            }
+        }
+        out.trim_end().to_owned()
+    }
+
     fn text(action: &str, data: &str) -> String {
-        match moderate(&event(action, data), now(), &ModerationOptions::default()) {
+        match moderate(
+            &event(action, data),
+            now(),
+            &ModerationOptions::default(),
+            &HashMap::new(),
+        ) {
             ModerateOutcome::Message(m)
             | ModerateOutcome::Timeout(m)
-            | ModerateOutcome::Clear(m) => m.text,
+            | ModerateOutcome::Clear(m) => shown(&m),
             ModerateOutcome::Nothing => String::new(),
         }
     }
@@ -511,10 +897,14 @@ mod tests {
         e["shared_chat_ban"] = e["ban"].clone();
         e["source_broadcaster_user_login"] = "forsen".into();
         e["source_broadcaster_user_name"] = "Forsen".into();
-        let ModerateOutcome::Timeout(m) = moderate(&e, now(), &ModerationOptions::default()) else {
+        let ModerateOutcome::Timeout(m) =
+            moderate(&e, now(), &ModerationOptions::default(), &HashMap::new())
+        else {
             panic!()
         };
-        assert_eq!(m.text, "ModGuy banned WEEB123 in Forsen.");
+        assert_eq!(shown(&m), "ModGuy banned WEEB123 in Forsen.");
+        assert_eq!(m.text, "modguy banned weeb123 in forsen.");
+        assert!(matches!(&m.words[0], Word::Mention { login, .. } if login == "modguy"));
     }
 
     #[test]
@@ -635,10 +1025,13 @@ mod tests {
             ..ModerationOptions::default()
         };
         let vip = event("vip", &format!("{{{USER}}}"));
-        assert_eq!(moderate(&vip, now(), &options), ModerateOutcome::Nothing);
+        assert_eq!(
+            moderate(&vip, now(), &options, &HashMap::new()),
+            ModerateOutcome::Nothing
+        );
         let ban = event("ban", &format!(r#"{{{USER},"reason":""}}"#));
         assert!(matches!(
-            moderate(&ban, now(), &options),
+            moderate(&ban, now(), &options, &HashMap::new()),
             ModerateOutcome::Timeout(_)
         ));
     }
@@ -663,7 +1056,7 @@ mod tests {
             Utc::now(),
             &ModerationOptions::default(),
         );
-        let texts: Vec<_> = channel.messages.iter().map(|m| m.text.clone()).collect();
+        let texts: Vec<_> = channel.messages.iter().map(shown).collect();
         assert_eq!(texts.len(), 2);
         assert!(
             texts[1].starts_with("ModGuy timed out WEEB123 for"),
@@ -716,12 +1109,148 @@ mod tests {
     #[test]
     fn subscriptions_follow_mod_status() {
         let mods = channel_subscriptions("11", "22", true);
-        assert_eq!(mods.len(), 1);
+        assert_eq!(mods.len(), 5);
+        assert_eq!(mods[1].subscription_type, "automod.message.hold");
+        assert_eq!(mods[4].subscription_type, "channel.suspicious_user.update");
         assert_eq!(mods[0].subscription_type, "channel.moderate");
         assert_eq!(mods[0].conditions["moderator_user_id"], "22");
         let users = channel_subscriptions("11", "22", false);
         assert_eq!(users[0].subscription_type, "channel.chat.user_message_hold");
         assert_eq!(users[1].conditions["user_id"], "22");
         assert!(channel_subscriptions("11", "", true).is_empty());
+    }
+
+    fn hold_event(reason: &str) -> Value {
+        serde_json::from_str(&format!(
+            r#"{{"broadcaster_user_login":"pajlada","user_login":"weeb123","user_name":"Weeb","message_id":"m1","message":{{"text":"bad Word here BAD","fragments":[]}},{reason}}}"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn automod_reasons() {
+        let e = hold_event(
+            r#""reason":"automod","automod":{"category":"swearing","level":4,"boundaries":[]},"blocked_term":null"#,
+        );
+        assert_eq!(automod_reason(&e, "x", false), "swearing level 4");
+        let e = hold_event(
+            r#""reason":"blocked_term","automod":null,"blocked_term":{"terms_found":[{"term_id":"1","boundary":{"start_pos":0,"end_pos":2}},{"term_id":"2","boundary":{"start_pos":14,"end_pos":16}},{"term_id":"3","boundary":{"start_pos":4,"end_pos":7}}]}"#,
+        );
+        let text = "bad Word here BAD";
+        assert_eq!(
+            automod_reason(&e, text, false),
+            r#"matches 2 blocked terms "bad", "Word""#
+        );
+        assert_eq!(automod_reason(&e, text, true), "matches 2 blocked terms");
+        let e = hold_event(r#""reason":"blocked_term","blocked_term":{"terms_found":[]}"#);
+        assert_eq!(automod_reason(&e, text, false), "blocked term usage");
+        let e = hold_event(r#""reason":"some_new_reason""#);
+        assert_eq!(automod_reason(&e, text, false), "some new reason");
+    }
+
+    #[test]
+    fn automod_queue() {
+        let mut state = crate::ChatState::default();
+        state.open("pajlada");
+        let e = hold_event(r#""reason":"automod","automod":{"category":"swearing","level":4}"#);
+        state.apply_eventsub("automod.message.hold", &e, now());
+        let msg = state
+            .channel("pajlada")
+            .unwrap()
+            .messages
+            .back()
+            .unwrap()
+            .clone();
+        assert_eq!(
+            msg.text,
+            "AutoMod: Held a message for reason: swearing level 4. Allow will post it in chat. Allow Deny weeb123(Weeb): bad Word here BAD"
+        );
+        assert_eq!(msg.display_name, "AutoMod");
+        assert_eq!(msg.id.as_deref(), Some("automod_m1"));
+        assert!(msg.words.contains(&Word::Button {
+            text: "Allow".into(),
+            color: [0, 255, 0],
+            action: WordAction::AutoModAllow("m1".into()),
+        }));
+        assert!(msg.words.contains(&Word::ChannelName("pajlada".into())));
+        assert!(msg.words.iter().any(|w| matches!(w, Word::Mention { text, login, .. } if text == "weeb123(Weeb):" && login == "weeb123")));
+        assert_eq!(
+            state
+                .channel(crate::AUTOMOD_CHANNEL)
+                .unwrap()
+                .messages
+                .len(),
+            1
+        );
+        // A mod allowed it: Allow/Deny grey out everywhere.
+        let update: Value = serde_json::from_str(
+            r#"{"broadcaster_user_login":"pajlada","message_id":"m1","status":"approved"}"#,
+        )
+        .unwrap();
+        state.apply_eventsub("automod.message.update", &update, now());
+        assert!(
+            state
+                .channel("pajlada")
+                .unwrap()
+                .messages
+                .back()
+                .unwrap()
+                .disabled
+        );
+        assert!(state.channel(crate::AUTOMOD_CHANNEL).unwrap().messages[0].disabled);
+    }
+
+    #[test]
+    fn suspicious_users() {
+        let e: Value = serde_json::from_str(
+            r#"{"broadcaster_user_login":"pajlada","user_login":"sus","user_name":"Sus","low_trust_status":"restricted","shared_ban_channel_ids":["1","2"],"types":["ban_evader_detector","shared_channel_ban"],"ban_evasion_evaluation":"likely","message":{"text":"hi there","fragments":[]}}"#,
+        )
+        .unwrap();
+        let msg = suspicious_user_message(&e, now(), &HashMap::new()).unwrap();
+        assert_eq!(
+            msg.text,
+            "Suspicious User: Restricted. Detected as likely ban evader. Banned in 2 shared channels Sus: hi there"
+        );
+        assert_eq!(msg.display_name, "Suspicious User");
+        let mut monitored = e.clone();
+        monitored["low_trust_status"] = "active_monitoring".into();
+        assert!(suspicious_user_message(&monitored, now(), &HashMap::new()).is_none());
+
+        let update = |status: &str| {
+            let e: Value = serde_json::from_str(&format!(
+                r#"{{"broadcaster_user_login":"pajlada","moderator_user_login":"modguy","moderator_user_name":"ModGuy","user_login":"sus","user_name":"Sus","low_trust_status":"{status}"}}"#
+            ))
+            .unwrap();
+            shown(&suspicious_user_update(&e, now(), &HashMap::new()))
+        };
+        assert_eq!(
+            update("none"),
+            "ModGuy removed Sus from the suspicious user list."
+        );
+        assert_eq!(
+            update("active_monitoring"),
+            "ModGuy added Sus as a monitored suspicious chatter."
+        );
+        assert_eq!(
+            update("restricted"),
+            "ModGuy added Sus as a restricted suspicious chatter."
+        );
+    }
+
+    #[test]
+    fn mentions_use_known_user_colors() {
+        let colors = HashMap::from([("weeb123".to_owned(), [1, 2, 3])]);
+        let e = event("vip", &format!("{{{USER}}}"));
+        let ModerateOutcome::Message(m) =
+            moderate(&e, now(), &ModerationOptions::default(), &colors)
+        else {
+            panic!()
+        };
+        assert!(m.words.iter().any(|w| matches!(w, Word::Mention { login, color: Some([1, 2, 3]), .. } if login == "weeb123")));
+        assert!(
+            m.words.iter().any(
+                |w| matches!(w, Word::Mention { login, color: None, .. } if login == "modguy")
+            )
+        );
     }
 }

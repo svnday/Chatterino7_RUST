@@ -38,6 +38,9 @@ pub struct ModerationOptions {
     pub show_deletions: bool,
     /// `deletedMessageLengthLimit`; 0 means no limit.
     pub deleted_message_length_limit: usize,
+    /// Streamer mode is on and `streamerModeHideBlockedTermText`: AutoMod
+    /// lines name how many blocked terms matched, not which.
+    pub hide_blocked_term_text: bool,
 }
 
 impl Default for ModerationOptions {
@@ -46,6 +49,7 @@ impl Default for ModerationOptions {
             stack_style: TimeoutStackStyle::default(),
             show_deletions: true,
             deleted_message_length_limit: DELETED_MESSAGE_LENGTH_LIMIT,
+            hide_blocked_term_text: false,
         }
     }
 }
