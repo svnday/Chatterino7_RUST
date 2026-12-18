@@ -282,8 +282,13 @@ fn split_overlay(
 /// it is dropped, or put back if the drop goes nowhere.
 struct SplitDrag {
     split: Split,
-    /// The uid of the window it came from; only that window handles it.
+    /// The uid of the window it came from; only that window ends the drag.
     window: u64,
+    /// The mouse on the screen, in points, read each frame: the drop can
+    /// land in another window.
+    pointer: Option<egui::Pos2>,
+    /// The window (uid) and the place in its selected tab it would land.
+    hover: Option<(u64, Option<Vec<usize>>, Direction)>,
     /// The tab it came from, and that tab as it was, to put it back.
     tab: usize,
     original: SplitTree,
@@ -2413,7 +2418,7 @@ impl ChatterinoApp {
         ui.allocate_rect(area, Sense::hover());
         let to_egui = |r: Rect| egui::Rect::from_min_size(egui::pos2(r.x, r.y), vec2(r.w, r.h));
         let core_area = Rect::new(area.min.x, area.min.y, area.width(), area.height());
-        let (pointer, released, escape) = ui.input(|i| {
+        let (local_pointer, released, escape) = ui.input(|i| {
             (
                 i.pointer.latest_pos(),
                 i.pointer.primary_released()
@@ -2423,7 +2428,16 @@ impl ChatterinoApp {
         });
         // SHOW_ADD_SPLIT_REGIONS / SHOW_SPLIT_OVERLAY_MODIFIERS: Ctrl+Alt.
         let ctrl_alt = ui.input(|i| i.modifiers.command && i.modifiers.alt && !i.modifiers.shift);
-        let dragging_split = self.dragging_split_here();
+        // A split dragged out of this window: this window ends the drag.
+        let own_drag = self.dragging_split_here();
+        // A split dragged out of any window: every window shows where it
+        // would land, like Qt's drag and drop between windows.
+        let dragging_split = self.split_drag.is_some();
+        let pointer = if dragging_split {
+            self.drag_pointer_in(ui)
+        } else {
+            local_pointer
+        };
         // SplitContainer::paintEvent: the container in `splits.background`,
         // its hint text in `splits.header.text`.
         ui.painter()
@@ -2552,6 +2566,7 @@ impl ChatterinoApp {
             let target = pointer
                 .filter(|p| area.contains(*p))
                 .and_then(|p| targets.iter().find(|t| t.rect.contains(p.x, p.y)));
+            self.set_drop_hover(target.map(|t| (t.node.clone(), t.direction)));
             if let Some(t) = target {
                 let rect = to_egui(t.rect);
                 overlay.rect_filled(rect, 0.0, DROP_PREVIEW);
@@ -2562,13 +2577,10 @@ impl ChatterinoApp {
                     egui::StrokeKind::Inside,
                 );
             }
-            if escape {
+            if own_drag && escape {
                 self.cancel_split_drag();
-            } else if released {
-                match target.cloned() {
-                    Some(t) => self.drop_split(t.node.as_deref(), t.direction),
-                    None => self.cancel_split_drag(),
-                }
+            } else if own_drag && released {
+                self.finish_split_drag();
             }
         }
 
@@ -2613,6 +2625,8 @@ impl ChatterinoApp {
             self.split_drag = Some(SplitDrag {
                 split,
                 window,
+                pointer: None,
+                hover: None,
                 tab,
                 original,
             });
@@ -3348,6 +3362,7 @@ impl eframe::App for ChatterinoApp {
         }
 
         self.track_selected_window(&ctx);
+        self.update_drag_pointer(&ctx);
         self.update_tab_highlights();
         self.active_window = self.layout.main_index().unwrap_or(0);
         egui::CentralPanel::default()

@@ -394,4 +394,102 @@ impl ChatterinoApp {
         }
         self.sync_channels();
     }
+
+    /// The viewport a window is drawn in.
+    fn viewport_of(&self, uid: u64) -> egui::ViewportId {
+        match self.layout.windows.iter().find(|w| w.uid.0 == uid) {
+            Some(w) if !w.main => viewport_id(w.uid),
+            _ => egui::ViewportId::ROOT,
+        }
+    }
+
+    /// Where the mouse is on the screen while a split is dragged. The
+    /// window the drag started in keeps the mouse until the button is let
+    /// go, so the other windows can't tell where it is themselves.
+    pub(super) fn update_drag_pointer(&mut self, ctx: &egui::Context) {
+        let Some(origin) = self.split_drag.as_ref().map(|d| d.window) else {
+            return;
+        };
+        let viewport = self.viewport_of(origin);
+        let pointer = screen_pointer(ctx, viewport);
+        if let Some(drag) = &mut self.split_drag {
+            drag.pointer = pointer;
+        }
+    }
+
+    /// The dragged split's mouse position in the window being drawn.
+    pub(super) fn drag_pointer_in(&self, ui: &egui::Ui) -> Option<egui::Pos2> {
+        let drag = self.split_drag.as_ref()?;
+        let local = || ui.input(|i| i.pointer.latest_pos());
+        let Some(screen) = drag.pointer else {
+            // Unknown on the screen: only the window it started in knows.
+            return (drag.window == self.window().uid.0).then(local).flatten();
+        };
+        let origin = ui.input(|i| i.viewport().inner_rect)?.min;
+        Some(egui::pos2(screen.x - origin.x, screen.y - origin.y))
+    }
+
+    /// Where the dragged split would land in the window being drawn, or
+    /// `None` when the mouse isn't over a place in it.
+    pub(super) fn set_drop_hover(
+        &mut self,
+        target: Option<(Option<Vec<usize>>, chatterino_core::layout::Direction)>,
+    ) {
+        let here = self.window().uid.0;
+        let Some(drag) = &mut self.split_drag else {
+            return;
+        };
+        match target {
+            Some((node, direction)) => drag.hover = Some((here, node, direction)),
+            None if drag.hover.as_ref().is_some_and(|h| h.0 == here) => drag.hover = None,
+            None => {}
+        }
+    }
+
+    /// The mouse button was let go: the split lands where the drop
+    /// preview was, in whichever window (`DropOverlay::dropEvent`), or goes
+    /// back where it was.
+    pub(super) fn finish_split_drag(&mut self) {
+        let hover = self.split_drag.as_mut().and_then(|d| d.hover.take());
+        let Some((uid, node, direction)) = hover else {
+            self.cancel_split_drag();
+            return;
+        };
+        let Some(index) = self.layout.windows.iter().position(|w| w.uid.0 == uid) else {
+            self.cancel_split_drag();
+            return;
+        };
+        let before = self.active_window;
+        self.active_window = index;
+        self.drop_split(node.as_deref(), direction);
+        self.active_window = before;
+        if uid != self.window().uid.0 {
+            // The window it landed in comes to the front with it.
+            self.selected_window = uid;
+            self.dialogs_window = uid;
+            self.ctx
+                .send_viewport_cmd_to(self.viewport_of(uid), egui::ViewportCommand::Focus);
+        }
+        self.sync_channels();
+    }
+}
+
+/// The mouse on the screen in points. On Windows from the OS, so it is
+/// known over every window; elsewhere from the window that has the mouse.
+#[cfg(windows)]
+fn screen_pointer(ctx: &egui::Context, viewport: egui::ViewportId) -> Option<egui::Pos2> {
+    use device_query::{DeviceQuery, DeviceState};
+    let (x, y) = DeviceState::new().get_mouse().coords;
+    let ppp =
+        ctx.input_for(viewport, |i| i.viewport().native_pixels_per_point)? * ctx.zoom_factor();
+    Some(egui::pos2(x as f32 / ppp, y as f32 / ppp))
+}
+
+#[cfg(not(windows))]
+fn screen_pointer(ctx: &egui::Context, viewport: egui::ViewportId) -> Option<egui::Pos2> {
+    ctx.input_for(viewport, |i| {
+        let local = i.pointer.latest_pos()?;
+        let origin = i.viewport().inner_rect?.min;
+        Some(origin + local.to_vec2())
+    })
 }
