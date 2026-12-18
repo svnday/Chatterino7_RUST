@@ -28,6 +28,8 @@ pub enum HeaderKind {
     WatchStreak,
     /// Technorino's "Abnormal nonce: <nonce>" line.
     AbnormalNonce,
+    /// "Redeemed <reward> <cost>" (`appendChannelPointRewardMessage`).
+    ChannelPointReward,
 }
 
 /// The lines above a message with a notice, e.g. "Bob subscribed for 3
@@ -36,6 +38,9 @@ pub enum HeaderKind {
 pub struct Header {
     pub kind: HeaderKind,
     pub words: Vec<Word>,
+    /// The redeemed reward of a [`HeaderKind::ChannelPointReward`]
+    /// header (`Message::reward`).
+    pub reward: Option<Box<crate::channel_points::RewardInfo>>,
 }
 
 /// A message ready to display.
@@ -209,7 +214,7 @@ impl Message {
             untimeout: false,
             author_color: base,
             bits: m.bits.map_or(0, |b| i32::try_from(b).unwrap_or(i32::MAX)),
-            reward_id: m.custom_reward_id.as_deref().map(Into::into),
+            reward_id: crate::channel_points::chat_reward_id(m).map(Into::into),
             client: m
                 .client_nonce
                 .as_deref()

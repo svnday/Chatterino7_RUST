@@ -1131,6 +1131,7 @@ impl Context for MessageContext<'_> {
                 .find(|b| b.name == key)
                 .and_then(|b| b.version.parse().ok())
         };
+        let reward = m.header.as_ref().and_then(|h| h.reward.as_deref());
         match name {
             "author.badges" => Value::StringList(m.badges.iter().map(|b| b.name.clone()).collect()),
             "author.external_badges" => Value::StringList(m.external_badge_names()),
@@ -1177,9 +1178,10 @@ impl Context for MessageContext<'_> {
             "message.length" => {
                 Value::Int(i32::try_from(m.text.encode_utf16().count()).unwrap_or(i32::MAX))
             }
-            "reward.cost" => Value::Int(-1),
-            "reward.id" => Value::Str(m.reward_id.clone().unwrap_or_default().to_string()),
-            "reward.title" => Value::Str(String::new()),
+            // `Message::reward`: set once the reward is known.
+            "reward.cost" => Value::Int(reward.map_or(-1, |r| r.cost)),
+            "reward.id" => Value::Str(reward.map(|r| r.id.clone()).unwrap_or_default()),
+            "reward.title" => Value::Str(reward.map(|r| r.title.clone()).unwrap_or_default()),
             // Technorino's client detection.
             "flags.webchat_detected" => {
                 Value::Bool(m.client == crate::client_detection::Client::Webchat)
