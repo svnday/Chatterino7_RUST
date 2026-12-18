@@ -32,6 +32,7 @@ pub mod multi_channel;
 pub mod notifications;
 pub mod own_emotes;
 pub mod paths;
+pub mod pause;
 pub mod personal_emotes;
 pub mod quick_switcher;
 pub mod recent_messages;
