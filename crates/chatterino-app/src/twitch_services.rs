@@ -634,6 +634,9 @@ impl TwitchServices {
             },
         );
         self.immediate.insert(room_id.to_owned());
+        // A reopened channel loads these again.
+        self.cheers_requested.remove(room_id);
+        self.followers_requested.remove(room_id);
         if let Some(bttv) = &self.bttv {
             bttv.join_channel(room_id, &self.user_id);
         }
@@ -891,6 +894,16 @@ impl TwitchServices {
                 .cloned()
                 .collect();
             for room_id in missing {
+                // Subscribed: the follower emotes are in the account's
+                // sub set already, so nothing is requested.
+                if state
+                    .own_twitch_emotes
+                    .read()
+                    .is_ok_and(|own| own.has_sub_set(&room_id))
+                {
+                    self.followers_requested.insert(room_id);
+                    continue;
+                }
                 self.refresh_follower_emotes(room_id);
             }
         }
@@ -1036,9 +1049,10 @@ impl TwitchServices {
                     match emotes {
                         Some(_) if subscribed => channel.follower_emotes.clear(),
                         Some(emotes) => channel.follower_emotes = emotes,
-                        None => channel.push(chatterino_core::Message::system(
+                        None if !subscribed => channel.push(chatterino_core::Message::system(
                             "Failed to load follower emotes.",
                         )),
+                        None => {}
                     }
                 }
             }
