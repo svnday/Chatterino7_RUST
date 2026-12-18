@@ -110,7 +110,7 @@ impl Channel {
             format!("{name} is live!")
         };
         let mut message = Message::system(&text);
-        message.id = self.room_state.room_id.clone();
+        message.id = self.room_state.room_id.as_deref().map(Into::into);
         self.push(message);
     }
 
@@ -199,7 +199,7 @@ pub(crate) mod tests {
         assert_eq!(status.uptime, "2h 5m");
         assert_eq!(status.uptime_seconds, 2 * 3600 + 5 * 60 + 30);
         assert_eq!(channel.messages.len(), 1);
-        assert_eq!(channel.messages[0].text, "Pajlada is live!");
+        assert_eq!(channel.messages[0].text, "Pajlada is live!".into());
 
         // Still live: the status refreshes, no second message.
         channel.update_stream_status(Some(&stream("new title", &[])), now());
@@ -207,7 +207,7 @@ pub(crate) mod tests {
         assert_eq!(channel.live.status.title, "new title");
 
         assert!(channel.update_stream_status(None, now()));
-        assert_eq!(channel.messages[1].text, "Pajlada is now offline.");
+        assert_eq!(channel.messages[1].text, "Pajlada is now offline.".into());
         assert!(!channel.live.status.live);
         assert_eq!(channel.live.status.title, "new title", "last title is kept");
     }

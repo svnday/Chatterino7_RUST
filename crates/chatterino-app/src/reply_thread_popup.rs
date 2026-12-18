@@ -101,7 +101,7 @@ impl ReplyThreadPopups {
             id: self.next_id,
             split,
             channel: channel.to_owned(),
-            root_id: root.id.clone().unwrap_or_default(),
+            root_id: root.id.clone().unwrap_or_default().to_string(),
             root: root.clone(),
             view,
             input,
@@ -294,7 +294,7 @@ mod tests {
         c.apply(&line("b", "cat", tags, "@bob two"));
         let root = c.messages[0].clone();
         let snapshot = thread_channel(&c, &root, "r");
-        let texts: Vec<_> = snapshot.messages.iter().map(|m| m.text.as_str()).collect();
+        let texts: Vec<_> = snapshot.messages.iter().map(|m| &*m.text).collect();
         assert_eq!(texts, ["root", "one", "two"]);
         assert_eq!(snapshot.messages[0].seq, 0);
 

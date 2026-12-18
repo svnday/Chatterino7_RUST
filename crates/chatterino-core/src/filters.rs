@@ -1125,8 +1125,8 @@ impl Context for MessageContext<'_> {
             "author.badges" => Value::StringList(m.badges.iter().map(|b| b.name.clone()).collect()),
             "author.external_badges" => Value::StringList(m.external_badge_names()),
             "author.color" => Value::Color(m.author_color.map(|[r, g, b]| Rgba::new(r, g, b, 255))),
-            "author.name" => Value::Str(m.display_name.clone()),
-            "author.user_id" => Value::Str(m.user_id.clone().unwrap_or_default()),
+            "author.name" => Value::Str(m.display_name.to_string()),
+            "author.user_id" => Value::Str(m.user_id.clone().unwrap_or_default().to_string()),
             "author.no_color" => Value::Bool(m.author_color.is_none()),
             "author.subbed" => Value::Bool(
                 m.badges
@@ -1140,7 +1140,7 @@ impl Context for MessageContext<'_> {
             ),
             "bits.amount" => Value::Int(m.bits),
             "channel.live" => Value::Bool(self.channel_live),
-            "channel.name" => Value::Str(m.channel.clone()),
+            "channel.name" => Value::Str(m.channel.to_string()),
             "channel.watching" => Value::Bool(
                 self.watching
                     .is_some_and(|w| !w.is_empty() && w.eq_ignore_ascii_case(&m.channel)),
@@ -1162,12 +1162,12 @@ impl Context for MessageContext<'_> {
             "flags.shared" | "flags.similar" => Value::Bool(false),
             "flags.watch_streak" => Value::Bool(t.watch_streak),
             "flags.announcement" => Value::Bool(t.announcement),
-            "message.content" => Value::Str(m.text.clone()),
+            "message.content" => Value::Str(m.text.to_string()),
             "message.length" => {
                 Value::Int(i32::try_from(m.text.encode_utf16().count()).unwrap_or(i32::MAX))
             }
             "reward.cost" => Value::Int(-1),
-            "reward.id" => Value::Str(m.reward_id.clone().unwrap_or_default()),
+            "reward.id" => Value::Str(m.reward_id.clone().unwrap_or_default().to_string()),
             "reward.title" => Value::Str(String::new()),
             _ => Value::Bool(false),
         }

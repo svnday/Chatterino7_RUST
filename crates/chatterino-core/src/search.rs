@@ -94,7 +94,7 @@ fn contains_ci(list: &[String], value: &str) -> bool {
 pub fn search_text(m: &Message) -> String {
     match (&m.kind, &m.sender_login) {
         (MessageKind::Chat, Some(login)) => format!("{} {login}: {}", m.display_name, m.text),
-        _ => m.text.clone(),
+        _ => m.text.to_string(),
     }
 }
 
@@ -144,7 +144,7 @@ impl Predicate {
             }
             Kind::Regex(regex) => regex
                 .as_ref()
-                .is_some_and(|r| r.is_match(&m.text).unwrap_or(false)),
+                .is_some_and(|r| r.is_match(&*m.text).unwrap_or(false)),
             Kind::Substring(s) => search_text(m).to_lowercase().contains(&s.to_lowercase()),
         }
     }
@@ -258,9 +258,9 @@ mod tests {
     fn msg(login: &str, text: &str) -> Message {
         let mut m = Message::system(text);
         m.kind = MessageKind::Chat;
-        m.sender_login = Some(login.to_owned());
-        m.display_name = login.to_uppercase();
-        m.channel = "forsen".to_owned();
+        m.sender_login = Some(login.to_owned().into());
+        m.display_name = login.to_uppercase().into();
+        m.channel = "forsen".to_owned().into();
         m
     }
 
@@ -300,7 +300,8 @@ mod tests {
                 name: "subscriber".into(),
                 version: "3012".into(),
             },
-        ];
+        ]
+        .into();
         assert!(find("", &m));
         assert!(find("from:PAJLADA", &m));
         assert!(!find("!from:pajlada", &m));

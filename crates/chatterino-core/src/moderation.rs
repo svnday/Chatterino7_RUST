@@ -76,7 +76,7 @@ pub fn timeout_message(user: &str, duration_secs: Option<u64>, time: DateTime<Lo
     };
     let mut msg = moderation_message(&text, time);
     msg.timeout = true;
-    msg.timeout_user = Some(user.to_owned());
+    msg.timeout_user = Some(user.to_owned().into());
     msg
 }
 
@@ -96,7 +96,7 @@ pub fn clear_chat_message(count: u32, time: DateTime<Local>) -> Message {
 pub fn deletion_message(original: &Message, length_limit: usize) -> Message {
     let mut text = original.text.clone();
     if length_limit > 0 && text.chars().count() > length_limit {
-        text = text.chars().take(length_limit).collect::<String>() + "…";
+        text = (text.chars().take(length_limit).collect::<String>() + "…").into();
     }
     let name = if original.display_name.is_empty() {
         original.sender_login.as_deref().unwrap_or_default()
@@ -107,7 +107,7 @@ pub fn deletion_message(original: &Message, length_limit: usize) -> Message {
         &format!("A message from {name} was deleted: {text}"),
         Local::now(),
     );
-    msg.timeout_user = original.id.as_ref().map(|id| format!("msg:{id}"));
+    msg.timeout_user = original.id.as_ref().map(|id| format!("msg:{id}").into());
     msg
 }
 
@@ -205,7 +205,7 @@ impl Channel {
             }
             if style == TimeoutStackStyle::DontStackBeyondUserMessage
                 && s.sender_login.is_some()
-                && s.sender_login == user
+                && s.sender_login.as_deref() == user.as_deref()
                 && !s.disabled
                 && !s.moderation_action
             {
@@ -244,7 +244,7 @@ impl Channel {
         }
         if let Some(user) = &user {
             for msg in &mut self.messages {
-                if msg.sender_login.as_ref() == Some(user)
+                if msg.sender_login.as_deref() == Some(&**user)
                     && !msg.moderation_action
                     && msg.whisper_to.is_none()
                 {
@@ -325,13 +325,13 @@ mod tests {
         let mut m = Message::system(text);
         m.kind = MessageKind::Chat;
         m.sender_login = Some(login.into());
-        m.display_name = login.to_uppercase();
+        m.display_name = login.to_uppercase().into();
         m.id = Some(id.into());
         m
     }
 
     fn texts(c: &Channel) -> Vec<String> {
-        c.messages.iter().map(|m| m.text.clone()).collect()
+        c.messages.iter().map(|m| m.text.to_string()).collect()
     }
 
     #[test]
@@ -368,7 +368,7 @@ mod tests {
         assert_eq!(c.messages.len(), 3);
         assert_eq!(
             c.messages[2].text,
-            "bob has been permanently banned. (2 times)"
+            "bob has been permanently banned. (2 times)".into()
         );
     }
 
@@ -442,7 +442,7 @@ mod tests {
         assert!(c.messages[0].deleted);
         assert_eq!(
             c.messages[1].text,
-            format!("A message from BOB was deleted: {}…", "a".repeat(50))
+            format!("A message from BOB was deleted: {}…", "a".repeat(50)).into()
         );
         assert!(!c.delete_message("missing", &ModerationOptions::default()));
     }

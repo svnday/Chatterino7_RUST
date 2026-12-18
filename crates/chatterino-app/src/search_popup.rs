@@ -60,6 +60,7 @@ fn build_snapshot(sources: &[Source<'_>]) -> Vec<Message> {
                     m.time.timestamp_nanos_opt().unwrap_or(0),
                     m.text
                 )
+                .into()
             });
             if seen.insert(key) {
                 all.push((*m).clone());
@@ -183,8 +184,8 @@ mod tests {
 
     fn msg(channel: &str, id: &str, secs: i64) -> Message {
         let mut m = Message::system(id);
-        m.id = Some(id.to_owned());
-        m.channel = channel.to_owned();
+        m.id = Some(id.to_owned().into());
+        m.channel = channel.to_owned().into();
         m.time = chrono::DateTime::from_timestamp(secs, 0).unwrap().into();
         m
     }
@@ -211,7 +212,7 @@ mod tests {
         ];
         let ids: Vec<_> = build_snapshot(&sources)
             .into_iter()
-            .map(|m| m.id.unwrap())
+            .map(|m| m.id.unwrap().to_string())
             .collect();
         assert_eq!(ids, ["1", "3", "2"]);
     }

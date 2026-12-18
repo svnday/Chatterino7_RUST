@@ -37,7 +37,7 @@ pub struct MessageThread {
 impl MessageThread {
     pub fn new(root: Message) -> Self {
         Self {
-            root_id: root.id.clone().unwrap_or_default(),
+            root_id: root.id.clone().unwrap_or_default().to_string(),
             root: Box::new(root),
             subscription: Subscription::None,
         }
@@ -130,13 +130,14 @@ impl Reply {
         Self {
             thread: Some(thread.to_owned()),
             parent_id: parent_id.to_owned(),
-            name: parent.display_name.clone(),
+            name: parent.display_name.to_string(),
             login: parent
                 .sender_login
                 .clone()
-                .unwrap_or_else(|| parent.display_name.clone()),
+                .unwrap_or_else(|| parent.display_name.clone())
+                .to_string(),
             color: Some(parent.name_color),
-            text: parent.text.clone(),
+            text: parent.text.to_string(),
             is_action: parent.is_action,
         }
     }
@@ -467,7 +468,7 @@ mod tests {
 
         let a = &c.messages[1];
         // The mention is stripped and the context comes from the root.
-        assert_eq!(a.text, "first");
+        assert_eq!(a.text, "first".into());
         let reply = a.reply.as_ref().unwrap();
         assert_eq!(reply.thread.as_deref(), Some("r"));
         assert_eq!(
@@ -516,7 +517,7 @@ mod tests {
         c.apply(&line("x", "x", "", "one"));
         c.apply(&line("y", "y", "", "two"));
         // The root scrolled out; the thread keeps it.
-        assert_eq!(c.threads["r"].root.text, "root");
+        assert_eq!(c.threads["r"].root.text, "root".into());
         c.apply(&line("z", "z", "", "three"));
         assert!(c.threads.is_empty());
     }

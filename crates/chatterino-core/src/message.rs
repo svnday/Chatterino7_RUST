@@ -4,9 +4,9 @@ use chatterino_providers::badges::{BadgeSource, ExternalBadge};
 use chatterino_twitch::{Badge, ChatMessage, EmoteRange};
 use chrono::{DateTime, Local, TimeZone, Utc};
 
-use crate::color;
 use crate::highlights::{MessageTraits, Rgba};
 use crate::words::{self, EmoteSets, Word};
+use crate::{color, intern};
 
 /// An RGB color the UI can draw directly.
 pub type Rgb = [u8; 3];
@@ -20,34 +20,39 @@ pub enum MessageKind {
 }
 
 /// A message ready to display.
+///
+/// Stored compactly, since channels keep thousands: names, logins, user
+/// IDs, channels and badge lists are shared between messages
+/// ([`crate::intern`]), plain words are ranges of `text`, and rare parts
+/// are boxed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Message {
     pub kind: MessageKind,
-    pub id: Option<String>,
+    pub id: Option<Box<str>>,
     pub time: DateTime<Local>,
-    pub sender_login: Option<String>,
-    pub display_name: String,
+    pub sender_login: Option<Arc<str>>,
+    pub display_name: Arc<str>,
     /// The name color, already adjusted to be readable on a dark background.
     pub name_color: Rgb,
-    pub badges: Vec<Badge>,
+    pub badges: Arc<[Badge]>,
     /// Chatterino, FFZ, BTTV and 7TV badges the sender wore when the
     /// message arrived (`appendChatterinoBadges` and friends), and the
     /// channel's custom FFZ moderator or VIP badge if they have that
     /// Twitch badge.
-    pub external_badges: Vec<Arc<ExternalBadge>>,
-    pub emotes: Vec<EmoteRange>,
-    pub text: String,
+    pub external_badges: Box<[Arc<ExternalBadge>]>,
+    pub emotes: Box<[EmoteRange]>,
+    pub text: Box<str>,
     /// `text` split into words and emotes.
     pub words: Vec<Word>,
     /// Badge info (e.g. `subscriber/14`, months subscribed) for tooltips.
-    pub badge_info: Vec<Badge>,
+    pub badge_info: Arc<[Badge]>,
     /// The sender's user ID.
-    pub user_id: Option<String>,
+    pub user_id: Option<Arc<str>>,
     /// Position in its channel; set when the message is added.
     pub seq: u64,
     pub is_action: bool,
     /// The "Replying to @user: ..." context of a reply.
-    pub reply: Option<crate::threads::Reply>,
+    pub reply: Option<Box<crate::threads::Reply>>,
     /// `MessageFlag::Highlighted`: one or more highlights matched.
     pub highlighted: bool,
     /// The background a matching highlight asked for (`highlightColor`),
@@ -56,9 +61,9 @@ pub struct Message {
     /// `MessageFlag::ShowInMentions`: copied to the `/mentions` channel.
     pub show_in_mentions: bool,
     /// The channel it was sent in, shown as `#channel` in `/mentions`.
-    pub channel: String,
+    pub channel: Arc<str>,
     /// For a received whisper, who it was sent to (`sender -> me:`).
-    pub whisper_to: Option<String>,
+    pub whisper_to: Option<Box<str>>,
     /// Greyed out after a timeout, ban or deletion.
     pub disabled: bool,
     pub deleted: bool,
@@ -75,7 +80,7 @@ pub struct Message {
     pub moderation_action: bool,
     /// `Message::timeoutUser`: who a timeout is for (`msg:<id>` for a
     /// deletion), so repeated timeouts stack.
-    pub timeout_user: Option<String>,
+    pub timeout_user: Option<Box<str>>,
     /// `Message::count`: how many times a timeout or clear was stacked.
     pub count: u32,
     /// `MessageFlag::PubSub`: a moderation line from EventSub (with the
@@ -89,7 +94,7 @@ pub struct Message {
     /// `Message::bits`: bits cheered.
     pub bits: i32,
     /// The channel point reward redeemed with this message (`reward->id`).
-    pub reward_id: Option<String>,
+    pub reward_id: Option<Box<str>>,
     /// Message flags from tags (`Subscription`, `FirstMessage`, ...), as
     /// given to the highlight checks; read by filters.
     pub traits: MessageTraits,
@@ -108,10 +113,10 @@ impl Message {
         let base = m.color.map(|c| [c.r, c.g, c.b]);
         Self {
             kind: MessageKind::Chat,
-            id: m.id.clone(),
+            id: m.id.as_deref().map(Into::into),
             time,
-            sender_login: Some(m.sender_login.clone()),
-            display_name: m.display_name.clone(),
+            sender_login: Some(intern::str(&m.sender_login)),
+            display_name: intern::str(&m.display_name),
             // MessageBuilder::parseUsernameColor, with colorizeNicknames on
             // (its default); the theme adjusts it as text is drawn.
             name_color: color::normalize(
@@ -119,20 +124,24 @@ impl Message {
                     .unwrap_or(color::DEFAULT_NAME_COLOR),
                 color::light_theme(),
             ),
-            badges: m.badges.clone(),
-            external_badges: Vec::new(),
-            emotes: m.emotes.clone(),
-            words: words::split(&m.text, &m.emotes, channel_emotes, global_emotes),
-            text: m.text.clone(),
-            badge_info: m.badge_info.clone(),
-            user_id: m.sender_id.clone(),
+            badges: intern::badges(&m.badges),
+            external_badges: Box::default(),
+            emotes: m.emotes.clone().into(),
+            words: {
+                let mut words = words::split(&m.text, &m.emotes, channel_emotes, global_emotes);
+                words.shrink_to_fit();
+                words
+            },
+            text: m.text.as_str().into(),
+            badge_info: intern::badges(&m.badge_info),
+            user_id: m.sender_id.as_deref().map(intern::str),
             seq: 0,
             is_action: m.is_action,
-            reply: crate::threads::Reply::from_tags(m, false),
+            reply: crate::threads::Reply::from_tags(m, false).map(Box::new),
             highlighted: false,
             highlight_color: None,
             show_in_mentions: false,
-            channel: m.channel.clone(),
+            channel: intern::str(&m.channel),
             whisper_to: None,
             disabled: false,
             deleted: false,
@@ -147,7 +156,7 @@ impl Message {
             untimeout: false,
             author_color: base,
             bits: m.bits.map_or(0, |b| i32::try_from(b).unwrap_or(i32::MAX)),
-            reward_id: m.custom_reward_id.clone(),
+            reward_id: m.custom_reward_id.as_deref().map(Into::into),
             traits: MessageTraits::default(),
         }
     }
@@ -162,26 +171,31 @@ impl Message {
             .collect()
     }
 
+    /// Drops spare capacity, for storing.
+    pub fn shrink(&mut self) {
+        self.words.shrink_to_fit();
+    }
+
     pub fn system(text: &str) -> Self {
         Self {
             kind: MessageKind::System,
             id: None,
             time: Local::now(),
             sender_login: None,
-            display_name: String::new(),
+            display_name: intern::str(""),
             name_color: [180, 180, 180],
-            badges: Vec::new(),
-            external_badges: Vec::new(),
-            emotes: Vec::new(),
+            badges: intern::badges(&[]),
+            external_badges: Box::default(),
+            emotes: Box::default(),
             words: text
                 .split(' ')
                 .filter(|w| !w.is_empty())
                 // System messages can have links too, e.g. the sub-only
                 // mode notice's subscribe link.
-                .map(words::text_or_link)
+                .map(|w| words::span_or_link(text, w))
                 .collect(),
-            text: text.to_owned(),
-            badge_info: Vec::new(),
+            text: text.into(),
+            badge_info: intern::badges(&[]),
             user_id: None,
             seq: 0,
             is_action: false,
@@ -189,7 +203,7 @@ impl Message {
             highlighted: false,
             highlight_color: None,
             show_in_mentions: false,
-            channel: String::new(),
+            channel: intern::str(""),
             whisper_to: None,
             disabled: false,
             deleted: false,

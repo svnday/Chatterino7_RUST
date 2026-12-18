@@ -759,6 +759,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "chatterino-bench"
+version = "0.1.0"
+dependencies = [
+ "chatterino-core",
+ "chatterino-twitch",
+ "chrono",
+]
+
+[[package]]
 name = "chatterino-cli"
 version = "0.1.0"
 dependencies = [

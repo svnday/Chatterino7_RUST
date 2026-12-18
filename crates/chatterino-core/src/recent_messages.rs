@@ -304,7 +304,7 @@ impl Channel {
             self.add_messages_at_start(messages);
             return;
         }
-        let existing: HashSet<String> = self
+        let existing: HashSet<Box<str>> = self
             .messages
             .iter()
             .filter(|m| m.kind != MessageKind::System)
@@ -438,7 +438,7 @@ mod tests {
         let built = channel.build_recent_messages(&lines);
         assert!(built.iter().all(|m| m.history));
         channel.add_messages_at_start(built);
-        let texts: Vec<_> = channel.messages.iter().map(|m| m.text.as_str()).collect();
+        let texts: Vec<_> = channel.messages.iter().map(|m| &*m.text).collect();
         assert_eq!(texts, ["m3", "m4", "connected"], "only the newest that fit");
         assert!(channel.messages[0].seq < channel.messages[2].seq);
         assert!(channel.messages[1].seq < channel.messages[2].seq);
@@ -454,7 +454,7 @@ mod tests {
         .map(|l| IrcMessage::parse(l).unwrap());
         let built = channel.build_recent_messages(&lines);
         assert!(built[0].disabled);
-        assert_eq!(built[1].text, "bad has been timed out for 1m.");
+        assert_eq!(built[1].text, "bad has been timed out for 1m.".into());
     }
 
     #[test]
@@ -482,7 +482,7 @@ mod tests {
         let texts: Vec<_> = channel
             .build_recent_messages(&lines)
             .into_iter()
-            .map(|m| m.text)
+            .map(|m| m.text.to_string())
             .collect();
         assert_eq!(
             texts,
@@ -517,7 +517,7 @@ mod tests {
         let missed =
             channel.build_recent_messages(&[line(1, 0), line(2, 10), line(3, 20), line(5, 40)]);
         channel.fill_in_missing_messages(missed);
-        let texts: Vec<_> = channel.messages.iter().map(|m| m.text.as_str()).collect();
+        let texts: Vec<_> = channel.messages.iter().map(|m| &*m.text).collect();
         assert_eq!(texts, ["m1", "m2", "m3", "m4", "m5"]);
     }
 
@@ -555,7 +555,7 @@ mod tests {
             .unwrap(),
         ];
         let built = state.build_recent_messages("forsen", &lines).unwrap();
-        let msg = built.iter().find(|m| m.text == "hey me").unwrap();
+        let msg = built.iter().find(|m| m.text == "hey me".into()).unwrap();
         assert!(msg.highlighted && msg.show_in_mentions && msg.history);
         state.add_history_mentions(&built);
         assert_eq!(state.mentions.messages.len(), 1);
