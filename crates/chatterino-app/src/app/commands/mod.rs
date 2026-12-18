@@ -10,6 +10,7 @@ mod chat_settings;
 mod misc;
 mod moderation;
 mod participation;
+pub(super) mod pin;
 mod reply;
 mod technorino;
 mod twitch;
@@ -63,6 +64,7 @@ pub fn register_builtins(commands: &mut Commands) {
     commands.register("/clip", channel::clip);
     commands.register("/marker", channel::marker);
     commands.register("/popout", misc::popout);
+    commands.register("/popup", misc::popup);
     commands.register("/clearmessages", misc::clearmessages);
     commands.register("/settitle", channel::set_title);
     commands.register("/setgame", channel::set_game);
@@ -124,6 +126,8 @@ pub fn register_builtins(commands: &mut Commands) {
     commands.register("/lockprediction", participation::lock_prediction);
     commands.register("/cancelprediction", participation::cancel_prediction);
     commands.register("/completeprediction", participation::complete_prediction);
+    commands.register("/pin", pin::pin);
+    commands.register("/unpin", pin::unpin);
 }
 
 /// Builds the command controller with the built-ins and the user's custom

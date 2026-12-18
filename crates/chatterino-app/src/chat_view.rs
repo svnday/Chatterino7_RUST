@@ -27,6 +27,7 @@ use std::sync::Arc;
 use chatterino_core::client_detection::Client;
 use chatterino_core::highlights::Rgba;
 use chatterino_core::message_view::{self, MessageIndex, TextMeasure, ViewMemory};
+use chatterino_core::moderation_actions::{self, ActionImage, ModerationAction};
 use chatterino_core::multi_channel::IndicatorMode;
 use chatterino_core::pause::{self, PauseReason, Pauses};
 use chatterino_core::theme::{Rgba as ThemeRgba, Theme};
@@ -42,7 +43,7 @@ use eframe::egui::{self, Color32, FontId, Galley, Pos2, Rect, Sense, Vec2, pos2,
 
 use crate::emotes::Badges;
 use crate::fonts::{FontStyle, Fonts};
-use crate::images::{Animation, ImageStore};
+use crate::images::{self, Animation, ImageStore};
 use crate::link_info;
 use crate::selection::{self, CopyMode, Part, Sel, Selection, SelectionItem, add_selection_text};
 
@@ -80,13 +81,21 @@ enum Item {
         /// layered emote.
         menu: Vec<ImageMenu>,
     },
+    /// A moderation button (`TwitchModerationElement`): an icon, or two
+    /// short lines of text (`TextIconLayoutElement`), that runs a command.
+    Button {
+        rect: Rect,
+        image: Option<String>,
+        lines: Box<(String, String)>,
+        link: ElementLink,
+    },
 }
 
 impl Item {
     fn rect(&self) -> Rect {
         match self {
             Item::Text { pos, galley, .. } => Rect::from_min_size(*pos, galley.size()),
-            Item::Image { rect, .. } | Item::Curve { rect } => *rect,
+            Item::Image { rect, .. } | Item::Curve { rect } | Item::Button { rect, .. } => *rect,
         }
     }
 }
@@ -110,6 +119,8 @@ pub enum ElementLink {
     ReplyToMessage(String),
     /// `Link::CopyToClipboard` with the text to copy.
     CopyToClipboard(String),
+    /// `Link::UserAction`: a moderation button's command.
+    UserAction(String),
     /// `Link::JumpToOrCreateChannel` (Technorino's `#channel` links).
     JumpToChannel(String),
 }
@@ -172,6 +183,16 @@ pub enum ChatAction {
     /// `Link::JumpToOrCreateChannel`: select the split showing the
     /// channel, or open it in a new tab.
     JumpToChannel(String),
+    /// A moderation button was clicked (`Link::UserAction`): run its
+    /// command with the message's `{user.name}`, `{msg.id}` and
+    /// `{msg.text}`.
+    ModerationAction {
+        action: String,
+        channel: String,
+        login: String,
+        message_id: String,
+        text: String,
+    },
 }
 
 /// How a view shows replies, from the settings.
@@ -197,6 +218,27 @@ impl Default for ReplyViewOptions {
             right_click_with_modifier: UsernameRightClickBehavior::Reply,
             right_click_modifier: KeyboardModifier::Shift,
         }
+    }
+}
+
+/// Messages laid out as nothing (`MessageLayout::actuallyLayout`):
+/// `hideModerated` (timed out or deleted), `hideModerationActions` or
+/// streamer mode's "Hide moderation actions" (timeout, ban, deletion and
+/// clear lines) and streamer mode's "Hide restricted users' messages".
+/// Every view (splits, search, user cards, reply threads) uses them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HiddenMessages {
+    pub moderated: bool,
+    pub moderation_actions: bool,
+    /// `MessageFlag::RestrictedMessage`.
+    pub restricted: bool,
+}
+
+impl HiddenMessages {
+    fn hides(self, msg: &Message) -> bool {
+        (self.moderated && msg.disabled)
+            || (self.moderation_actions && msg.moderation_action)
+            || (self.restricted && msg.traits.restricted)
     }
 }
 
@@ -605,6 +647,13 @@ pub struct ChatView {
     /// The message the input is replying to (`replyNavigationTarget_`);
     /// drawn with an outline. Set before each `show`.
     pub reply_target: Option<String>,
+    /// The split is in moderation mode (`MessageElementFlag::ModeratorTools`).
+    /// Set before each `show`.
+    pub moderation_mode: bool,
+    /// Our login, for which messages get moderation buttons.
+    my_login: Option<String>,
+    /// `moderationActions`: the buttons moderation mode shows.
+    moderation_actions: Arc<[ModerationAction]>,
     /// `ChannelView::pausable_`: only splits pause.
     pausable: bool,
     /// `pauseOnHoverDuration` and `pauseChatModifier`.
@@ -612,6 +661,7 @@ pub struct ChatView {
     pub pause_modifier: KeyboardModifier,
     replies: ReplyViewOptions,
     headers: HeaderOptions,
+    hidden: HiddenMessages,
     badge_options: BadgeOptions,
     colors: Colors,
     fonts: ChatFonts,
@@ -625,6 +675,8 @@ struct ChatFonts {
     small: FontId,
     bold: FontId,
     timestamp: FontId,
+    /// `FontStyle::Tiny`, for moderation buttons without an icon.
+    tiny: FontId,
 }
 
 impl ChatFonts {
@@ -634,6 +686,7 @@ impl ChatFonts {
             small: fonts.font(FontStyle::ChatMediumSmall),
             bold: fonts.font(FontStyle::ChatMediumBold),
             timestamp: fonts.font(FontStyle::TimestampMedium),
+            tiny: fonts.font(FontStyle::Tiny),
         }
     }
 }
@@ -647,11 +700,15 @@ impl Default for ChatView {
             thread_view: false,
             multi: None,
             reply_target: None,
+            moderation_mode: false,
+            my_login: None,
+            moderation_actions: Arc::from([]),
             pausable: false,
             pause_on_hover: 0.0,
             pause_modifier: KeyboardModifier::None,
             replies: ReplyViewOptions::default(),
             headers: HeaderOptions::default(),
+            hidden: HiddenMessages::default(),
             badge_options: BadgeOptions::default(),
             menu: None,
             selections: HashMap::new(),
@@ -664,6 +721,7 @@ impl Default for ChatView {
                 small: FontId::proportional(10.4),
                 bold: FontId::proportional(13.0),
                 timestamp: FontId::proportional(13.0),
+                tiny: FontId::monospace(8.0),
             },
         }
     }
@@ -740,6 +798,20 @@ impl ChatView {
         }
     }
 
+    /// Uses new `hideModerated`/`hideModerationActions` settings, laying
+    /// messages out again if they changed.
+    pub fn set_hidden_messages(&mut self, hidden: HiddenMessages) {
+        if hidden != self.hidden {
+            self.hidden = hidden;
+            self.splits.clear();
+            // Hidden messages have height 0 in the indexes, which would
+            // keep some of them from being laid out again.
+            for view in self.views.values_mut() {
+                view.index.forget_heights();
+            }
+        }
+    }
+
     /// Uses new "Visible badges" settings, laying messages out again if
     /// they changed.
     pub fn set_badge_options(&mut self, options: BadgeOptions) {
@@ -755,6 +827,29 @@ impl ChatView {
         !self.thread_view
             && self.search.is_none()
             && (self.multi.is_some() || !channel.is_special())
+    }
+
+    /// Uses new moderation buttons, laying messages out again if they
+    /// changed.
+    pub fn set_moderation_actions(&mut self, actions: Vec<ModerationAction>) {
+        if *self.moderation_actions != *actions {
+            self.moderation_actions = actions.into();
+            self.splits.clear();
+        }
+    }
+
+    /// Uses our new login (the broadcaster also gets buttons on mods'
+    /// messages), laying messages out again if it changed.
+    pub fn set_my_login(&mut self, login: Option<&str>) {
+        if self.my_login.as_deref() != login {
+            self.my_login = login.map(str::to_owned);
+            self.splits.clear();
+        }
+    }
+
+    /// There are moderation buttons to show.
+    pub fn has_moderation_actions(&self) -> bool {
+        !self.moderation_actions.is_empty()
     }
 
     pub fn set_theme(&mut self, theme: &Theme) {
@@ -832,6 +927,7 @@ impl ChatView {
         let colors = self.colors;
         let cosmetics = self.badge_options;
         let fonts = self.fonts.clone();
+        let tiny = fonts.tiny.clone();
         let cache = self.splits.entry(split).or_default();
         let select = self.selections.entry(split).or_default();
         let view = self.views.entry(split).or_default();
@@ -850,8 +946,11 @@ impl ChatView {
                 let ppp = ui.ctx().pixels_per_point();
                 // The indicator mode changes what's drawn.
                 let indicator = self.multi.map_or(0, |m| m as u64 + 1);
+                let moderation = self.moderation_mode && !self.moderation_actions.is_empty();
                 let key = (
-                    (width * 4.0) as u32 ^ (((ppp * 100.0) as u32) << 20),
+                    (width * 4.0) as u32
+                        ^ (((ppp * 100.0) as u32) << 20)
+                        ^ (u32::from(moderation) << 31),
                     images
                         .generation
                         .wrapping_add(badge_generation << 32)
@@ -883,10 +982,18 @@ impl ChatView {
                     reply_context: !self.thread_view && !self.replies.hide_reply_context,
                     reply_button: self.replies.show_reply_button && can_reply,
                     headers: self.headers,
+                    hidden: self.hidden,
+                    moderation_actions: if moderation {
+                        &self.moderation_actions
+                    } else {
+                        &[]
+                    },
+                    my_login: self.my_login.as_deref(),
                     colors,
                     fonts,
                     width,
                     ppp,
+                    style: std::cell::Cell::new(0),
                 };
 
                 // Follow the channel, guessing heights for new messages.
@@ -1168,6 +1275,25 @@ impl ChatView {
                                     tooltip = Some(tip);
                                 }
                             }
+                            Item::Button {
+                                rect: r,
+                                image,
+                                lines: text,
+                                ..
+                            } => {
+                                let r = r.translate(origin.to_vec2());
+                                let loaded = image.as_deref().and_then(|url| ctx.images.get(url));
+                                if let Some(img) = loaded {
+                                    painter.image(
+                                        animation.frame(img),
+                                        r,
+                                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                                        Color32::WHITE,
+                                    );
+                                } else if image.is_none() {
+                                    paint_text_icon(&painter, r, text, &tiny, colors.system);
+                                }
+                            }
                         }
                     }
                     if let Some((from, to)) = selected {
@@ -1226,6 +1352,7 @@ impl ChatView {
 
                 let link = hovered.and_then(|(_, i)| match i {
                     Some(Item::Text { link, .. }) => link.clone(),
+                    Some(Item::Button { link, .. }) => Some(link.clone()),
                     _ => None,
                 });
                 if link.is_some() {
@@ -1296,6 +1423,20 @@ impl ChatView {
                         }
                         Some(ElementLink::JumpToChannel(name)) => {
                             actions.push(ChatAction::JumpToChannel(name));
+                        }
+                        Some(ElementLink::UserAction(action)) => {
+                            let msg = hovered.and_then(|(seq, _)| {
+                                channel.messages.iter().find(|m| m.seq == seq)
+                            });
+                            if let Some(msg) = msg {
+                                actions.push(ChatAction::ModerationAction {
+                                    action,
+                                    channel: source_channel(),
+                                    login: msg.sender_login.as_deref().unwrap_or("").to_owned(),
+                                    message_id: msg.id.as_deref().unwrap_or("").to_owned(),
+                                    text: msg.text.to_string(),
+                                });
+                            }
                         }
                         Some(ElementLink::ReplyToMessage(id)) => {
                             let msg = hovered.and_then(|(seq, _)| {
@@ -1839,6 +1980,43 @@ fn username_right_click(
 
 /// `ReplyCurveLayoutElement::paint`: a line rising from the bottom that
 /// bends right toward the reply's context.
+/// `TextIconLayoutElement::paint`: one centered line, or two lines
+/// starting at the left, in the tiny font and the system color.
+fn paint_text_icon(
+    painter: &egui::Painter,
+    rect: Rect,
+    (line1, line2): &(String, String),
+    font: &FontId,
+    color: Color32,
+) {
+    if line2.is_empty() {
+        painter.text(
+            pos2(rect.center().x, rect.top()),
+            egui::Align2::CENTER_TOP,
+            line1,
+            font.clone(),
+            color,
+        );
+    } else {
+        // Qt draws text at its baseline: the first line ends half way
+        // down, the second at the bottom.
+        painter.text(
+            pos2(rect.left(), rect.center().y),
+            egui::Align2::LEFT_BOTTOM,
+            line1,
+            font.clone(),
+            color,
+        );
+        painter.text(
+            rect.left_bottom(),
+            egui::Align2::LEFT_BOTTOM,
+            line2,
+            font.clone(),
+            color,
+        );
+    }
+}
+
 fn paint_reply_curve(painter: &egui::Painter, rect: Rect, color: Color32) {
     // Width 18, pen 1.5, corner radius 6 and margin 2, as in the C++.
     let (radius, margin) = (6.0, 2.0);
@@ -1965,10 +2143,18 @@ struct LayoutCtx<'a> {
     reply_context: bool,
     reply_button: bool,
     headers: HeaderOptions,
+    hidden: HiddenMessages,
+    /// The buttons to put in front of messages; empty outside moderation
+    /// mode.
+    moderation_actions: &'a [ModerationAction],
+    my_login: Option<&'a str>,
     colors: Colors,
     fonts: ChatFonts,
     width: f32,
     ppp: f32,
+    /// Technorino's markdown style for the text being laid out
+    /// ([`chatterino_core::markdown`] flags), 0 for none.
+    style: std::cell::Cell<u8>,
 }
 
 /// One element waiting for its line to finish.
@@ -2092,6 +2278,14 @@ impl Lines {
                     background,
                     menu,
                 },
+                Item::Button {
+                    image, lines, link, ..
+                } => Item::Button {
+                    rect: Rect::from_min_size(pos, p.size),
+                    image,
+                    lines,
+                    link,
+                },
             });
         }
         self.x = 0.0;
@@ -2156,12 +2350,18 @@ impl LayoutCtx<'_> {
                 let font = self.fonts.timestamp.clone();
                 let text = time.format(TIMESTAMP_FORMAT).to_string();
                 self.text_with_link(lines, &text, self.colors.system, true, None, &font);
+                // AutoMod and suspicious user lines: the buttons act on
+                // the user named next (`eventsub/MessageBuilder.cpp`).
+                let part = std::mem::replace(&mut lines.part, Part::Meta);
+                self.moderation_buttons(lines);
+                lines.part = part;
             }
             Word::Text(_)
             | Word::Span { .. }
             | Word::Link(_)
             | Word::LinkSpan { .. }
             | Word::ChannelLink { .. }
+            | Word::Styled { .. }
             | Word::Emote { .. }
             | Word::Cheer(_) => {}
         }
@@ -2232,7 +2432,52 @@ impl LayoutCtx<'_> {
     }
 
     fn galley_in(&self, text: String, color: Color32, font: &FontId) -> Arc<Galley> {
-        self.ui.painter().layout_no_wrap(text, font.clone(), color)
+        use chatterino_core::markdown::{BOLD, CODE, ITALIC, STRIKE};
+        let style = self.style.get();
+        if style == 0 {
+            return self.ui.painter().layout_no_wrap(text, font.clone(), color);
+        }
+        let font_id = if style & CODE != 0 {
+            FontId::monospace(font.size)
+        } else if style & BOLD != 0 {
+            self.fonts.bold.clone()
+        } else {
+            font.clone()
+        };
+        let format = egui::TextFormat {
+            font_id,
+            color,
+            italics: style & ITALIC != 0,
+            strikethrough: if style & STRIKE != 0 {
+                egui::Stroke::new(1.0, color)
+            } else {
+                egui::Stroke::NONE
+            },
+            background: if style & CODE != 0 {
+                // Follows the text color, so it shows on light themes too.
+                color.gamma_multiply(0.12)
+            } else {
+                Color32::TRANSPARENT
+            },
+            ..Default::default()
+        };
+        let job = egui::text::LayoutJob::single_section(text, format);
+        self.ui.painter().layout_job(job)
+    }
+
+    /// Plain words in a markdown style (Technorino's `markdownParsing`).
+    fn styled(&self, lines: &mut Lines, word: &Word, text: &str, color: Color32) {
+        let Word::Styled { style, .. } = word else {
+            return;
+        };
+        self.style.set(*style);
+        // Punctuation after the closing marker follows without a space.
+        let last_space = style & chatterino_core::markdown::NO_SPACE == 0;
+        let mut words = word.plain_words(text).peekable();
+        while let Some(text) = words.next() {
+            self.text(lines, text, color, words.peek().is_some() || last_space);
+        }
+        self.style.set(0);
     }
 
     fn text(&self, lines: &mut Lines, text: &str, color: Color32, trailing_space: bool) {
@@ -2331,6 +2576,20 @@ impl LayoutCtx<'_> {
             word: 0,
             same_word: false,
         };
+        // Every element skipped: the message takes no space.
+        if self.hidden.hides(msg) {
+            return Layout {
+                key,
+                state: (msg.disabled, msg.deleted),
+                height: 0.0,
+                highlight: None,
+                items: Vec::new(),
+                sels: Vec::new(),
+                item_lines: Vec::new(),
+                line_spans: Vec::new(),
+                space,
+            };
+        }
         let dim = msg.disabled;
         // Disabled messages keep their colors; an overlay dims them.
         let text_color = colors.text;
@@ -2389,14 +2648,25 @@ impl LayoutCtx<'_> {
                         }
                     }
                     Word::ChannelLink { .. } => self.channel_link(&mut lines, word, &msg.text),
+                    Word::Styled { .. } => {
+                        self.styled(&mut lines, word, &msg.text, colors.system);
+                    }
                     Word::Emote { .. } => {}
                     other => self.special_word(&mut lines, other),
                 }
             }
         } else {
             // Badges and the username (`MessageElementFlag::Badges`,
-            // `Username`).
+            // `Username`), after the moderation buttons.
             lines.part = Part::Meta;
+            // Held messages get theirs on their second line instead.
+            let inner_timestamp = msg.words.iter().any(|w| matches!(w, Word::Timestamp(_)));
+            if !self.moderation_actions.is_empty()
+                && !inner_timestamp
+                && moderation_actions::has_buttons(msg, self.my_login)
+            {
+                self.moderation_buttons(&mut lines);
+            }
             self.badges(&mut lines, msg, dim);
             let name_color = rgb(msg.name_color);
             // Usernames are `ChatMediumBold`.
@@ -2560,6 +2830,26 @@ impl LayoutCtx<'_> {
         }
     }
 
+    /// `TwitchModerationElement::addToContainer`: a 16×16 button per
+    /// moderation action.
+    fn moderation_buttons(&self, lines: &mut Lines) {
+        let size = vec2(16.0, 16.0);
+        for action in self.moderation_actions {
+            let image = action.image().map(|image| match image {
+                ActionImage::Url(url) => url.to_owned(),
+                ActionImage::Ban => images::BUTTON_BAN.to_owned(),
+                ActionImage::TrashCan => images::BUTTON_TRASH_CAN.to_owned(),
+            });
+            let item = Item::Button {
+                rect: Rect::NOTHING,
+                image,
+                lines: Box::new((action.line1.clone(), action.line2.clone())),
+                link: ElementLink::UserAction(action.action.clone()),
+            };
+            lines.add(size, false, true, item, (String::new(), true));
+        }
+    }
+
     /// `getTwitchBadge`: the Twitch logo for multi-channel splits.
     fn platform_badge(&mut self, lines: &mut Lines) {
         let set = ImageSet::from_urls(
@@ -2654,6 +2944,7 @@ impl LayoutCtx<'_> {
                     }
                 }
                 Word::ChannelLink { .. } => self.channel_link(lines, word, &msg.text),
+                Word::Styled { .. } => self.styled(lines, word, &msg.text, color),
                 Word::Mention { .. }
                 | Word::Button { .. }
                 | Word::LineBreak

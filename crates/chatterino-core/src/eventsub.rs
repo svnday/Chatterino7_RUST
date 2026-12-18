@@ -676,6 +676,7 @@ pub fn suspicious_user_message(
     msg.channel = str_of(event, "broadcaster_user_login").to_owned().into();
     msg.sender_login = Some(login.clone().into());
     msg.pubsub = true;
+    msg.traits.restricted = true;
     msg.words.extend(text_words(&header));
     let channel = msg.channel.clone();
     held_message_tail(&mut msg, &channel, time, &name, &login, text, colors);
@@ -1219,6 +1220,7 @@ mod tests {
             "Suspicious User: Restricted. Detected as likely ban evader. Banned in 2 shared channels Sus: hi there".into()
         );
         assert_eq!(msg.display_name, "Suspicious User".into());
+        assert!(msg.traits.restricted);
         let mut monitored = e.clone();
         monitored["low_trust_status"] = "active_monitoring".into();
         assert!(suspicious_user_message(&monitored, now(), &HashMap::new()).is_none());

@@ -46,6 +46,8 @@ pub enum CardAction {
     Command { channel: String, text: String },
     /// `SplitInput::setWhisperTarget`.
     Whisper { split: SplitId, user: String },
+    /// "Open channel in a new popup window" in the avatar's menu.
+    OpenChannelInPopup(String),
     /// "Open channel in a new tab" in the avatar's menu.
     OpenChannelInTab(String),
     /// "Ignore highlights" toggled.
@@ -77,6 +79,9 @@ pub struct CardEnv<'a> {
     pub user_data: &'a UserDataStore,
     /// Streamer mode is on and `/streamerMode/hideUserNotes` is set.
     pub hide_notes: bool,
+    /// Streamer mode is on and `/streamerMode/hideUsercardAvatars` is set:
+    /// the streamer mode picture is shown instead (`loadCurrentAvatar`).
+    pub hide_avatar: bool,
     /// `/misc/showPronouns`
     pub show_pronouns: bool,
     /// `/misc/displaySevenTVAnimatedProfile`
@@ -214,6 +219,10 @@ impl UserCards {
 
     pub fn set_header_options(&mut self, options: crate::chat_view::HeaderOptions) {
         self.view.set_header_options(options);
+    }
+
+    pub fn set_hidden_messages(&mut self, hidden: crate::chat_view::HiddenMessages) {
+        self.view.set_hidden_messages(hidden);
     }
 
     /// `ChannelView::showUserInfoPopup` and `UserInfoPopup::setData`:
@@ -693,7 +702,10 @@ fn card_ui(
                 // An animated 7TV avatar plays like in a QMovie, waking
                 // the card when its next frame is due.
                 let mut movie = images.movie();
-                if let Some(img) = shown.as_deref().and_then(|u| images.get(u)) {
+                if env.hide_avatar {
+                    egui::Image::new(egui::include_image!("../../../resources/streamerMode.png"))
+                        .paint_at(ui, rect);
+                } else if let Some(img) = shown.as_deref().and_then(|u| images.get(u)) {
                     ui.painter().image(
                         movie.frame(img),
                         rect,
@@ -703,7 +715,7 @@ fn card_ui(
                     movie.schedule(ui.ctx());
                 }
                 // `switchAvatars`: only when 7TV has its own picture.
-                if card.seventv_avatar.is_some() {
+                if card.seventv_avatar.is_some() && !env.hide_avatar {
                     let text = if card.show_twitch_avatar {
                         "Show 7TV"
                     } else {
@@ -732,6 +744,12 @@ fn card_ui(
                 }
                 if ui.button("Copy avatar link").clicked() {
                     ui.ctx().copy_text(url);
+                    ui.close();
+                }
+                if ui.button("Open channel in a new popup window").clicked() {
+                    actions.push(CardAction::OpenChannelInPopup(
+                        card.user_name.to_lowercase(),
+                    ));
                     ui.close();
                 }
                 if ui.button("Open channel in a new tab").clicked() {

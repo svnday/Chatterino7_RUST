@@ -19,6 +19,9 @@ pub struct HeaderSettings {
     pub game: bool,
     /// `headerStreamTitle`
     pub stream_title: bool,
+    /// Streamer mode is on and `/streamerMode/hideViewerCountAndDuration`
+    /// is set: the tooltip says `<Streamer Mode>` instead.
+    pub hide_viewer_count_and_duration: bool,
 }
 
 /// `localizeNumbers` with an English locale: `12345` → `12,345`.
@@ -72,8 +75,9 @@ pub fn format_title(status: &StreamStatus, settings: HeaderSettings) -> String {
 }
 
 /// The split header's `formatTooltip` as plain lines (no thumbnail yet):
-/// title, game, then "Live for 2h 5m with 1,234 viewers".
-pub fn format_tooltip(status: &StreamStatus) -> String {
+/// title, game, then "Live for 2h 5m with 1,234 viewers" (`<Streamer Mode>`
+/// when `hide_stats`).
+pub fn format_tooltip(status: &StreamStatus, hide_stats: bool) -> String {
     let mut lines = Vec::new();
     if !status.title.is_empty() {
         lines.push(status.title.clone());
@@ -82,12 +86,16 @@ pub fn format_tooltip(status: &StreamStatus) -> String {
     if !status.game.is_empty() {
         lines.push(status.game.clone());
     }
-    lines.push(format!(
-        "{} for {} with {} viewers",
-        if status.rerun { "Vod-casting" } else { "Live" },
-        status.uptime,
-        localize_number(status.viewer_count)
-    ));
+    if hide_stats {
+        lines.push("<Streamer Mode>".to_owned());
+    } else {
+        lines.push(format!(
+            "{} for {} with {} viewers",
+            if status.rerun { "Vod-casting" } else { "Live" },
+            status.uptime,
+            localize_number(status.viewer_count)
+        ));
+    }
     lines.join("\n")
 }
 
@@ -103,7 +111,7 @@ pub fn header_text(channel: &Channel, settings: HeaderSettings) -> (String, Stri
     let status = &channel.live.status;
     let tooltip = if status.live {
         title.push_str(&format_title(status, settings));
-        format_tooltip(status)
+        format_tooltip(status, settings.hide_viewer_count_and_duration)
     } else {
         format_offline_tooltip(status)
     };
@@ -133,6 +141,7 @@ mod tests {
             viewer_count: true,
             game: true,
             stream_title: true,
+            hide_viewer_count_and_duration: false,
         };
         let (title, tooltip) = header_text(&channel, all);
         assert_eq!(
@@ -143,6 +152,17 @@ mod tests {
             tooltip,
             "  a   b \n\nJust Chatting\nLive for 2h 5m with 12,345 viewers"
         );
+        // SplitHeader formatTooltip in streamer mode; the title keeps them.
+        let hidden = HeaderSettings {
+            hide_viewer_count_and_duration: true,
+            ..all
+        };
+        let (title, tooltip) = header_text(&channel, hidden);
+        assert_eq!(
+            title,
+            "Pajlada (live) - 2h 5m - 12,345 - Just Chatting - a b"
+        );
+        assert_eq!(tooltip, "  a   b \n\nJust Chatting\n<Streamer Mode>");
     }
 
     #[test]

@@ -19,7 +19,7 @@ chatterino-liveupdates = { path = "crates/chatterino-liveupdates" }
 chatterino-providers = { path = "crates/chatterino-providers" }
 chatterino-settings = { path = "crates/chatterino-settings" }
 chatterino-twitch = { path = "crates/chatterino-twitch" }
-arboard = { version = "3", default-features = false }
+arboard = { version = "3", default-features = false, features = ["image-data"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 eframe = { version = "0.38", features = ["persistence"] }
 # SVG icons in the settings dialog.
@@ -38,7 +38,7 @@ keyring = "4"
 regex = "1"
 # Native folder picker ("Choose cache path").
 rfd = "0.18"
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "http2"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "http2", "multipart"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 # Pin rustls to the `ring` crypto provider; tokio-tungstenite enables none.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }

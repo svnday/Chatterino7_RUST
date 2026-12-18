@@ -345,6 +345,49 @@ pub struct Prediction {
     pub outcomes: Vec<PredictionOutcome>,
 }
 
+/// `HelixSentMessage::dropReason`.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default)]
+pub struct DropReason {
+    pub code: String,
+    pub message: String,
+}
+
+/// `HelixSentMessage`: what Send Chat Message answers.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default)]
+pub struct SentMessage {
+    #[serde(rename = "message_id")]
+    pub id: String,
+    pub is_sent: bool,
+    pub drop_reason: Option<DropReason>,
+}
+
+/// The text of a pinned message (`message.text`).
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default)]
+pub struct PinnedText {
+    pub text: String,
+}
+
+/// `HelixPinnedChatMessage`.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default)]
+pub struct PinnedChatMessage {
+    pub sender_user_id: String,
+    pub sender_user_login: String,
+    pub sender_user_name: String,
+    pub pinned_by_user_id: String,
+    pub pinned_by_user_login: String,
+    pub pinned_by_user_name: String,
+    pub message_id: String,
+    pub message: PinnedText,
+    /// RFC 3339.
+    pub starts_at: String,
+    /// RFC 3339; `None` until the stream ends.
+    pub ends_at: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

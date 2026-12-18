@@ -149,6 +149,12 @@ impl ReplyThreadPopups {
         }
     }
 
+    pub fn set_hidden_messages(&mut self, hidden: crate::chat_view::HiddenMessages) {
+        for p in &mut self.popups {
+            p.view.set_hidden_messages(hidden);
+        }
+    }
+
     pub fn set_fade_history(&mut self, fade: bool) {
         for p in &mut self.popups {
             p.view.fade_history = fade;

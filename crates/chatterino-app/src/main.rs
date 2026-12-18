@@ -18,11 +18,13 @@ mod accounts;
 mod app;
 mod chat_view;
 mod chatter_list;
+mod clipboard_keys;
 mod crash;
 mod emote_popup;
 mod emotes;
 mod followed_channels;
 mod fonts;
+mod image_uploader;
 mod images;
 mod link_info;
 mod quick_switcher;
@@ -32,6 +34,7 @@ mod selection;
 mod settings_dialog;
 mod sound;
 mod split_input;
+mod streamer_mode;
 mod toasts;
 mod twitch_services;
 mod user_card;
@@ -107,6 +110,8 @@ fn main() -> eframe::Result {
             .with_min_inner_size([240.0, 200.0])
             .with_app_id("chatterino")
             .with_icon(window_icon()),
+        // `clipboard_keys::ClipboardKeys` handles Ctrl+X/C/V instead.
+        clipboard_shortcuts: false,
         ..Default::default()
     };
     eframe::run_native(
@@ -123,7 +128,7 @@ fn main() -> eframe::Result {
 }
 
 /// The window and taskbar icon, `resources/icon.png`.
-fn window_icon() -> std::sync::Arc<eframe::egui::IconData> {
+pub(crate) fn window_icon() -> std::sync::Arc<eframe::egui::IconData> {
     let png = include_bytes!("../../../resources/icon.png");
     let icon = image::load_from_memory_with_format(png, image::ImageFormat::Png)
         .map(|i| i.into_rgba8())

@@ -6,6 +6,7 @@
 use chatterino_core::layout::{Rect as CoreRect, SplitTree, Tab};
 use chatterino_core::notebook::{self as nb, CloseScope, LiveStatus, Visibility};
 use chatterino_core::notebook_layout::{self as nl, TAB_HEIGHT, TabLocation};
+use chatterino_core::tab_groups::{self, StripItem};
 use chatterino_core::tab_highlight::HighlightState;
 use chatterino_settings::enums::{NotebookTabLocation, NotebookTabVisibility, TabStyle};
 use chatterino_settings::hotkeys::Category;
@@ -36,12 +37,30 @@ pub struct NotebookUi {
     hidden_info: bool,
 }
 
-/// The "Rename Tab" dialog (`NotebookTab::showRenameDialog`).
+/// The "Rename Tab" dialog (`NotebookTab::showRenameDialog`), also used
+/// to name tab groups.
 struct Rename {
-    tab: u64,
+    target: RenameTarget,
     text: String,
     placeholder: String,
     focus: bool,
+}
+
+enum RenameTarget {
+    Tab(u64),
+    Group(String),
+    /// "New Group…" for this tab.
+    NewGroup(u64),
+}
+
+impl RenameTarget {
+    fn title(&self) -> &'static str {
+        match self {
+            Self::Tab(_) => "Rename Tab",
+            Self::Group(_) => "Rename Group",
+            Self::NewGroup(_) => "New Group",
+        }
+    }
 }
 
 /// A `QMessageBox::question` before tabs are closed.
@@ -53,6 +72,7 @@ struct Confirm {
 
 enum Close {
     One(u64),
+    Group(String),
     Many(u64, CloseScope),
 }
 
@@ -60,11 +80,18 @@ enum Close {
 enum Event {
     Select(usize),
     Rename(u64),
+    SetGroup(u64, Option<String>),
+    NewGroup(u64),
+    RenameGroup(String),
+    Ungroup(String),
+    CloseGroup(String),
     Close(u64),
     /// "Close Tab" in the menu closes without asking.
     CloseNow(u64),
     CloseMany(u64, CloseScope),
     Duplicate(u64),
+    /// "Popup Tab" (`SplitContainer::popup`).
+    Popup(u64),
     Highlights(u64, bool),
     AlwaysShow(u64, bool),
     Visibility(VisibilityChoice),
@@ -74,9 +101,12 @@ enum Event {
     Move(u64, usize),
     Add,
     Settings,
+    /// The streamer mode icon opens its settings page.
+    StreamerModeSettings,
 }
 
 /// What a tab shows, gathered before drawing.
+#[derive(Clone)]
 struct TabInfo {
     uid: u64,
     title: String,
@@ -85,6 +115,9 @@ struct TabInfo {
     live: LiveStatus,
     highlights_enabled: bool,
     always_show: bool,
+    group: Option<String>,
+    /// Set for a tab group's item in the strip.
+    is_group: bool,
 }
 
 /// The "Tab visibility" entries.
@@ -101,6 +134,7 @@ pub(super) enum VisibilityChoice {
 /// What the tab and notebook menus show.
 struct MenuInfo {
     close_shortcut: String,
+    popup_shortcut: String,
     locked: bool,
     top_most: bool,
     visibility: Visibility,
@@ -108,6 +142,8 @@ struct MenuInfo {
     visibility_shortcuts: [String; 3],
     /// Tabs on a side: "Top"/"Bottom" instead of "Left"/"Right".
     vertical: bool,
+    /// The tab groups in use.
+    groups: Vec<String>,
 }
 
 impl ChatterinoApp {
@@ -203,7 +239,7 @@ impl ChatterinoApp {
     }
 
     fn tab_infos(&self) -> Vec<TabInfo> {
-        self.main_window()
+        self.window()
             .tabs
             .iter()
             .map(|tab| {
@@ -225,6 +261,8 @@ impl ChatterinoApp {
                     live,
                     highlights_enabled: tab.highlights_enabled,
                     always_show: tab.always_show,
+                    group: tab.group.clone(),
+                    is_group: false,
                 }
             })
             .collect()
@@ -244,6 +282,10 @@ impl ChatterinoApp {
                 .hotkeys
                 .display_sequence(Category::Window, "removeTab", None)
                 .to_string(),
+            popup_shortcut: self
+                .hotkeys
+                .display_sequence(Category::Window, "popup", Some(&["window"]))
+                .to_string(),
             locked: self.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT),
             top_most: self.settings.get(&keys::WINDOW_TOP_MOST),
             visibility: self.tab_visibility(),
@@ -253,6 +295,7 @@ impl ChatterinoApp {
                     .to_string()
             }),
             vertical: location.is_vertical(),
+            groups: tab_groups::group_names(&self.window().tabs),
         };
         let style = TabStyleInfo {
             location,
@@ -263,17 +306,27 @@ impl ChatterinoApp {
             font: egui::TextStyle::Body.resolve(ui.style()),
         };
         let rename_on_click = !self.settings.get(&keys::DISABLE_TAB_RENAMING_ON_CLICK);
-        let dragging_split = self.split_drag.is_some();
+        let dragging_split = self.dragging_split_here();
 
         // The shown tabs, measured (`minimumTabWidth`).
-        let shown: Vec<usize> = (0..tabs.len()).filter(|&i| visible[i]).collect();
+        // The strip: shown tabs, with each tab group as one item.
+        let groups: Vec<Option<&str>> = tabs.iter().map(|t| t.group.as_deref()).collect();
+        let items: Vec<(StripItem, TabInfo)> = tab_groups::strip_items(&groups, &visible)
+            .into_iter()
+            .map(|item| {
+                let info = match &item {
+                    StripItem::Tab(i) => tabs[*i].clone(),
+                    StripItem::Group { name, members } => group_info(name, members, &tabs),
+                };
+                (item, info)
+            })
+            .collect();
         let divider = if style.compact { 1.5 } else { 1.0 };
-        let extra = if style.show_x { 32.0 } else { 16.0 } / divider;
-        let galleys: Vec<_> = shown
+        let galleys: Vec<_> = items
             .iter()
-            .map(|&i| {
+            .map(|(_, info)| {
                 ui.painter().layout_no_wrap(
-                    tabs[i].title.clone(),
+                    info.title.clone(),
                     style.font.clone(),
                     Color32::PLACEHOLDER,
                 )
@@ -281,11 +334,18 @@ impl ChatterinoApp {
             .collect();
         let widths: Vec<f32> = galleys
             .iter()
-            .map(|g| (g.size().x + extra).floor().clamp(TAB_HEIGHT, 150.0))
+            .zip(&items)
+            .map(|(g, (_, info))| {
+                let x = style.show_x && !info.is_group;
+                let extra = if x { 32.0 } else { 16.0 } / divider;
+                (g.size().x + extra).floor().clamp(TAB_HEIGHT, 150.0)
+            })
             .collect();
-        // The notebook's own buttons: settings, then the account.
-        let show_settings = !self.settings.get(&keys::HIDE_PREFERENCES_BUTTON);
-        let show_user = !self.settings.get(&keys::HIDE_USER_BUTTON);
+        // The notebook's own buttons: settings, then the account. Only the
+        // main window has them (`Window::addCustomTitlebarButtons`).
+        let main = self.window().main;
+        let show_settings = main && !self.settings.get(&keys::HIDE_PREFERENCES_BUTTON);
+        let show_user = main && !self.settings.get(&keys::HIDE_USER_BUTTON);
         let mut buttons = Vec::new();
         if show_user {
             let label = self
@@ -298,6 +358,12 @@ impl ChatterinoApp {
             buttons.push((text.size().x + 2.0 * ui.spacing().button_padding.x + 4.0).ceil());
         }
         if show_settings {
+            buttons.push(TAB_HEIGHT);
+        }
+        // SplitNotebook's streamer mode icon, shown while streamer mode is
+        // on (`updateStreamerModeIcon`).
+        let show_streamer = main && crate::streamer_mode::is_active(&self.settings);
+        if show_streamer {
             buttons.push(TAB_HEIGHT);
         }
         let layout = nl::layout(&nl::LayoutInput {
@@ -370,10 +436,44 @@ impl ChatterinoApp {
             }
             response.context_menu(|ui| notebook_menu_ui(ui, &menu, &mut events));
         }
+        if show_streamer && let Some(rect) = button_rects.next() {
+            let response = ui
+                .put(
+                    rect,
+                    egui::Button::image(egui::include_image!(
+                        "../../../../resources/buttons/streamerModeEnabledDark.svg"
+                    ))
+                    .frame(false),
+                )
+                .on_hover_text("Streamer Mode");
+            if response.clicked() {
+                events.push(Event::StreamerModeSettings);
+            }
+        }
 
-        for ((&i, rect), galley) in shown.iter().zip(&layout.tabs).zip(galleys) {
-            let tab = &tabs[i];
+        for (((item, tab), rect), galley) in items.iter().zip(&layout.tabs).zip(galleys) {
             let rect = to_egui(*rect);
+            if let StripItem::Group { name, members } = item {
+                self.group_ui(
+                    ui,
+                    GroupItem {
+                        name,
+                        members,
+                        info: tab,
+                        tabs: &tabs,
+                        visible: &visible,
+                        menu: &menu,
+                    },
+                    rect,
+                    galley,
+                    &style,
+                    &mut events,
+                );
+                continue;
+            }
+            let &StripItem::Tab(i) = item else {
+                continue;
+            };
             let response = self.tab_ui(ui, tab, rect, galley, &style, &mut events);
             // mousePressEvent: a press selects the tab.
             let pressed = response.hovered() && ui.input(|i| i.pointer.primary_pressed());
@@ -457,7 +557,13 @@ impl ChatterinoApp {
                 HighlightState::None => theme.regular,
             }
         };
-        let text_color = rgba(colors.text);
+        // A group holding the selected tab still shows its other tabs'
+        // unread state in its text.
+        let text_color = rgba(match tab.highlight {
+            HighlightState::Highlighted if tab.is_group => theme.highlighted.text,
+            HighlightState::NewMessage if tab.is_group => theme.new_message.text,
+            _ => colors.text,
+        });
         let divider: f32 = if style.compact { 1.5 } else { 1.0 };
         let response = ui.interact(
             rect,
@@ -484,7 +590,7 @@ impl ChatterinoApp {
         if tab.selected {
             x_rect = translate_for(x_rect, location, 1.0);
         }
-        let draw_x = style.show_x && (hovered || tab.selected);
+        let draw_x = style.show_x && !tab.is_group && (hovered || tab.selected);
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let over_x = draw_x && pointer.is_some_and(|p| x_rect.contains(p));
 
@@ -492,7 +598,7 @@ impl ChatterinoApp {
         if response.hovered() && ui.input(|i| i.pointer.primary_pressed()) {
             self.notebook.pressed_x = over_x.then_some(tab.uid);
         }
-        if response.drag_started_by(egui::PointerButton::Primary) {
+        if response.drag_started_by(egui::PointerButton::Primary) && !tab.is_group {
             self.notebook.dragging = Some((tab.uid, rect.size()));
         }
         // mouseReleaseEvent: pressing and releasing on the X asks to close
@@ -612,12 +718,42 @@ impl ChatterinoApp {
             Event::Rename(uid) => {
                 if let Some(tab) = self.tab_by_uid(uid) {
                     self.notebook.rename = Some(Rename {
-                        tab: uid,
+                        target: RenameTarget::Tab(uid),
                         text: tab.custom_title.clone().unwrap_or_default(),
                         placeholder: tab.splits.title(),
                         focus: true,
                     });
                 }
+            }
+            Event::SetGroup(uid, group) => self.set_tab_group(uid, group),
+            Event::NewGroup(uid) => {
+                let name = tab_groups::new_group_name(&self.window().tabs);
+                self.notebook.rename = Some(Rename {
+                    target: RenameTarget::NewGroup(uid),
+                    text: name.clone(),
+                    placeholder: name,
+                    focus: true,
+                });
+            }
+            Event::RenameGroup(name) => {
+                self.notebook.rename = Some(Rename {
+                    target: RenameTarget::Group(name.clone()),
+                    text: name.clone(),
+                    placeholder: name,
+                    focus: true,
+                });
+            }
+            Event::Ungroup(name) => {
+                tab_groups::ungroup(&mut self.window_mut().tabs, &name);
+            }
+            Event::CloseGroup(name) => {
+                self.notebook.confirm = Some(Confirm {
+                    title: "Close Group".to_owned(),
+                    text: format!(
+                        "Are you sure you want to close all tabs in the group \"{name}\"?"
+                    ),
+                    close: Close::Group(name),
+                });
             }
             Event::Close(uid) => {
                 self.notebook.confirm = Some(Confirm {
@@ -641,6 +777,7 @@ impl ChatterinoApp {
                 });
             }
             Event::Duplicate(uid) => self.duplicate_tab(uid),
+            Event::Popup(uid) => self.popup_tab(uid),
             Event::Highlights(uid, on) => {
                 if let Some(tab) = self.tab_by_uid_mut(uid) {
                     tab.highlights_enabled = on;
@@ -657,7 +794,7 @@ impl ChatterinoApp {
             Event::Sort => {
                 // The menu entry is disabled while the layout is locked.
                 if !self.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
-                    nb::sort_alphabetically(&mut self.layout.main_window_mut().tabs);
+                    nb::sort_alphabetically(&mut self.window_mut().tabs);
                 }
             }
             Event::Move(uid, to) => {
@@ -667,19 +804,16 @@ impl ChatterinoApp {
             }
             Event::Add => self.new_tab(),
             Event::Settings => self.open_settings(Preference::None),
+            Event::StreamerModeSettings => self.open_settings(Preference::StreamerMode),
         }
     }
 
     fn tab_by_uid(&self, uid: u64) -> Option<&Tab> {
-        self.main_window().tabs.iter().find(|t| t.uid.0 == uid)
+        self.window().tabs.iter().find(|t| t.uid.0 == uid)
     }
 
     fn tab_by_uid_mut(&mut self, uid: u64) -> Option<&mut Tab> {
-        self.layout
-            .main_window_mut()
-            .tabs
-            .iter_mut()
-            .find(|t| t.uid.0 == uid)
+        self.window_mut().tabs.iter_mut().find(|t| t.uid.0 == uid)
     }
 
     /// `Notebook::rearrangePage`: does nothing while the layout is locked.
@@ -687,7 +821,7 @@ impl ChatterinoApp {
         if self.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
             return;
         }
-        nb::move_item(&mut self.layout.main_window_mut().tabs, from, to);
+        nb::move_item(&mut self.window_mut().tabs, from, to);
     }
 
     /// `Notebook::duplicatePage`: a copy right after the tab, not
@@ -696,10 +830,10 @@ impl ChatterinoApp {
         let Some(index) = self.tab_index_of(uid) else {
             return;
         };
-        let original = self.main_window().tabs[index].clone();
+        let original = self.window().tabs[index].clone();
         let copy = nb::duplicate(&original, &mut self.ids);
         let new_uid = copy.uid.0;
-        self.layout.main_window_mut().tabs.insert(index + 1, copy);
+        self.window_mut().tabs.insert(index + 1, copy);
         self.tab_highlights.copy_tab(uid, new_uid);
         self.sync_channels();
     }
@@ -707,16 +841,15 @@ impl ChatterinoApp {
     /// `Notebook::removePage`: picks the tab to select first, like a web
     /// browser (the next visible tab, else the previous one).
     pub(super) fn close_tab(&mut self, index: usize) {
-        if index >= self.main_window().tabs.len() {
+        if index >= self.window().tabs.len() {
             return;
         }
         let visible = self.visible_tabs();
-        let was_selected = self.main_window().tabs[index].selected;
+        let was_selected = self.window().tabs[index].selected;
         let next = nb::selection_after_remove(&visible, index);
-        let window = self.layout.main_window_mut();
-        let uid = window.tabs[index].uid.0;
-        window.tabs.remove(index);
+        let uid = self.window_mut().tabs.remove(index).uid.0;
         self.tab_history.remove_page(uid);
+        let window = self.window_mut();
         // The Rust layout always keeps one tab.
         if window.tabs.is_empty() {
             window.tabs.push(Tab::new(SplitTree::default()));
@@ -752,7 +885,7 @@ impl ChatterinoApp {
             return;
         };
         let selected = self.selected_tab_index();
-        match nb::move_target(selected, self.main_window().tabs.len(), arg) {
+        match nb::move_target(selected, self.window().tabs.len(), arg) {
             Ok(Some(to)) => self.rearrange_tab(selected, to),
             Ok(None) => {}
             Err(err) => tracing::warn!("{err}"),
@@ -781,7 +914,7 @@ impl ChatterinoApp {
             let mut done = None;
             let modal = egui::Modal::new(egui::Id::unique("rename-tab")).show(ctx, |ui| {
                 ui.set_min_width(250.0);
-                ui.heading("Rename Tab");
+                ui.heading(rename.target.title());
                 ui.label("Name:");
                 let edit = egui::TextEdit::singleline(&mut rename.text)
                     .hint_text(rename.placeholder.as_str())
@@ -815,8 +948,30 @@ impl ChatterinoApp {
             }
             if let Some(accepted) = done {
                 let rename = self.notebook.rename.take().expect("open above");
-                if accepted && let Some(tab) = self.tab_by_uid_mut(rename.tab) {
-                    tab.custom_title = nb::renamed_title(&rename.text);
+                if accepted {
+                    match rename.target {
+                        RenameTarget::Tab(uid) => {
+                            if let Some(tab) = self.tab_by_uid_mut(uid) {
+                                tab.custom_title = nb::renamed_title(&rename.text);
+                            }
+                        }
+                        RenameTarget::Group(from) => {
+                            tab_groups::rename_group(
+                                &mut self.window_mut().tabs,
+                                &from,
+                                &rename.text,
+                            );
+                        }
+                        RenameTarget::NewGroup(uid) => {
+                            let name = rename.text.trim();
+                            let name = if name.is_empty() {
+                                rename.placeholder.as_str()
+                            } else {
+                                name
+                            };
+                            self.set_tab_group(uid, Some(name.to_owned()));
+                        }
+                    }
                 }
             }
         }
@@ -850,6 +1005,17 @@ impl ChatterinoApp {
                             }
                         }
                         Close::Many(uid, scope) => self.close_tabs(uid, scope),
+                        Close::Group(name) => {
+                            // Only the tabs the group shows, like "Close
+                            // Multiple Tabs". Highest index first, so the
+                            // others keep their places.
+                            let visible = self.visible_tabs();
+                            for i in tab_groups::members_descending(&self.window().tabs, &name) {
+                                if visible[i] {
+                                    self.close_tab(i);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -954,10 +1120,18 @@ fn tab_menu_ui(
             }
         });
     });
+    if ui
+        .add(egui::Button::new("Popup Tab").shortcut_text(menu.popup_shortcut.as_str()))
+        .clicked()
+    {
+        events.push(Event::Popup(tab.uid));
+        ui.close();
+    }
     if ui.button("Duplicate Tab").clicked() {
         events.push(Event::Duplicate(tab.uid));
         ui.close();
     }
+    group_submenu_ui(ui, tab, menu, events);
     let mut highlights = tab.highlights_enabled;
     if ui
         .checkbox(&mut highlights, "Mark Tab as Unread on New Messages")
@@ -1068,4 +1242,194 @@ fn add_button(
     painter.line_segment([pos2(c.x - a, c.y), pos2(c.x + a, c.y)], stroke);
     painter.line_segment([pos2(c.x, c.y - a), pos2(c.x, c.y + a)], stroke);
     response.on_hover_text("Add new tab")
+}
+
+/// The strip item of a tab group: its name (and the selected tab's title
+/// when it holds the selected tab), the strongest highlight of its tabs,
+/// and live when one of them is.
+fn group_info(name: &str, members: &[usize], tabs: &[TabInfo]) -> TabInfo {
+    let selected = members.iter().find(|&&i| tabs[i].selected);
+    // The selected tab's own state is cleared; the others' still show.
+    let title = match selected {
+        Some(&i) => format!("{name}: {} ▾", tabs[i].title),
+        None => format!("{name} ({}) ▾", members.len()),
+    };
+    let live = members.iter().any(|&i| tabs[i].live.live);
+    let rerun = !live && members.iter().any(|&i| tabs[i].live.rerun);
+    TabInfo {
+        uid: group_uid(name),
+        title,
+        selected: selected.is_some(),
+        highlight: members
+            .iter()
+            .filter(|&&i| !tabs[i].selected)
+            .map(|&i| tabs[i].highlight)
+            .max()
+            .unwrap_or_default(),
+        live: LiveStatus { live, rerun },
+        highlights_enabled: true,
+        always_show: false,
+        group: Some(name.to_owned()),
+        is_group: true,
+    }
+}
+
+/// An id for a group's strip item that no tab uses (tab uids count up
+/// from zero).
+fn group_uid(name: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    name.hash(&mut hasher);
+    hasher.finish() | (1 << 63)
+}
+
+/// What a group's strip item needs.
+struct GroupItem<'a> {
+    name: &'a str,
+    members: &'a [usize],
+    info: &'a TabInfo,
+    tabs: &'a [TabInfo],
+    visible: &'a [bool],
+    menu: &'a MenuInfo,
+}
+
+impl ChatterinoApp {
+    /// A tab group's item: a click lists its tabs, a right click opens the
+    /// group menu.
+    #[allow(clippy::too_many_arguments)]
+    fn group_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        group: GroupItem,
+        rect: Rect,
+        galley: std::sync::Arc<egui::Galley>,
+        style: &TabStyleInfo,
+        events: &mut Vec<Event>,
+    ) {
+        let response = self.tab_ui(ui, group.info, rect, galley, style, events);
+        let rename_on_click = !self.settings.get(&keys::DISABLE_TAB_RENAMING_ON_CLICK);
+        if response.double_clicked() && rename_on_click {
+            events.push(Event::RenameGroup(group.name.to_owned()));
+        }
+        // A tab dragged over a group passes the whole group. Only the
+        // dragged tab's size of the group counts, like for tabs.
+        if let Some((dragged, size)) = self.notebook.dragging
+            && !group.menu.locked
+            && !group.members.iter().any(|&i| group.tabs[i].uid == dragged)
+            && ui
+                .input(|i| i.pointer.hover_pos())
+                .is_some_and(|p| Rect::from_min_size(rect.min, rect.size().min(size)).contains(p))
+            && let Some(from) = group.tabs.iter().position(|t| t.uid == dragged)
+            && let (Some(&first), Some(&last)) = (group.members.first(), group.members.last())
+        {
+            events.push(Event::Move(
+                dragged,
+                if from > first { first } else { last },
+            ));
+        }
+        let theme = &self.theme.tabs;
+        // Its own id: the context menu below closes popups with the default
+        // id when the item is clicked.
+        egui::Popup::menu(&response)
+            .id(response.id.with("group-tabs"))
+            .show(|ui| {
+                ui.set_min_width(rect.width().max(160.0));
+                for &i in group.members {
+                    let tab = &group.tabs[i];
+                    let mut text = egui::RichText::new(tab.title.as_str());
+                    match tab.highlight {
+                        HighlightState::Highlighted if !tab.selected => {
+                            text = text.color(rgba(theme.highlighted.text));
+                        }
+                        HighlightState::NewMessage if !tab.selected => {
+                            text = text.color(rgba(theme.new_message.text));
+                        }
+                        _ => {}
+                    }
+                    let row = ui.horizontal(|ui| {
+                        let response = ui.selectable_label(tab.selected, text);
+                        if style.show_live && (tab.live.live || tab.live.rerun) {
+                            let color = if tab.live.live {
+                                theme.live_indicator
+                            } else {
+                                theme.rerun_indicator
+                            };
+                            ui.label(egui::RichText::new("●").color(rgba(color)));
+                        }
+                        // The tab's menu as a submenu: a second popup would
+                        // close this one.
+                        ui.menu_button("⋯", |ui| {
+                            tab_menu_ui(ui, tab, i, group.visible, group.menu, events);
+                        })
+                        .response
+                        .on_hover_text("Tab menu");
+                        response
+                    });
+                    let response = row.inner;
+                    if response.clicked() {
+                        events.push(Event::Select(i));
+                        ui.close();
+                    }
+                }
+            });
+        response.context_menu(|ui| {
+            if ui.button("Rename Group…").clicked() {
+                events.push(Event::RenameGroup(group.name.to_owned()));
+                ui.close();
+            }
+            if ui.button("Ungroup").clicked() {
+                events.push(Event::Ungroup(group.name.to_owned()));
+                ui.close();
+            }
+            if ui.button("Close Group").clicked() {
+                events.push(Event::CloseGroup(group.name.to_owned()));
+                ui.close();
+            }
+            ui.separator();
+            notebook_menu_ui(ui, group.menu, events);
+        });
+    }
+
+    /// Moves a tab into a group or out of it, keeping it selected.
+    fn set_tab_group(&mut self, uid: u64, group: Option<String>) {
+        let Some(index) = self.tab_index_of(uid) else {
+            return;
+        };
+        // A locked layout keeps the tab where it is.
+        if self.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
+            self.window_mut().tabs[index].group = group;
+            return;
+        }
+        tab_groups::set_group(&mut self.window_mut().tabs, index, group);
+    }
+}
+
+/// "Move to Group" in the tab menu.
+fn group_submenu_ui(ui: &mut egui::Ui, tab: &TabInfo, menu: &MenuInfo, events: &mut Vec<Event>) {
+    ui.menu_button("Move to Group", |ui| {
+        for name in &menu.groups {
+            let current = tab.group.as_ref() == Some(name);
+            if ui
+                .add_enabled(!current, egui::Button::new(name.as_str()))
+                .clicked()
+            {
+                events.push(Event::SetGroup(tab.uid, Some(name.clone())));
+                ui.close();
+            }
+        }
+        if !menu.groups.is_empty() {
+            ui.separator();
+        }
+        if ui.button("New Group…").clicked() {
+            events.push(Event::NewGroup(tab.uid));
+            ui.close();
+        }
+        if ui
+            .add_enabled(tab.group.is_some(), egui::Button::new("Remove from Group"))
+            .clicked()
+        {
+            events.push(Event::SetGroup(tab.uid, None));
+            ui.close();
+        }
+    });
 }

@@ -1351,6 +1351,11 @@ pub fn layout() -> Vec<Item> {
         "Show placeholder in text input box",
         &keys::SHOW_TEXT_INPUT_PLACEHOLDER,
     ));
+    l.add(
+        Widget::checkbox("Markdown parsing (Experimental)", &keys::MARKDOWN_PARSING).tooltip(
+            "Technorino: show **bold**, *italic*, ~~strikethrough~~ and `code` in new messages.",
+        ),
+    );
     l.add(Widget::checkbox(
         "Show username autocompletion popup menu",
         &keys::SHOW_USERNAME_COMPLETION_MENU,

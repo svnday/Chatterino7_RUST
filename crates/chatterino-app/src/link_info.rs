@@ -13,7 +13,7 @@ use std::{
 
 use chatterino_settings::{
     Settings,
-    enums::{EmoteTooltipScale, StreamerModeSetting, ThumbnailPreviewMode},
+    enums::{EmoteTooltipScale, ThumbnailPreviewMode},
     keys,
 };
 use eframe::egui;
@@ -104,9 +104,11 @@ impl TooltipOptions {
             link_info: settings.get(&keys::LINK_INFO_TOOLTIP),
             thumbnail_size: settings.get(&keys::THUMBNAIL_SIZE),
             unshort: settings.get(&keys::UNSHORT_LINKS),
-            hide_thumbnails: settings.get(&keys::ENABLE_STREAMER_MODE)
-                == StreamerModeSetting::Enabled
-                && settings.get(&keys::STREAMER_MODE_HIDE_LINK_THUMBNAILS),
+            // `isEnabled() && streamerModeHideLinkThumbnails`.
+            hide_thumbnails: crate::streamer_mode::hides(
+                settings,
+                &keys::STREAMER_MODE_HIDE_LINK_THUMBNAILS,
+            ),
             double_click_only: settings.get(&keys::LINKS_DOUBLE_CLICK_ONLY),
         }
     }

@@ -70,7 +70,7 @@ pub fn estimate_height(msg: &Message, width: f32, measure: &dyn TextMeasure) -> 
     }
     for word in &msg.words {
         match word {
-            Word::Text(_) | Word::Span { .. } => {
+            Word::Text(_) | Word::Span { .. } | Word::Styled { .. } => {
                 for w in word.plain_words(&msg.text) {
                     flow.add(measure.text_width(w), line);
                 }
@@ -197,6 +197,16 @@ impl MessageIndex {
 
     /// Hides messages before `seq` (`ChannelView::clearMessages`); later
     /// ones still show.
+    /// Drops every known height, so the next sync estimates them again:
+    /// for when messages laid out as nothing (hidden) may show again.
+    pub fn forget_heights(&mut self) {
+        self.entries.clear();
+        self.blocks.clear();
+        self.head = 0;
+        self.total = 0.0;
+        self.log = None;
+    }
+
     pub fn hide_before(&mut self, seq: u64) {
         self.hidden_before = seq;
         self.log = None;
@@ -460,6 +470,13 @@ pub fn settle(
             }
             s = (index.total_height() - view_height).max(0.0);
             visible = index.range(s, s + view_height);
+        }
+        // Many messages laid out as nothing can need more rounds; lay out
+        // what will be drawn at least.
+        if lay_out(index, visible.clone()) {
+            s = (index.total_height() - view_height).max(0.0);
+            visible = index.range(s, s + view_height);
+            lay_out(index, visible.clone());
         }
         (s, visible)
     } else {

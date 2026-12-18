@@ -609,6 +609,9 @@ pub struct Tab {
     pub selected: bool,
     pub highlights_enabled: bool,
     pub always_show: bool,
+    /// The tab group it is in (a Rust addition, saved as `group`; the
+    /// C++ ignores the key).
+    pub group: Option<String>,
     pub splits: SplitTree,
 }
 
@@ -620,6 +623,7 @@ impl Tab {
             selected: false,
             highlights_enabled: true,
             always_show: false,
+            group: None,
             splits,
         }
     }
@@ -631,10 +635,29 @@ impl Tab {
     }
 }
 
-/// A window (`WindowDescriptor`). Only the main window is used so far;
-/// popups are kept so saving doesn't lose them.
+/// Identifies a window while the app runs (the `Window` pointer in C++).
+/// Not saved; equal whatever the numbers, like [`TabUid`].
+#[derive(Debug, Clone, Copy)]
+pub struct WindowUid(pub u64);
+
+impl WindowUid {
+    pub fn next() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+impl PartialEq for WindowUid {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// A window (`WindowDescriptor`): the main window or a popup window.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Window {
+    /// Not saved.
+    pub uid: WindowUid,
     pub main: bool,
     /// `maximized`, `minimized`, or `None`.
     pub state: Option<String>,
@@ -647,6 +670,7 @@ pub struct Window {
 impl Window {
     pub fn main(tabs: Vec<Tab>) -> Self {
         Self {
+            uid: WindowUid::next(),
             main: true,
             state: None,
             geometry: None,
@@ -711,6 +735,7 @@ impl WindowLayout {
                 extra.remove(key);
             }
             layout.windows.push(Window {
+                uid: WindowUid::next(),
                 main,
                 state: obj.get("state").and_then(Value::as_str).map(str::to_owned),
                 geometry,
@@ -778,6 +803,11 @@ fn parse_tab(value: &Value, ids: &mut Ids) -> Tab {
             .and_then(Value::as_bool)
             .unwrap_or(true),
         always_show: get("alwaysShow").and_then(Value::as_bool).unwrap_or(false),
+        group: get("group")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+            .map(str::to_owned),
         splits: SplitTree { root },
     }
 }
@@ -887,6 +917,9 @@ fn encode_tab(tab: &Tab) -> Value {
     }
     obj.insert("highlightsEnabled".into(), json!(tab.highlights_enabled));
     obj.insert("alwaysShow".into(), json!(tab.always_show));
+    if let Some(group) = &tab.group {
+        obj.insert("group".into(), json!(group));
+    }
     // buildDescriptor of an empty tab is a container with no items.
     let root = match &tab.splits.root {
         Some(node) => encode_node(node),
