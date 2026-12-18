@@ -237,7 +237,12 @@ impl ReplyThreadPopups {
                     }
                     // The thread view, then the reply box under it.
                     let writable = !channel.is_special();
-                    let input_height = if writable { 34.0 } else { 0.0 };
+                    // The reply box grows with its text.
+                    let input_height = if writable {
+                        (popup.input.text_height + 4.0).max(36.0)
+                    } else {
+                        0.0
+                    };
                     let view_size = egui::vec2(
                         ui.available_width(),
                         (ui.available_height() - input_height).max(100.0),

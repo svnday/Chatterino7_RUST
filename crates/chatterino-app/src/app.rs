@@ -52,7 +52,12 @@ const TABS_KEY: &str = "tabs";
 const OLD_HIGHLIGHTS_KEY: &str = "highlighting";
 const OLD_IGNORE_PHRASES_KEY: &str = "ignore/phrases";
 const HEADER_HEIGHT: f32 = 26.0;
-const INPUT_HEIGHT: f32 = 30.0;
+/// The input box around one line of text.
+const INPUT_HEIGHT: f32 = 36.0;
+/// `SplitInput::scaledMaxHeight`.
+const INPUT_MAX_HEIGHT: f32 = 150.0;
+/// Space above and below the input's text box.
+const INPUT_PADDING: f32 = 3.0;
 /// Extra room for the "Replying to" bar (`scaledMaxHeight` grows from
 /// 150 to 250 while replying).
 const REPLY_BAR_HEIGHT: f32 = 48.0;
@@ -2820,7 +2825,10 @@ impl ChatterinoApp {
         };
 
         // Input (`SplitInput`).
-        let input_height = INPUT_HEIGHT
+        // The box grows as the text wraps (`ResizingTextEdit`).
+        let text_height = self.inputs.get(&id).map_or(0.0, |input| input.text_height);
+        let input_height = (text_height + 2.0 * INPUT_PADDING)
+            .clamp(INPUT_HEIGHT, INPUT_MAX_HEIGHT)
             + if self.inputs.get(&id).is_some_and(SplitInput::has_reply_bar) {
                 REPLY_BAR_HEIGHT
             } else {
@@ -2832,8 +2840,8 @@ impl ChatterinoApp {
                 0.0
             };
         let input_rect = egui::Rect::from_min_max(
-            egui::pos2(rect.min.x + 4.0, rect.max.y - input_height + 3.0),
-            egui::pos2(rect.max.x - 4.0, rect.max.y - 3.0),
+            egui::pos2(rect.min.x + 4.0, rect.max.y - input_height + INPUT_PADDING),
+            egui::pos2(rect.max.x - 4.0, rect.max.y - INPUT_PADDING),
         );
         // Split::updateInputPlaceholder, with Technorino's channel name.
         let hint = if name.starts_with('/')
@@ -3413,6 +3421,9 @@ impl eframe::App for ChatterinoApp {
         if self.settings_dialog.take_login_request() {
             self.login.open = true;
         }
+        if self.settings_dialog.take_restart_request() {
+            self.restart_into_gpui();
+        }
         self.follow_current_account();
         self.login_window();
         let page_ctx = PageContext {
@@ -3505,6 +3516,33 @@ impl eframe::App for ChatterinoApp {
     fn auto_save_interval(&self) -> std::time::Duration {
         // `WindowManager::queueSave` waits a few seconds after a change.
         std::time::Duration::from_secs(10)
+    }
+}
+
+impl ChatterinoApp {
+    /// The renderer setting now says GPUI (and is saved): starts the app
+    /// again and closes this one.
+    fn restart_into_gpui(&mut self) {
+        self.save_layout();
+        let started = std::env::current_exe().and_then(|exe| {
+            // An override that picked egui for this run mustn't pick it
+            // for the next one too.
+            std::process::Command::new(exe)
+                .env_remove(chatterino_gpui::RENDERER_ENV)
+                .spawn()
+        });
+        match started {
+            Ok(_) => self
+                .ctx
+                .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close),
+            Err(err) => {
+                tracing::error!(%err, "could not restart into the GPUI renderer");
+                self.session
+                    .settings
+                    .set(&keys::RENDERER, chatterino_settings::enums::Renderer::Egui);
+                self.session.settings.save();
+            }
+        }
     }
 }
 
