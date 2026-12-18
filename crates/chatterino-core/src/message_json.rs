@@ -68,7 +68,15 @@ impl Message {
                 .collect::<Map<_, _>>()
                 .into(),
         );
-        msg.insert("externalBadges".into(), Value::Array(Vec::new()));
+        msg.insert(
+            "externalBadges".into(),
+            Value::Array(
+                self.external_badge_names()
+                    .into_iter()
+                    .map(Value::String)
+                    .collect(),
+            ),
+        );
         if let Some(c) = self.highlight_color.filter(|_| self.highlighted) {
             msg.insert("highlightColor".into(), hex_argb(c).into());
         }

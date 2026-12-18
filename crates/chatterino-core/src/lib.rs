@@ -33,6 +33,9 @@ pub mod user_data;
 pub mod words;
 
 use std::collections::VecDeque;
+use std::sync::Arc;
+
+pub use chatterino_providers::badges::{ExternalBadge, FfzChannelBadges, SharedBadges};
 
 use chatterino_twitch::{ChatMessage, ClientEvent, RoomState, TwitchEvent};
 
@@ -182,6 +185,11 @@ pub struct Channel {
     pub emotes: EmoteSets,
     /// Global emotes, shared by every channel.
     pub global_emotes: EmoteSets,
+    /// Chatterino, FFZ, BTTV and 7TV badges, shared by every channel.
+    pub badges: SharedBadges,
+    /// The channel's own FFZ badges (`ffzChannelBadges`,
+    /// `ffzCustomModBadge`, `ffzCustomVipBadge`).
+    pub ffz_badges: FfzChannelBadges,
     /// Recent chatters, for user completion (`ChannelChatters`).
     pub chatters: completion::ChatterSet,
     /// Live status and display name, from Helix.
@@ -221,6 +229,8 @@ impl Channel {
             last_sent_message: String::new(),
             emotes: EmoteSets::default(),
             global_emotes: EmoteSets::default(),
+            badges: SharedBadges::default(),
+            ffz_badges: FfzChannelBadges::default(),
             chatters: completion::ChatterSet::default(),
             live: live::LiveState::default(),
             history: recent_messages::HistoryState::default(),
@@ -230,6 +240,11 @@ impl Channel {
             prev_seq: FIRST_SEQ,
             limit: limit.max(1),
         }
+    }
+
+    /// The third-party badges a message from its sender gets now.
+    pub fn external_badges(&self, msg: &Message) -> Vec<Arc<ExternalBadge>> {
+        badges_for(&self.badges, msg, Some(&self.ffz_badges))
     }
 
     pub fn push(&mut self, mut message: Message) {
@@ -421,6 +436,7 @@ impl Channel {
                 let m = &m;
                 let thread = self.reply_thread(m, highlighter);
                 let mut msg = Message::from_chat(m, &self.emotes, &self.global_emotes);
+                msg.external_badges = self.external_badges(&msg);
                 let mut traits = chat_traits(m);
                 msg.reply = self.reply_context(m, thread.as_deref(), highlighter);
                 if let Some(t) = thread.as_deref().and_then(|t| self.threads.get(t)) {
@@ -467,6 +483,7 @@ impl Channel {
                 if let Some(m) = &n.message {
                     let m = &process_ignores(highlighter.ignores, m);
                     let mut msg = Message::from_chat(m, &self.emotes, &self.global_emotes);
+                    msg.external_badges = self.external_badges(&msg);
                     let mut traits = traits;
                     traits.first_message = m.first_message;
                     highlighter.apply(&mut msg, &m.text, traits, self.live.status.live, alerts);
@@ -582,6 +599,8 @@ pub struct ChatState {
     pub status: String,
     pub connected: bool,
     pub global_emotes: EmoteSets,
+    /// Chatterino, FFZ, BTTV and 7TV badges; every channel shares it.
+    pub badges: SharedBadges,
     /// `TwitchIrcServer::mentionsChannel`: every highlighted message that
     /// asked to be shown in mentions, from every channel.
     pub mentions: Channel,
@@ -614,6 +633,7 @@ impl Default for ChatState {
             status: String::new(),
             connected: false,
             global_emotes: EmoteSets::default(),
+            badges: SharedBadges::default(),
             mentions: Channel::new(MENTIONS_CHANNEL),
             whispers: Channel::new(WHISPERS_CHANNEL),
             automod: Channel::new(AUTOMOD_CHANNEL),
@@ -700,6 +720,7 @@ impl ChatState {
             channel.name = name.to_lowercase();
         }
         channel.global_emotes = self.global_emotes.clone();
+        channel.badges = self.badges.clone();
         if let Some(i) = self.channels.iter().position(|c| c.name == channel.name) {
             return i;
         }
@@ -813,6 +834,35 @@ impl ChatState {
     }
 }
 
+/// The third-party badges for a new message: the sender's Chatterino, FFZ,
+/// BTTV and 7TV badges, then the channel's custom FFZ moderator or VIP
+/// badge if the message carries that Twitch badge (`appendBadges`).
+fn badges_for(
+    badges: &SharedBadges,
+    msg: &Message,
+    channel: Option<&FfzChannelBadges>,
+) -> Vec<Arc<ExternalBadge>> {
+    let user_id = msg.user_id.as_deref().unwrap_or_default();
+    let mut out = match badges.read() {
+        Ok(b) => b.for_user(user_id, channel),
+        Err(_) => Vec::new(),
+    };
+    if let Some(c) = channel {
+        let has = |name: &str| msg.badges.iter().any(|b| b.name == name);
+        if has("moderator")
+            && let Some(b) = &c.moderator
+        {
+            out.push(b.clone());
+        }
+        if has("vip")
+            && let Some(b) = &c.vip
+        {
+            out.push(b.clone());
+        }
+    }
+    out
+}
+
 impl ChatState {
     /// `IrcMessageHandler::handleWhisperMessage`.
     fn add_whisper(&mut self, m: &ChatMessage) {
@@ -825,6 +875,8 @@ impl ChatState {
         }
         let m = &process_ignores(&self.ignores, m);
         let mut msg = Message::from_chat(m, &EmoteSets::default(), &self.global_emotes);
+        // makeIrcMessage without a Twitch channel: no channel FFZ badges.
+        msg.external_badges = badges_for(&self.badges, &msg, None);
         msg.channel = WHISPERS_CHANNEL.to_owned();
         msg.whisper_to = Some(m.channel.clone());
         self.last_user_that_whispered_me = Some(m.sender_login.clone());
@@ -881,6 +933,48 @@ mod tests {
         state.apply(&ClientEvent::Event(event(":a!a@a PRIVMSG #pajlada :hi")));
         assert!(state.channel("forsen").unwrap().messages.is_empty());
         assert_eq!(state.channel("pajlada").unwrap().messages[0].text, "hi");
+    }
+
+    #[test]
+    fn messages_keep_the_badges_their_sender_wore() {
+        use chatterino_providers::badges::{
+            BadgeSource, FfzChannelBadges, ffz_authority_badge, parse_chatterino_badges,
+        };
+        let mut state = ChatState::default();
+        state.open("chan");
+        state.badges.write().unwrap().set_chatterino(
+            parse_chatterino_badges(r#"{"badges":[{"tooltip":"Dev","image1":"x","users":["7"]}]}"#)
+                .unwrap(),
+        );
+        state.channel_mut("chan").unwrap().ffz_badges = FfzChannelBadges {
+            moderator: ffz_authority_badge(&serde_json::json!({"1": "//m/1"}), "Moderator")
+                .map(Arc::new),
+            ..FfzChannelBadges::default()
+        };
+        state.apply(&ClientEvent::Event(event(
+            "@user-id=7;badges=moderator/1 :a!a@a PRIVMSG #chan :hi",
+        )));
+        state.apply(&ClientEvent::Event(event(
+            "@user-id=8 :b!b@b PRIVMSG #chan :hi",
+        )));
+        // Badges given out later don't change messages already shown.
+        state
+            .badges
+            .write()
+            .unwrap()
+            .set_chatterino(Default::default());
+        let messages = &state.channel("chan").unwrap().messages;
+        let sources: Vec<_> = messages[0]
+            .external_badges
+            .iter()
+            .map(|b| b.source)
+            .collect();
+        assert_eq!(
+            sources,
+            [BadgeSource::Chatterino, BadgeSource::FfzModerator]
+        );
+        assert_eq!(messages[0].external_badge_names(), ["chatterino:Dev"]);
+        assert!(messages[1].external_badges.is_empty());
     }
 
     #[test]

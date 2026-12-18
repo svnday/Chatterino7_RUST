@@ -16,6 +16,7 @@ use chatterino_core::moderation::ModerationOptions;
 use chatterino_core::recent_messages::{self, HistoryRequest};
 use chatterino_helix::{ChannelInfo, Helix, Stream};
 use chatterino_liveupdates::{BttvLiveUpdates, SeventvEventApi, bttv, seventv};
+use chatterino_providers::badges as third_party;
 use chatterino_providers::seventv as seventv_emotes;
 use chatterino_providers::{EmoteMap, bttv as bttv_emotes};
 use chatterino_settings::{Settings, keys};
@@ -552,8 +553,15 @@ impl TwitchServices {
                     }
                 }
             }
-            // BTTV badges aren't drawn yet.
-            bttv::Event::UserBadge { .. } => {}
+            // BttvLiveUpdateClient: lookup_user with a badge.
+            bttv::Event::UserBadge { user_id, badge } => {
+                if let Some((id, made)) = third_party::bttv_badge(&badge)
+                    && let Ok(mut badges) = state.badges.write()
+                {
+                    let id = badges.bttv.register(id, |_| Some(made));
+                    badges.bttv.assign(&id, &user_id);
+                }
+            }
         }
     }
 
@@ -649,7 +657,41 @@ impl TwitchServices {
                     ctx.request_repaint();
                 });
             }
-            // 7TV badges and paints aren't drawn yet.
+            // Client::onCosmeticCreate. Paints aren't drawn yet.
+            seventv::Event::CosmeticCreated {
+                kind: seventv::CosmeticKind::Badge,
+                data,
+            } => {
+                if let Ok(mut badges) = state.badges.write() {
+                    badges
+                        .seventv
+                        .register(third_party::seventv_badge_id(&data), |id| {
+                            third_party::seventv_badge(id, &data)
+                        });
+                }
+            }
+            // Client::onEntitlementCreate / onEntitlementDelete.
+            seventv::Event::EntitlementCreated {
+                kind: seventv::CosmeticKind::Badge,
+                ref_id,
+                user_id,
+                ..
+            } => {
+                if let Ok(mut badges) = state.badges.write() {
+                    badges.seventv.assign(&ref_id, &user_id);
+                }
+            }
+            seventv::Event::EntitlementDeleted {
+                kind: seventv::CosmeticKind::Badge,
+                ref_id,
+                user_id,
+                ..
+            } => {
+                if let Ok(mut badges) = state.badges.write() {
+                    badges.seventv.clear(&ref_id, &user_id);
+                }
+            }
+            // Paints and personal emote sets come with later work.
             seventv::Event::CosmeticCreated { .. }
             | seventv::Event::EntitlementCreated { .. }
             | seventv::Event::EntitlementDeleted { .. } => {}

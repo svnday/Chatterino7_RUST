@@ -1123,7 +1123,7 @@ impl Context for MessageContext<'_> {
         };
         match name {
             "author.badges" => Value::StringList(m.badges.iter().map(|b| b.name.clone()).collect()),
-            "author.external_badges" => Value::StringList(Vec::new()),
+            "author.external_badges" => Value::StringList(m.external_badge_names()),
             "author.color" => Value::Color(m.author_color.map(|[r, g, b]| Rgba::new(r, g, b, 255))),
             "author.name" => Value::Str(m.display_name.clone()),
             "author.user_id" => Value::Str(m.user_id.clone().unwrap_or_default()),

@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use chatterino_providers::badges::{BadgeSource, ExternalBadge};
 use chatterino_twitch::{Badge, ChatMessage, EmoteRange};
 use chrono::{DateTime, Local, TimeZone, Utc};
 
@@ -27,6 +30,11 @@ pub struct Message {
     /// The name color, already adjusted to be readable on a dark background.
     pub name_color: Rgb,
     pub badges: Vec<Badge>,
+    /// Chatterino, FFZ, BTTV and 7TV badges the sender wore when the
+    /// message arrived (`appendChatterinoBadges` and friends), and the
+    /// channel's custom FFZ moderator or VIP badge if they have that
+    /// Twitch badge.
+    pub external_badges: Vec<Arc<ExternalBadge>>,
     pub emotes: Vec<EmoteRange>,
     pub text: String,
     /// `text` split into words and emotes.
@@ -112,6 +120,7 @@ impl Message {
                 color::light_theme(),
             ),
             badges: m.badges.clone(),
+            external_badges: Vec::new(),
             emotes: m.emotes.clone(),
             words: words::split(&m.text, &m.emotes, channel_emotes, global_emotes),
             text: m.text.clone(),
@@ -143,6 +152,16 @@ impl Message {
         }
     }
 
+    /// `Message::externalBadges`: what filters see as
+    /// `author.external_badges`, e.g. `7tv:NNYS 2024`.
+    pub fn external_badge_names(&self) -> Vec<String> {
+        self.external_badges
+            .iter()
+            .filter(|b| !matches!(b.source, BadgeSource::FfzModerator | BadgeSource::FfzVip))
+            .map(|b| b.name.clone())
+            .collect()
+    }
+
     pub fn system(text: &str) -> Self {
         Self {
             kind: MessageKind::System,
@@ -152,6 +171,7 @@ impl Message {
             display_name: String::new(),
             name_color: [180, 180, 180],
             badges: Vec::new(),
+            external_badges: Vec::new(),
             emotes: Vec::new(),
             words: text
                 .split(' ')

@@ -4,6 +4,7 @@
 //! 7TV) and `messages/Emote`, `messages/ImageSet`. This crate only knows
 //! URLs and sizes; downloading and drawing the images is the app's job.
 
+pub mod badges;
 pub mod bttv;
 pub mod cache;
 pub mod ffz;
