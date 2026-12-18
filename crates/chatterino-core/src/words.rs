@@ -336,6 +336,17 @@ pub fn split_with(
             next_free = range.end + 1;
         }
     }
+    // Technorino's `[text](url)` links, where no Twitch emote is.
+    let markdown = mentions.is_some_and(|m| m.markdown);
+    let md_links = if markdown && text.contains("](") {
+        crate::markdown::links(text)
+            .into_iter()
+            .filter(|l| !specials.iter().any(|r| r.start < l.end && l.start <= r.end))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut md_links = md_links.into_iter().peekable();
     let mut specials = specials.into_iter().peekable();
 
     let mut word_begin: Option<usize> = None;
@@ -351,8 +362,9 @@ pub fn split_with(
     let mut current = 0;
     while current < chars.len() {
         let special = specials.next_if(|r| r.start == current);
+        let md_link = md_links.next_if(|l| l.start == current);
         let is_space = chars[current].1 == ' ';
-        if (special.is_some() || is_space)
+        if (special.is_some() || md_link.is_some() || is_space)
             && let Some(begin) = word_begin.take()
         {
             push_text(&mut words, begin, current);
@@ -368,6 +380,21 @@ pub fn split_with(
             });
             continue;
         }
+        if let Some(link) = md_link {
+            // `addLink(link, linkStr, textStr)`: the text, linked to the
+            // URL; one word each so it can wrap.
+            for word in link.text.split_whitespace() {
+                words.push(Word::Link(Box::new(Link {
+                    prefix: String::new(),
+                    lowercase: word.to_owned(),
+                    original: word.to_owned(),
+                    url: link.url.clone(),
+                    suffix: String::new(),
+                })));
+            }
+            current = link.end;
+            continue;
+        }
         if !is_space && word_begin.is_none() {
             word_begin = Some(current);
         }
@@ -376,7 +403,7 @@ pub fn split_with(
     if let Some(begin) = word_begin {
         push_text(&mut words, begin, chars.len());
     }
-    if mentions.is_some_and(|m| m.markdown) {
+    if markdown {
         words = crate::markdown::apply(text, words);
     }
     merge_spans(text, words)
@@ -731,6 +758,73 @@ mod tests {
         assert!(is_valid_channel_name("a_b"));
         assert!(!is_valid_channel_name("_ab"));
         assert!(!is_valid_channel_name(&"a".repeat(26)));
+    }
+
+    #[test]
+    fn markdown_links_show_their_text() {
+        let sets = EmoteSets::default();
+        let colors = std::collections::HashMap::new();
+        let chatters = crate::completion::ChatterSet::default();
+        let text = "see [the docs](https://Example.com/a) and [x](not a link) [y](z.com)";
+        let words = |markdown| {
+            let ctx = MentionCtx {
+                colors: &colors,
+                chatters: &chatters,
+                find_all: false,
+                channel_links: false,
+                markdown,
+            };
+            split_with(text, &[], &[], &sets, &sets, Some(&ctx), None)
+        };
+        let links: Vec<(String, String)> = words(true)
+            .iter()
+            .filter_map(|w| match w {
+                Word::Link(l) => Some((l.original.clone(), l.url.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            links,
+            [
+                ("the".to_owned(), "https://Example.com/a".to_owned()),
+                ("docs".to_owned(), "https://Example.com/a".to_owned()),
+                ("y".to_owned(), "http://z.com".to_owned()),
+            ]
+        );
+        let plain: Vec<String> = words(true)
+            .iter()
+            .flat_map(|w| w.plain_words(text))
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(plain, ["see", "and", "[x](not", "a", "link)"]);
+        // Off: no link text, and the URL inside is not a separate link.
+        assert!(
+            words(false)
+                .iter()
+                .all(|w| !matches!(w, Word::Link(l) if l.original == "docs"))
+        );
+    }
+
+    #[test]
+    fn markdown_links_skip_twitch_emotes() {
+        let sets = EmoteSets::default();
+        let colors = std::collections::HashMap::new();
+        let chatters = crate::completion::ChatterSet::default();
+        let ctx = MentionCtx {
+            colors: &colors,
+            chatters: &chatters,
+            find_all: false,
+            channel_links: false,
+            markdown: true,
+        };
+        let text = "[Kappa](a.com)";
+        let emote = EmoteRange {
+            id: "25".into(),
+            start: 1,
+            end: 5,
+        };
+        let words = split_with(text, &[emote], &[], &sets, &sets, Some(&ctx), None);
+        assert!(words.iter().any(|w| matches!(w, Word::Emote { .. })));
     }
 
     #[test]

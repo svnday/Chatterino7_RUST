@@ -1,6 +1,7 @@
 //! Technorino's experimental markdown parsing (`markdownParsing`, off by
 //! default): `**bold**`, `__bold__`, `*italic*`, `_italic_`,
-//! `~~strikethrough~~` and `` `code` `` in chat messages.
+//! `~~strikethrough~~`, `` `code` `` and `[text](url)` links in chat
+//! messages.
 //!
 //! Technorino lexes and parses the whole message (`messages/ast/`). This
 //! works on whole words instead: markers must start or end a word, so
@@ -194,9 +195,99 @@ pub fn apply(text: &str, words: Vec<Word>) -> Vec<Word> {
     out
 }
 
+/// Characters that are markdown tokens in Technorino's lexer; link text
+/// and URLs can't contain them.
+const TOKENS: [char; 8] = ['*', '_', '~', '`', '[', ']', '(', ')'];
+
+/// A `[text](url)` link (`matchLink`) in a message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkdownLink {
+    /// Char index of the `[`.
+    pub start: usize,
+    /// Char index just after the `)`.
+    pub end: usize,
+    pub text: String,
+    /// The URL to open, as `MessageBuilder::addLink` makes it.
+    pub url: String,
+}
+
+/// The `[text](url)` links in `text`, in order. Like Technorino, the text
+/// and URL are one or more characters without markdown tokens, and the URL
+/// must be a link (`linkparser::parse`); otherwise it stays as text.
+pub fn links(text: &str) -> Vec<MarkdownLink> {
+    let chars: Vec<char> = text.chars().collect();
+    let plain_run = |from: usize| {
+        let len = chars[from..]
+            .iter()
+            .take_while(|c| !TOKENS.contains(c))
+            .count();
+        (len > 0).then_some(from + len)
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '[' {
+            i += 1;
+            continue;
+        }
+        let found = (|| {
+            let text_end = plain_run(i + 1)?;
+            if chars.get(text_end) != Some(&']') || chars.get(text_end + 1) != Some(&'(') {
+                return None;
+            }
+            let url_end = plain_run(text_end + 2)?;
+            if chars.get(url_end) != Some(&')') {
+                return None;
+            }
+            let label: String = chars[i + 1..text_end].iter().collect();
+            if label.trim().is_empty() {
+                return None;
+            }
+            let url: String = chars[text_end + 2..url_end].iter().collect();
+            let link = crate::links::Link::from_word(&url)
+                .filter(|l| l.prefix.is_empty() && l.suffix.is_empty())?;
+            Some(MarkdownLink {
+                start: i,
+                end: url_end + 1,
+                text: label,
+                url: link.url,
+            })
+        })();
+        match found {
+            Some(link) => {
+                i = link.end;
+                out.push(link);
+            }
+            None => i += 1,
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_follow_technorino_rules() {
+        let found = |text: &str| -> Vec<(usize, usize, String, String)> {
+            links(text)
+                .into_iter()
+                .map(|l| (l.start, l.end, l.text, l.url))
+                .collect()
+        };
+        assert_eq!(
+            found("a [b c](x.com) d"),
+            [(2, 14, "b c".to_owned(), "http://x.com".to_owned())]
+        );
+        // Tokens inside, empty parts, blank text, or no link: text.
+        assert!(found("[a_b](x.com)").is_empty());
+        assert!(found("[](x.com) [a]() [ ](x.com)").is_empty());
+        assert!(found("[a](nolink) [a] (x.com)").is_empty());
+        assert!(found("[a](https://x.com/a_b)").is_empty());
+        // A failed `[` doesn't hide a later link; non-ASCII text works.
+        assert_eq!(found("[[é](x.com)")[0].2, "é");
+    }
 
     fn styled(text: &str) -> Vec<(String, u8)> {
         let mut words = Vec::new();
