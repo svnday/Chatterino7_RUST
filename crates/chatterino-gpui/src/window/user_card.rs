@@ -242,7 +242,7 @@ impl ChatWindow {
     ) {
         let action = match self.dialogs.get_mut(id) {
             Some(Dialog::UserCard(card)) => f(card),
-            None => None,
+            _ => None,
         };
         if let Some(action) = action {
             self.card_action(action, cx);
