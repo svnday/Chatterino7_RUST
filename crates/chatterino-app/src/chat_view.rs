@@ -24,6 +24,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use chatterino_core::client_detection::Client;
 use chatterino_core::highlights::Rgba;
 use chatterino_core::message_view::{self, MessageIndex, TextMeasure, ViewMemory};
 use chatterino_core::multi_channel::IndicatorMode;
@@ -41,7 +42,7 @@ use eframe::egui::{self, Color32, FontId, Galley, Pos2, Rect, Sense, Vec2, pos2,
 
 use crate::emotes::Badges;
 use crate::fonts::{FontStyle, Fonts};
-use crate::images::ImageStore;
+use crate::images::{Animation, ImageStore};
 use crate::link_info;
 use crate::selection::{self, CopyMode, Part, Sel, Selection, SelectionItem, add_selection_text};
 
@@ -107,6 +108,8 @@ pub enum ElementLink {
     ViewThread(String),
     /// `Link::ReplyToMessage` with the message id.
     ReplyToMessage(String),
+    /// `Link::CopyToClipboard` with the text to copy.
+    CopyToClipboard(String),
     /// `Link::JumpToOrCreateChannel` (Technorino's `#channel` links).
     JumpToChannel(String),
 }
@@ -225,6 +228,8 @@ impl HeaderOptions {
             HeaderKind::Announcement => self.announcement,
             HeaderKind::Subscription => self.subscription,
             HeaderKind::WatchStreak => self.watch_streak,
+            // Only made while abnormal nonce detection is on.
+            HeaderKind::AbnormalNonce => true,
         }
     }
 }
@@ -1029,14 +1034,20 @@ impl ChatView {
                 }
                 let painter = ctx.ui.painter_at(ctx.ui.clip_rect());
                 painter.rect_filled(ctx.ui.clip_rect(), 0.0, colors.background);
-                let time = ctx.ui.input(|i| i.time);
+                // Animated images wake the view when the next frame of
+                // one that's on screen is due, and not before.
+                let mut animation = ctx.images.animation();
+                let clip = ctx.ui.clip_rect();
                 let hover = response.hover_pos();
                 let mut tooltip = None;
-                let mut animated = false;
                 // The message and element under the pointer.
                 let mut hovered: Option<(u64, Option<&Item>)> = None;
 
                 let fade_history = self.fade_history;
+                let clients = client_view();
+                // Channel::shouldIgnoreHighlights, as in the layout.
+                let ignore_highlights =
+                    self.search.is_none() && self.multi.is_none() && channel.is_special();
                 let reply_target = self.reply_target.as_deref();
                 for (i, &(seq, msg_top)) in settled.visible.clone().zip(&order) {
                     let (Some(msg), Some(layout)) = (index.message(channel, i), cache.get(&seq))
@@ -1054,12 +1065,37 @@ impl ChatView {
                             .find(|i| i.rect().translate(origin.to_vec2()).contains(p));
                         hovered = Some((msg.seq, item));
                     }
-                    if let Some(color) = layout.highlight {
-                        // blendColors: the highlight's alpha over the background.
-                        painter.rect_filled(
-                            Rect::from_min_size(origin, vec2(width, layout.height)),
-                            0.0,
-                            color,
+                    let msg_rect = Rect::from_min_size(origin, vec2(width, layout.height));
+                    // blendColors: the highlight's alpha over the background;
+                    // without one, Technorino's client detection color.
+                    // A highlighted message never gets the client color, even
+                    // without a highlight color of its own.
+                    let client_color = || {
+                        (!msg.highlighted || ignore_highlights)
+                            .then(|| clients.color(msg.client))
+                            .flatten()
+                    };
+                    if let Some(color) = layout.highlight.or_else(client_color) {
+                        painter.rect_filled(msg_rect, 0.0, color);
+                    }
+                    if let Some(url) = clients.icon(msg.client)
+                        && let Some(img) = ctx.images.get(url)
+                    {
+                        // MessageLayout::paint: 16px at the right edge,
+                        // left of the scrollbar padding.
+                        let size = 16.0;
+                        let icon = Rect::from_min_size(
+                            pos2(
+                                msg_rect.right() - CLIENT_ICON_PADDING - size,
+                                msg_rect.center().y - size / 2.0,
+                            ),
+                            vec2(size, size),
+                        );
+                        painter.image(
+                            animation.frame(img),
+                            icon,
+                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                            Color32::WHITE,
                         );
                     }
                     let selected = selection::last_index(&layout.sels);
@@ -1114,10 +1150,15 @@ impl ChatView {
                                 // Layers are centered on each other (LayeredEmoteElement).
                                 for (url, size) in layers {
                                     if let Some(img) = ctx.images.get(url) {
-                                        animated |= img.is_animated();
+                                        let at = Rect::from_center_size(r.center(), *size);
+                                        let frame = if clip.intersects(at) {
+                                            animation.frame(img)
+                                        } else {
+                                            animation.frame_unseen(img)
+                                        };
                                         painter.image(
-                                            img.frame_at(time),
-                                            Rect::from_center_size(r.center(), *size),
+                                            frame,
+                                            at,
                                             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                                             tint,
                                         );
@@ -1158,11 +1199,6 @@ impl ChatView {
                         );
                     }
                 }
-                if animated {
-                    ctx.ui
-                        .ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(16));
-                }
                 // Drawn directly rather than with egui's tooltips, which
                 // wait for the pointer and content to stop moving, and chat
                 // keeps scrolling.
@@ -1178,7 +1214,14 @@ impl ChatView {
                         grid: tip.len() > 2,
                         ..TipStyle::EMOTE
                     };
-                    show_tooltip(ctx.ui.ctx(), ctx.images, pointer, &tip, style);
+                    show_tooltip(
+                        ctx.ui.ctx(),
+                        ctx.images,
+                        &mut animation,
+                        pointer,
+                        &tip,
+                        style,
+                    );
                 }
 
                 let link = hovered.and_then(|(_, i)| match i {
@@ -1199,8 +1242,16 @@ impl ChatView {
                         ..TipStyle::EMOTE
                     };
                     let tip = link_tooltip(&info, tip_options);
-                    show_tooltip(ctx.ui.ctx(), ctx.images, pointer, &tip, style);
+                    show_tooltip(
+                        ctx.ui.ctx(),
+                        ctx.images,
+                        &mut animation,
+                        pointer,
+                        &tip,
+                        style,
+                    );
                 }
+                animation.schedule(ctx.ui.ctx());
                 // ChannelView::inferChannel: in a multi-channel split, the
                 // channel the hovered message is from.
                 let source_channel = || {
@@ -1239,6 +1290,9 @@ impl ChatView {
                         }
                         Some(ElementLink::ViewThread(root_id)) => {
                             actions.push(ChatAction::ViewThread { root_id });
+                        }
+                        Some(ElementLink::CopyToClipboard(text)) => {
+                            ctx.ui.ctx().copy_text(text);
                         }
                         Some(ElementLink::JumpToChannel(name)) => {
                             actions.push(ChatAction::JumpToChannel(name));
@@ -2074,6 +2128,19 @@ impl LayoutCtx<'_> {
                         allow: false,
                         id: id.clone(),
                     },
+                    // Link-colored text (`MessageColor::Link`), not bold.
+                    WordAction::CopyToClipboard(text) => {
+                        let link = Some(ElementLink::CopyToClipboard(text.clone()));
+                        let font = self.fonts.medium.clone();
+                        self.text_with_link(lines, &b.text, self.colors.link, true, link, &font);
+                        return;
+                    }
+                    WordAction::Url(url) => {
+                        let link = Some(ElementLink::Url(url.clone()));
+                        let font = self.fonts.medium.clone();
+                        self.text_with_link(lines, &b.text, self.colors.link, true, link, &font);
+                        return;
+                    }
                 };
                 let bold = self.fonts.bold.clone();
                 self.text_with_link(lines, &b.text, rgb(b.color), true, Some(link), &bold);
@@ -2409,13 +2476,24 @@ impl LayoutCtx<'_> {
     fn notice_header(&self, lines: &mut Lines, msg: &Message, header: &chatterino_core::Header) {
         let colors = self.colors;
         lines.part = Part::Meta;
-        if self.headers.timestamps {
+        let abnormal = header.kind == HeaderKind::AbnormalNonce;
+        if self.headers.timestamps || abnormal {
             let time = msg.time.format(TIMESTAMP_FORMAT).to_string();
             let timestamp = self.fonts.timestamp.clone();
             self.text_with_link(lines, &time, colors.system, true, None, &timestamp);
         }
-        for word in &header.words {
+        for (i, word) in header.words.iter().enumerate() {
             match word {
+                // "Abnormal nonce:" is a system word, the nonce is text.
+                Word::Text(text) if abnormal && i > 0 => {
+                    self.text(lines, text, colors.text, true);
+                }
+                // An abnormal nonce that is a link (`builder.addLink`).
+                Word::Link(_) => {
+                    if let Some(link) = word.link("") {
+                        self.link(lines, &link, colors.text);
+                    }
+                }
                 Word::Text(text) if header.kind == HeaderKind::Announcement => {
                     // "Announcement" is `ChatMediumBold`.
                     let bold = self.fonts.bold.clone();
@@ -2758,30 +2836,31 @@ const TOOLTIP_GRID_COLS: usize = 3;
 fn show_tooltip(
     ctx: &egui::Context,
     images: &mut ImageStore,
+    animation: &mut Animation,
     pointer: Pos2,
     tooltip: &Tooltip,
     style: TipStyle,
 ) {
     let ppp = ctx.pixels_per_point();
-    let time = ctx.input(|i| i.time);
-    let entry = |ui: &mut egui::Ui, images: &mut ImageStore, url: &Option<String>, text: &str| {
-        ui.vertical_centered(|ui| {
-            if let Some(img) = url.as_deref().and_then(|u| images.get(u)) {
-                let mut size = vec2(img.size[0] as f32, img.size[1] as f32) / ppp * style.scale;
-                if let Some(fit) = style.fit {
-                    size *= fit / size.x.max(size.y).max(1.0);
+    let mut entry =
+        |ui: &mut egui::Ui, images: &mut ImageStore, url: &Option<String>, text: &str| {
+            ui.vertical_centered(|ui| {
+                if let Some(img) = url.as_deref().and_then(|u| images.get(u)) {
+                    let mut size = vec2(img.size[0] as f32, img.size[1] as f32) / ppp * style.scale;
+                    if let Some(fit) = style.fit {
+                        size *= fit / size.x.max(size.y).max(1.0);
+                    }
+                    ui.image((animation.frame(img), size));
                 }
-                ui.image((img.frame_at(time), size));
-            }
-            for line in text.lines() {
-                if style.wrap {
-                    ui.add(egui::Label::new(line).wrap());
-                } else {
-                    ui.label(line);
+                for line in text.lines() {
+                    if style.wrap {
+                        ui.add(egui::Label::new(line).wrap());
+                    } else {
+                        ui.label(line);
+                    }
                 }
-            }
-        });
-    };
+            });
+        };
     egui::Area::new(egui::Id::unique("chat-tooltip"))
         .order(egui::Order::Tooltip)
         .interactable(false)
@@ -2992,6 +3071,60 @@ fn rgb([r, g, b]: Rgb) -> Color32 {
 
 fn rgba(c: Rgba) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
+}
+
+/// Technorino's client detection as drawn: the background color per
+/// client (`normalNonceDetection`) and the icons (`clientDetectionIcon`).
+/// The same for every view, so it is set once per frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ClientView {
+    /// Webchat, Android, iOS and new mobile colors, when highlights are on.
+    pub colors: Option<[Color32; 4]>,
+    pub icons: bool,
+}
+
+/// `MessageLayout.cpp`'s `SCROLLBAR_PADDING`, kept clear on the right of a client icon.
+const CLIENT_ICON_PADDING: f32 = 20.0;
+
+static CLIENT_VIEW: std::sync::Mutex<ClientView> = std::sync::Mutex::new(ClientView {
+    colors: None,
+    icons: false,
+});
+
+pub fn set_client_view(view: ClientView) {
+    if let Ok(mut current) = CLIENT_VIEW.lock() {
+        *current = view;
+    }
+}
+
+fn client_view() -> ClientView {
+    CLIENT_VIEW.lock().map(|v| *v).unwrap_or_default()
+}
+
+impl ClientView {
+    fn color(&self, client: Client) -> Option<Color32> {
+        let [webchat, android, ios, mobile] = self.colors?;
+        match client {
+            Client::Webchat => Some(webchat),
+            Client::Android => Some(android),
+            Client::Ios => Some(ios),
+            Client::MobileNew => Some(mobile),
+            Client::Unknown | Client::Abnormal => None,
+        }
+    }
+
+    fn icon(&self, client: Client) -> Option<&'static str> {
+        if !self.icons {
+            return None;
+        }
+        match client {
+            Client::Webchat => Some(crate::images::CLIENT_WEBCHAT),
+            Client::Android => Some(crate::images::CLIENT_ANDROID),
+            Client::Ios => Some(crate::images::CLIENT_IOS),
+            Client::MobileNew => Some(crate::images::CLIENT_MOBILE),
+            Client::Unknown | Client::Abnormal => None,
+        }
+    }
 }
 
 pub fn theme_color([r, g, b, a]: ThemeRgba) -> Color32 {
@@ -3237,6 +3370,428 @@ mod cost {
             live / 20.0,
             scrolling / 20.0,
         );
+    }
+
+    /// A chat line as Twitch sends it, with every tag a real one carries.
+    /// `Kappa` gets its Twitch emote ranges.
+    fn irc_line(channel: &str, i: usize, text: &str) -> String {
+        let mut ranges = Vec::new();
+        let mut at = 0;
+        for word in text.split(' ') {
+            let len = word.chars().count();
+            if word == "Kappa" {
+                ranges.push(format!("{at}-{}", at + len - 1));
+            }
+            at += len + 1;
+        }
+        let emotes = if ranges.is_empty() {
+            String::new()
+        } else {
+            format!("25:{}", ranges.join(","))
+        };
+        format!(
+            "@badge-info=subscriber/14;badges=subscriber/12,premium/1;\
+             client-nonce=0123456789abcdef0123456789abcdef;color=#1E90FF;\
+             display-name=User{u};emotes={emotes};first-msg=0;flags=;id=b{channel}-{i};mod=0;\
+             returning-chatter=0;room-id=1234;subscriber=1;tmi-sent-ts=1700000000000;turbo=0;\
+             user-id={u};user-type= :user{u}!user{u}@user{u}.tmi.twitch.tv PRIVMSG #{channel} \
+             :{text}",
+            u = i % 500,
+        )
+    }
+
+    const BUSY_WORDS: &[&str] = &[
+        "hello",
+        "chat",
+        "Kappa",
+        "what",
+        "is",
+        "this",
+        "game",
+        "PogU",
+        "the",
+        "streamer",
+        "just",
+        "missed",
+        "that",
+        "jump",
+        "again",
+        "xD",
+        "no",
+        "way",
+        "chatterino.com",
+        "@someone",
+        "monkaS",
+        "KEKW",
+        "true",
+        "real",
+        "catJAM",
+        "badword",
+        "ratio",
+        "gg",
+        "OMEGALUL",
+        "Kappa",
+    ];
+
+    fn busy_text(i: usize) -> String {
+        let n = 3 + i * 7 % 17;
+        let mut words: Vec<&str> = (0..n)
+            .map(|k| BUSY_WORDS[(i * 31 + k * 7) % BUSY_WORDS.len()])
+            .collect();
+        if i % 97 == 0 {
+            words.push("@Tester");
+        }
+        if i % 53 == 0 {
+            words.push("pinged");
+        }
+        words.join(" ")
+    }
+
+    fn test_images(ctx: &egui::Context, rt: &tokio::runtime::Runtime, dir: &str) -> ImageStore {
+        ImageStore::new(
+            rt.handle().clone(),
+            chatterino_providers::http_client(),
+            ctx.clone(),
+            chatterino_providers::cache::DiskCache::new(std::env::temp_dir().join(dir), None),
+        )
+    }
+
+    /// Ingest and frame cost of several busy splits: each gets `RATE`
+    /// messages a second (default 100) with Twitch and third-party emotes,
+    /// some animated, while highlights, ignores and a split filter run and
+    /// every view follows the bottom. Run with `cargo test --release -p
+    /// chatterino-app busy_splits_cost -- --ignored --nocapture`.
+    /// `SPLITS`, `RATE`, `SECONDS` and `MESSAGES` (scrollback per split)
+    /// change the load.
+    #[test]
+    #[ignore]
+    fn busy_splits_cost() {
+        use chatterino_core::highlights::{Highlight, HighlightSettings, Kind};
+        use chatterino_core::ignores::{IgnorePhrase, IgnoreSettings};
+        use chatterino_core::words::EmoteSets;
+        use chatterino_providers::Provider;
+        use chatterino_twitch::{ClientEvent, TwitchEvent, irc::IrcMessage};
+        use std::time::Duration;
+
+        let env = |name: &str, default: usize| {
+            std::env::var(name)
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(default)
+        };
+        let splits = env("SPLITS", 4);
+        let rate = env("RATE", 100);
+        let seconds = env("SECONDS", 10);
+        let scrollback = env("MESSAGES", 10_000);
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ctx = egui::Context::default();
+        let mut images = test_images(&ctx, &rt, "chatterino-busy-cache");
+        let ms = Duration::from_millis;
+        // Loaded up front, so nothing is downloaded: a still Twitch emote
+        // and third-party ones, half of them animated.
+        for scale in ["1.0", "2.0", "3.0"] {
+            images.insert_for_test(
+                &format!("https://static-cdn.jtvnw.net/emoticons/v2/25/default/dark/{scale}"),
+                &[ms(0)],
+            );
+        }
+        let third_party = ["PogU", "monkaS", "KEKW", "catJAM", "OMEGALUL"];
+        let mut seventv = chatterino_providers::EmoteMap::new();
+        for (i, name) in third_party.into_iter().enumerate() {
+            let url = format!("test://emote/{name}");
+            let delays: &[Duration] = if i % 2 == 0 {
+                &[ms(40), ms(40), ms(40)]
+            } else {
+                &[ms(0)]
+            };
+            images.insert_for_test(&url, delays);
+            seventv.insert(
+                name.to_owned(),
+                Arc::new(Emote {
+                    name: name.to_owned(),
+                    id: name.to_owned(),
+                    provider: Provider::SevenTv,
+                    images: ImageSet::from_urls([Some(url), None, None], [28.0, 28.0]),
+                    zero_width: false,
+                    tooltip: format!("{name}\n7TV Emote"),
+                    home_page: None,
+                }),
+            );
+        }
+        let emotes = EmoteSets {
+            seventv: Arc::new(seventv),
+            ..EmoteSets::default()
+        };
+
+        let mut state = chatterino_core::ChatState::default();
+        state.set_scrollback_limit(scrollback);
+        state.set_login(Some("tester"));
+        let mut highlights = HighlightSettings::default();
+        for (pattern, regex) in [("rarephrase", false), (r"\bping(ed|s)?\b", true)] {
+            highlights
+                .highlights
+                .push(Highlight::user_defined(Kind::Message {
+                    pattern: pattern.to_owned(),
+                    regex: Some(regex),
+                    case_sensitive: None,
+                }));
+        }
+        highlights
+            .highlights
+            .push(Highlight::user_defined(Kind::User {
+                username: "user77".to_owned(),
+            }));
+        state.set_highlight_settings(highlights);
+        state.set_ignores(IgnoreSettings {
+            phrases: vec![
+                IgnorePhrase {
+                    pattern: "badword".to_owned(),
+                    replace_with: "***".to_owned(),
+                    ..IgnorePhrase::default()
+                },
+                IgnorePhrase {
+                    pattern: r"\bspam+\b".to_owned(),
+                    regex: true,
+                    is_block: true,
+                    ..IgnorePhrase::default()
+                },
+            ],
+            ..IgnoreSettings::default()
+        });
+        let names: Vec<String> = (0..splits).map(|i| format!("busy{i}")).collect();
+        for name in &names {
+            let i = state.open(name);
+            state.channels[i].emotes = emotes.clone();
+        }
+        // The first split hides messages with a split filter.
+        let records = [chatterino_core::filters::FilterRecord::new(
+            "no gg",
+            r#"!(message.content contains "ratio gg")"#,
+        )];
+        assert!(records[0].valid());
+        let ids = [records[0].id.clone()];
+        let include = |m: &Message| {
+            chatterino_core::filters::filter_set_passes(
+                &records,
+                &ids,
+                &chatterino_core::filters::MessageContext {
+                    message: m,
+                    channel_live: false,
+                    watching: None,
+                },
+            )
+        };
+
+        let mut sent = 0;
+        let mut ingest = |state: &mut chatterino_core::ChatState, count: usize| {
+            let lines: Vec<String> = (0..count)
+                .map(|k| {
+                    let i = sent + k;
+                    irc_line(&names[i % splits], i, &busy_text(i))
+                })
+                .collect();
+            sent += count;
+            let t = Instant::now();
+            for line in &lines {
+                let event = TwitchEvent::from_irc(IrcMessage::parse(line).unwrap());
+                state.apply(&ClientEvent::Event(event));
+            }
+            state.alerts.clear();
+            t.elapsed().as_secs_f64()
+        };
+        let badges = Badges::default();
+        let mut view = ChatView::default();
+        let mut wakes = Vec::new();
+        let mut frame = |view: &mut ChatView,
+                         state: &chatterino_core::ChatState,
+                         images: &mut ImageStore| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 900.0))),
+                ..Default::default()
+            };
+            let t = Instant::now();
+            let mut out = ctx.run_ui(input, |ui| {
+                ui.columns(splits, |columns| {
+                    for (i, ui) in columns.iter_mut().enumerate() {
+                        let filter: Option<MessageFilter<'_>> = (i == 0).then_some((&include, 1));
+                        view.show(ui, i as u64, &state.channels[i], images, &badges, 0, filter);
+                    }
+                });
+            });
+            out.textures_delta.clear();
+            let secs = t.elapsed().as_secs_f64();
+            if let Some(v) = out.viewport_output.get(&egui::ViewportId::ROOT) {
+                wakes.push(v.repaint_delay);
+            }
+            secs
+        };
+
+        // Fill the scrollback, then settle.
+        ingest(&mut state, scrollback * splits);
+        for _ in 0..5 {
+            frame(&mut view, &state, &mut images);
+        }
+
+        const FPS: usize = 60;
+        let per_frame = |f: usize| {
+            // Spread `rate` messages a second per split over the frames.
+            let total = rate * splits;
+            (f + 1) * total / FPS - f * total / FPS
+        };
+        let (mut ingest_secs, mut messages) = (0.0, 0);
+        let mut frames = Vec::new();
+        for f in 0..seconds * FPS {
+            let count = per_frame(f % FPS);
+            ingest_secs += ingest(&mut state, count);
+            messages += count;
+            images.advance_for_test(Duration::from_secs_f64(1.0 / FPS as f64));
+            frames.push(frame(&mut view, &state, &mut images));
+        }
+        let frame_secs: f64 = frames.iter().sum();
+        frames.sort_by(f64::total_cmp);
+        let shown = state.channels[0].messages.len();
+        let highlighted = state.channels[0]
+            .messages
+            .iter()
+            .filter(|m| m.highlighted)
+            .count();
+        println!(
+            "{splits} splits x {rate} msg/s for {seconds} s ({scrollback} scrollback): \
+             ingest {:.2} us/message ({messages} messages); \
+             frame avg {:.3} ms, median {:.3} ms, p99 {:.3} ms, max {:.3} ms; \
+             CPU {:.1}% of one core at {FPS} fps (ingest {:.1}%, frames {:.1}%); \
+             {highlighted}/{shown} highlighted in split 0, {} mentions",
+            ingest_secs * 1e6 / messages as f64,
+            frame_secs * 1e3 / frames.len() as f64,
+            frames[frames.len() / 2] * 1e3,
+            frames[frames.len() * 99 / 100] * 1e3,
+            frames[frames.len() - 1] * 1e3,
+            (ingest_secs + frame_secs) * 100.0 / seconds as f64,
+            ingest_secs * 100.0 / seconds as f64,
+            frame_secs * 100.0 / seconds as f64,
+            state.mentions.messages.len(),
+        );
+        // What the views asked egui for once they had drawn: with new
+        // messages every frame the wait hardly matters, but it shows the
+        // animated emotes on screen asking for their own frame times.
+        let measured = &mut wakes[5..];
+        measured.sort();
+        println!(
+            "repaint asked after: min {:?}, median {:?}, max {:?}",
+            measured[0],
+            measured[measured.len() / 2],
+            measured[measured.len() - 1],
+        );
+    }
+
+    /// The view asks to be woken only for the next frame of an animated
+    /// image that's on screen: not for stills, not for animations scrolled
+    /// out of view, and not while animations are off.
+    #[test]
+    fn repaints_only_for_visible_animation_frames() {
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ctx = egui::Context::default();
+        let mut images = test_images(&ctx, &rt, "cv-repaint-test");
+        for scale in ["1.0", "2.0", "3.0"] {
+            images.insert_for_test(
+                &format!("https://static-cdn.jtvnw.net/emoticons/v2/25/default/dark/{scale}"),
+                &[ms(100), ms(50)],
+            );
+        }
+        let badges = Badges::default();
+        let chat = |i: usize, text: &str| {
+            let line = irc_line("c", i, text);
+            let chatterino_twitch::TwitchEvent::Message(m) =
+                chatterino_twitch::TwitchEvent::from_irc(
+                    chatterino_twitch::irc::IrcMessage::parse(&line).unwrap(),
+                )
+            else {
+                panic!()
+            };
+            Message::from_chat(&m, &Default::default(), &Default::default())
+        };
+        let mut channel = Channel::with_limit("c", 500);
+        for i in 0..200 {
+            channel.push(chat(i, "just some words without any emote"));
+        }
+        let mut view = ChatView::default();
+        // The wait egui was asked for; `Duration::MAX` is "don't wake me".
+        // egui's own animations (the scroll bar fading in) need its clock
+        // to move.
+        let time = std::cell::Cell::new(0.0);
+        let frame = |view: &mut ChatView,
+                     channel: &Channel,
+                     images: &mut ImageStore,
+                     events: Vec<egui::Event>| {
+            time.set(time.get() + 0.1);
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))),
+                time: Some(time.get()),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                view.show(ui, 1, channel, images, &badges, 0, None);
+            });
+            out.textures_delta.clear();
+            out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+        };
+        let settle = |view: &mut ChatView, channel: &Channel, images: &mut ImageStore| {
+            let mut wait = Duration::ZERO;
+            for _ in 0..10 {
+                wait = frame(view, channel, images, vec![]);
+            }
+            wait
+        };
+
+        // Only text: nothing to wake for.
+        assert_eq!(settle(&mut view, &channel, &mut images), Duration::MAX);
+
+        // An animated emote in view: wake when its frame changes.
+        channel.push(chat(1000, "look Kappa"));
+        assert_eq!(settle(&mut view, &channel, &mut images), ms(100));
+        images.advance_for_test(ms(30));
+        assert_eq!(frame(&mut view, &channel, &mut images, vec![]), ms(70));
+        images.advance_for_test(ms(70));
+        assert_eq!(frame(&mut view, &channel, &mut images, vec![]), ms(50));
+        // A frame that's almost over doesn't wake sooner than the floor.
+        images.advance_for_test(ms(45));
+        assert_eq!(
+            frame(&mut view, &channel, &mut images, vec![]),
+            crate::images::MIN_WAKE
+        );
+
+        // Animations off (animateEmotes, or unfocused with
+        // animationsWhenFocused): the frame stays and nothing wakes.
+        images.set_playing(false);
+        assert_eq!(settle(&mut view, &channel, &mut images), Duration::MAX);
+        images.set_playing(true);
+        assert_ne!(settle(&mut view, &channel, &mut images), Duration::MAX);
+
+        // Scrolled up until the emote is out of view: nothing to wake for.
+        let wheel = vec![
+            egui::Event::PointerMoved(pos2(200.0, 300.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, 400.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+                source: egui::MouseWheelSource::Unknown,
+            },
+        ];
+        for _ in 0..10 {
+            frame(&mut view, &channel, &mut images, wheel.clone());
+        }
+        frame(
+            &mut view,
+            &channel,
+            &mut images,
+            vec![egui::Event::PointerGone],
+        );
+        assert_eq!(settle(&mut view, &channel, &mut images), Duration::MAX);
     }
 
     /// Scrolled up, the view stays on the same messages while new ones

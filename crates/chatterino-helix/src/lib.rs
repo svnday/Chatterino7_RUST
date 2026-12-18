@@ -1254,6 +1254,492 @@ impl Helix {
         Ok(body.data.first().is_some_and(|s| s.is_active))
     }
 
+    /// `Helix::sendChatAnnouncement`. `color` is `primary`, `blue`,
+    /// `green`, `orange` or `purple`.
+    /// <https://dev.twitch.tv/docs/api/reference#send-chat-announcement>
+    ///
+    /// Errors: `UserMissingScope`, `Forwarded`, `Unknown`.
+    pub async fn send_chat_announcement(
+        &self,
+        broadcaster_id: &str,
+        moderator_id: &str,
+        message: &str,
+        color: &str,
+    ) -> Result<(), Error> {
+        let response = self
+            .send(
+                self.request(
+                    Method::POST,
+                    "chat/announcements",
+                    &[
+                        ("broadcaster_id", broadcaster_id),
+                        ("moderator_id", moderator_id),
+                    ],
+                )
+                .json(&serde_json::json!({ "message": message, "color": color })),
+            )
+            .await
+            .map_err(|f| {
+                f.into_error(|status, message| match status {
+                    400 | 403 => ErrorKind::Forwarded,
+                    401 if starts_with_ci(message, "Missing scope") => ErrorKind::UserMissingScope,
+                    401 => ErrorKind::Forwarded,
+                    _ => ErrorKind::Unknown,
+                })
+            })?;
+        warn_unexpected_status("sending an announcement", response.status, 204);
+        Ok(())
+    }
+
+    /// `Helix::startRaid`.
+    /// <https://dev.twitch.tv/docs/api/reference#start-a-raid>
+    ///
+    /// Errors: `CantRaidYourself`, `UserMissingScope`, `UserNotAuthorized`,
+    /// `Ratelimited`, `Forwarded`, `Unknown`.
+    pub async fn start_raid(&self, from_id: &str, to_id: &str) -> Result<(), Error> {
+        self.send(self.request(
+            Method::POST,
+            "raids",
+            &[
+                ("from_broadcaster_id", from_id),
+                ("to_broadcaster_id", to_id),
+            ],
+        ))
+        .await
+        .map_err(|f| {
+            f.into_error(|status, message| match status {
+                400 if message.eq_ignore_ascii_case(
+                    "The IDs in from_broadcaster_id and to_broadcaster_id cannot be the same.",
+                ) =>
+                {
+                    ErrorKind::CantRaidYourself
+                }
+                400 | 409 => ErrorKind::Forwarded,
+                401 => classify_401_broadcaster(message),
+                429 => ErrorKind::Ratelimited,
+                _ => ErrorKind::Unknown,
+            })
+        })?;
+        Ok(())
+    }
+
+    /// `Helix::cancelRaid`.
+    /// <https://dev.twitch.tv/docs/api/reference#cancel-a-raid>
+    ///
+    /// Errors: `NoRaidPending`, `UserMissingScope`, `UserNotAuthorized`,
+    /// `Ratelimited`, `Forwarded`, `Unknown`.
+    pub async fn cancel_raid(&self, broadcaster_id: &str) -> Result<(), Error> {
+        let response = self
+            .send(self.request(
+                Method::DELETE,
+                "raids",
+                &[("broadcaster_id", broadcaster_id)],
+            ))
+            .await
+            .map_err(|f| {
+                f.into_error(|status, message| match status {
+                    401 => classify_401_broadcaster(message),
+                    404 => ErrorKind::NoRaidPending,
+                    429 => ErrorKind::Ratelimited,
+                    _ => ErrorKind::Unknown,
+                })
+            })?;
+        warn_unexpected_status("canceling a raid", response.status, 204);
+        Ok(())
+    }
+
+    /// `Helix::sendShoutout`.
+    /// <https://dev.twitch.tv/docs/api/reference#send-a-shoutout>
+    ///
+    /// Errors: `UserIsBroadcaster`, `BroadcasterNotLive`,
+    /// `UserNotAuthorized`, `UserMissingScope`, `Ratelimited`, `Unknown`
+    /// (with "Twitch internal server error" for an empty 500).
+    pub async fn send_shoutout(
+        &self,
+        from_id: &str,
+        to_id: &str,
+        moderator_id: &str,
+    ) -> Result<(), Error> {
+        let response = self
+            .send(
+                self.request(
+                    Method::POST,
+                    "chat/shoutouts",
+                    &[
+                        ("from_broadcaster_id", from_id),
+                        ("to_broadcaster_id", to_id),
+                        ("moderator_id", moderator_id),
+                    ],
+                )
+                .header("Content-Type", "application/json"),
+            )
+            .await
+            .map_err(|f| {
+                let mut error = f.into_error(|status, message| match status {
+                    400 if starts_with_ci(message, "The broadcaster may not give themselves a Shoutout.") => {
+                        ErrorKind::UserIsBroadcaster
+                    }
+                    400 if starts_with_ci(
+                        message,
+                        "The broadcaster is not streaming live or does not have one or more viewers.",
+                    ) =>
+                    {
+                        ErrorKind::BroadcasterNotLive
+                    }
+                    400 | 403 => ErrorKind::UserNotAuthorized,
+                    401 if starts_with_ci(message, "Missing scope") => ErrorKind::UserMissingScope,
+                    401 => ErrorKind::UserNotAuthorized,
+                    429 => ErrorKind::Ratelimited,
+                    _ => ErrorKind::Unknown,
+                });
+                if error.status == Some(500) && error.message.is_empty() {
+                    error.message = "Twitch internal server error".to_owned();
+                }
+                error
+            })?;
+        warn_unexpected_status("sending a shoutout", response.status, 204);
+        Ok(())
+    }
+
+    /// `Helix::startCommercial`.
+    /// <https://dev.twitch.tv/docs/api/reference#start-commercial>
+    ///
+    /// Errors: `UserMissingScope`, `BroadcasterNotStreaming`,
+    /// `MissingLengthParameter`, `TokenMustMatchBroadcaster`,
+    /// `Ratelimited`, `Forwarded`, `Unknown`.
+    pub async fn start_commercial(
+        &self,
+        broadcaster_id: &str,
+        length: i32,
+    ) -> Result<CommercialResponse, Error> {
+        let response = self
+            .send(
+                self.request(Method::POST, "channels/commercial", &[])
+                    .json(&serde_json::json!({
+                        "broadcaster_id": broadcaster_id,
+                        "length": length,
+                    })),
+            )
+            .await
+            .map_err(|f| {
+                f.into_error(|status, message| match status {
+                    400 if starts_with_ci(message, "Missing scope") => ErrorKind::UserMissingScope,
+                    400 if message.to_lowercase().contains(
+                        "to start a commercial, the broadcaster must be streaming live.",
+                    ) =>
+                    {
+                        ErrorKind::BroadcasterNotStreaming
+                    }
+                    400 if starts_with_ci(message, "Missing required parameter") => {
+                        ErrorKind::MissingLengthParameter
+                    }
+                    400 => ErrorKind::Forwarded,
+                    401 if message.to_lowercase().contains(
+                        "the id in broadcaster_id must match the user id found in the request's oauth token.",
+                    ) =>
+                    {
+                        ErrorKind::TokenMustMatchBroadcaster
+                    }
+                    401 => ErrorKind::Forwarded,
+                    429 => ErrorKind::Ratelimited,
+                    _ => ErrorKind::Unknown,
+                })
+            })?;
+        let body: Data<CommercialResponse> = response.json()?;
+        body.data.into_iter().next().ok_or_else(|| Error {
+            kind: ErrorKind::Unknown,
+            status: Some(response.status),
+            message: "Twitch didn't send any information about this error.".to_owned(),
+        })
+    }
+
+    /// `Helix::createClip`.
+    /// <https://dev.twitch.tv/docs/api/reference#create-clip>
+    ///
+    /// Errors: `ClipsUnavailable` (503), `UserNotAuthenticated` (401),
+    /// `ClipsDisabled`, `ClipsRestricted`, `ClipsRestrictedCategory`,
+    /// `Unknown` (also for a network error, with its text).
+    pub async fn create_clip(
+        &self,
+        broadcaster_id: &str,
+        title: &str,
+        duration: Option<i32>,
+    ) -> Result<Clip, Error> {
+        let duration = duration.map(|d| d.to_string());
+        let mut query = vec![("broadcaster_id", broadcaster_id)];
+        if !title.is_empty() {
+            query.push(("title", title));
+        }
+        if let Some(d) = &duration {
+            query.push(("duration", d.as_str()));
+        }
+        let response = self
+            .send(
+                self.request(Method::POST, "clips", &query)
+                    .header("Content-Type", "application/json"),
+            )
+            .await
+            .map_err(|f| {
+                f.into_error(|status, message| match status {
+                    503 => ErrorKind::ClipsUnavailable,
+                    401 => ErrorKind::UserNotAuthenticated,
+                    403 if message.contains("restricted for this channel") => {
+                        ErrorKind::ClipsDisabled
+                    }
+                    403 if message.contains("User does not have permissions") => {
+                        ErrorKind::ClipsRestricted
+                    }
+                    403 if message.contains("restricted for this category") => {
+                        ErrorKind::ClipsRestrictedCategory
+                    }
+                    _ => ErrorKind::Unknown,
+                })
+            })?;
+        let body: Data<Clip> = response.json()?;
+        body.data.into_iter().next().ok_or_else(|| Error {
+            kind: ErrorKind::Unknown,
+            status: Some(response.status),
+            message: "No clip was created".to_owned(),
+        })
+    }
+
+    /// `Helix::createStreamMarker`: `description` is left out when empty.
+    /// <https://dev.twitch.tv/docs/api/reference#create-stream-marker>
+    ///
+    /// Errors: `UserNotAuthorized` (403), `UserNotAuthenticated` (401),
+    /// `Unknown`.
+    pub async fn create_stream_marker(
+        &self,
+        broadcaster_id: &str,
+        description: &str,
+    ) -> Result<StreamMarker, Error> {
+        let mut payload = serde_json::json!({ "user_id": broadcaster_id });
+        if !description.is_empty() {
+            payload["description"] = description.into();
+        }
+        let response = self
+            .send(
+                self.request(Method::POST, "streams/markers", &[])
+                    .json(&payload),
+            )
+            .await
+            .map_err(|f| {
+                f.into_error(|status, _| match status {
+                    403 => ErrorKind::UserNotAuthorized,
+                    401 => ErrorKind::UserNotAuthenticated,
+                    _ => ErrorKind::Unknown,
+                })
+            })?;
+        let body: Data<StreamMarker> = response.json()?;
+        first_or_not_found(body.data)
+    }
+
+    /// `Helix::updateChannel`: sets whichever of the game ID, language and
+    /// title are not empty; does nothing when all are.
+    /// <https://dev.twitch.tv/docs/api/reference#modify-channel-information>
+    ///
+    /// Errors: `UserMissingScope`, `UserNotAuthorized`, `Ratelimited`,
+    /// `Forwarded`, `Unknown`.
+    pub async fn update_channel(
+        &self,
+        broadcaster_id: &str,
+        game_id: &str,
+        language: &str,
+        title: &str,
+    ) -> Result<(), Error> {
+        let mut payload = serde_json::Map::new();
+        if !game_id.is_empty() {
+            payload.insert("game_id".to_owned(), game_id.into());
+        }
+        if !language.is_empty() {
+            payload.insert("broadcaster_language".to_owned(), language.into());
+        }
+        if !title.is_empty() {
+            payload.insert("title".to_owned(), title.into());
+        }
+        if payload.is_empty() {
+            return Ok(());
+        }
+        self.send(
+            self.request(
+                Method::PATCH,
+                "channels",
+                &[("broadcaster_id", broadcaster_id)],
+            )
+            .json(&payload),
+        )
+        .await
+        .map_err(|f| {
+            f.into_error(|status, message| match status {
+                401 => classify_401_broadcaster(message),
+                400 | 403 => ErrorKind::Forwarded,
+                429 => ErrorKind::Ratelimited,
+                _ => ErrorKind::Unknown,
+            })
+        })?;
+        Ok(())
+    }
+
+    /// `Helix::createPoll`: `points_per_vote` above 0 turns on channel
+    /// points voting.
+    /// <https://dev.twitch.tv/docs/api/reference#create-poll>
+    ///
+    /// Errors: `Forwarded` with Twitch's message (or the HTTP status), or
+    /// `Unknown` with the network error.
+    pub async fn create_poll(
+        &self,
+        broadcaster_id: &str,
+        title: &str,
+        choices: &[String],
+        duration_secs: i64,
+        points_per_vote: i64,
+    ) -> Result<(), Error> {
+        let choices: Vec<_> = choices
+            .iter()
+            .map(|c| serde_json::json!({ "title": c }))
+            .collect();
+        let mut payload = serde_json::json!({
+            "broadcaster_id": broadcaster_id,
+            "title": title,
+            "duration": duration_secs,
+            "choices": choices,
+        });
+        if points_per_vote > 0 {
+            payload["channel_points_voting_enabled"] = true.into();
+            payload["channel_points_per_vote"] = points_per_vote.into();
+        }
+        let response = self
+            .send(self.request(Method::POST, "polls", &[]).json(&payload))
+            .await
+            .map_err(forwarded_or_status)?;
+        warn_unexpected_status("creating a poll", response.status, 200);
+        Ok(())
+    }
+
+    /// `Helix::getPolls` with no IDs: the latest `first` polls.
+    /// <https://dev.twitch.tv/docs/api/reference#get-polls>
+    ///
+    /// Errors like [`Self::create_poll`].
+    pub async fn get_polls(&self, broadcaster_id: &str, first: u32) -> Result<Vec<Poll>, Error> {
+        let first = first.to_string();
+        let response = self
+            .get(
+                "polls",
+                &[("broadcaster_id", broadcaster_id), ("first", &first)],
+            )
+            .await
+            .map_err(forwarded_or_status)?;
+        Ok(response.json::<Data<Poll>>()?.data)
+    }
+
+    /// `Helix::endPoll`: ends a poll, hiding it right away (`ARCHIVED`)
+    /// or not (`TERMINATED`). Errors like [`Self::create_poll`].
+    /// <https://dev.twitch.tv/docs/api/reference#end-poll>
+    pub async fn end_poll(
+        &self,
+        broadcaster_id: &str,
+        id: &str,
+        immediately_hide: bool,
+    ) -> Result<Poll, Error> {
+        let status = if immediately_hide {
+            "ARCHIVED"
+        } else {
+            "TERMINATED"
+        };
+        let response = self
+            .send(
+                self.request(Method::PATCH, "polls", &[])
+                    .json(&serde_json::json!({
+                        "broadcaster_id": broadcaster_id,
+                        "id": id,
+                        "status": status,
+                    })),
+            )
+            .await
+            .map_err(forwarded_or_status)?;
+        warn_unexpected_status("ending a poll", response.status, 200);
+        first_or_not_found(response.json::<Data<Poll>>()?.data)
+    }
+
+    /// `Helix::createPrediction`. Errors like [`Self::create_poll`].
+    /// <https://dev.twitch.tv/docs/api/reference#create-prediction>
+    pub async fn create_prediction(
+        &self,
+        broadcaster_id: &str,
+        title: &str,
+        outcomes: &[String],
+        duration_secs: i64,
+    ) -> Result<(), Error> {
+        let outcomes: Vec<_> = outcomes
+            .iter()
+            .map(|o| serde_json::json!({ "title": o }))
+            .collect();
+        let response = self
+            .send(
+                self.request(Method::POST, "predictions", &[])
+                    .json(&serde_json::json!({
+                        "broadcaster_id": broadcaster_id,
+                        "title": title,
+                        "prediction_window": duration_secs,
+                        "outcomes": outcomes,
+                    })),
+            )
+            .await
+            .map_err(forwarded_or_status)?;
+        warn_unexpected_status("creating a prediction", response.status, 200);
+        Ok(())
+    }
+
+    /// `Helix::getPredictions` with no IDs. Errors like
+    /// [`Self::create_poll`].
+    /// <https://dev.twitch.tv/docs/api/reference#get-predictions>
+    pub async fn get_predictions(
+        &self,
+        broadcaster_id: &str,
+        first: u32,
+    ) -> Result<Vec<Prediction>, Error> {
+        let first = first.to_string();
+        let response = self
+            .get(
+                "predictions",
+                &[("broadcaster_id", broadcaster_id), ("first", &first)],
+            )
+            .await
+            .map_err(forwarded_or_status)?;
+        Ok(response.json::<Data<Prediction>>()?.data)
+    }
+
+    /// `Helix::endPrediction`: refunds (`CANCELED`), locks (no winner) or
+    /// resolves it with `winning_outcome_id`. Errors like
+    /// [`Self::create_poll`].
+    /// <https://dev.twitch.tv/docs/api/reference#end-prediction>
+    pub async fn end_prediction(
+        &self,
+        broadcaster_id: &str,
+        id: &str,
+        refund_points: bool,
+        winning_outcome_id: &str,
+    ) -> Result<Prediction, Error> {
+        let mut payload = serde_json::json!({ "broadcaster_id": broadcaster_id, "id": id });
+        if refund_points {
+            payload["status"] = "CANCELED".into();
+        } else if winning_outcome_id.is_empty() {
+            payload["status"] = "LOCKED".into();
+        } else {
+            payload["status"] = "RESOLVED".into();
+            payload["winning_outcome_id"] = winning_outcome_id.into();
+        }
+        let response = self
+            .send(
+                self.request(Method::PATCH, "predictions", &[])
+                    .json(&payload),
+            )
+            .await
+            .map_err(forwarded_or_status)?;
+        warn_unexpected_status("ending a prediction", response.status, 200);
+        first_or_not_found(response.json::<Data<Prediction>>()?.data)
+    }
+
     /// `Helix::manageAutoModMessages`: allows or denies a message AutoMod
     /// held. `action` is `"ALLOW"` or `"DENY"`.
     /// <https://dev.twitch.tv/docs/api/reference#manage-held-automod-messages>
@@ -1290,6 +1776,21 @@ impl Helix {
 
 /// `getChatters`/`getModerators`: 401 "Missing scope" or an "OAuth token"
 /// complaint, 403 not authorized, 400 forwarded.
+/// 401 on broadcaster-only endpoints (raids, channel updates): missing
+/// scope, "must match the user ID" means not the broadcaster, the rest is
+/// forwarded.
+fn classify_401_broadcaster(message: &str) -> ErrorKind {
+    if starts_with_ci(message, "Missing scope") {
+        ErrorKind::UserMissingScope
+    } else if message.eq_ignore_ascii_case(
+        "The ID in broadcaster_id must match the user ID found in the request's OAuth token.",
+    ) {
+        ErrorKind::UserNotAuthorized
+    } else {
+        ErrorKind::Forwarded
+    }
+}
+
 fn classify_list_error(status: u16, message: &str) -> ErrorKind {
     match status {
         400 => ErrorKind::Forwarded,

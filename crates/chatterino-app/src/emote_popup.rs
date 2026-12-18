@@ -10,7 +10,7 @@ use chatterino_core::Channel;
 use chatterino_core::emote_popup::{self, Row, Tab};
 use eframe::egui::{self, vec2};
 
-use crate::images::ImageStore;
+use crate::images::{Animation, ImageStore};
 
 pub struct EmotePopup {
     pub open: bool,
@@ -92,11 +92,15 @@ impl EmotePopup {
                 egui::ScrollArea::vertical()
                     .auto_shrink(false)
                     .show(ui, |ui| {
+                        // Animated emotes wake the picker when the next
+                        // frame of one on screen is due.
+                        let mut animation = images.animation();
                         for row in &rows {
-                            if let Some(c) = draw_row(ui, row, favourites, images) {
+                            if let Some(c) = draw_row(ui, row, favourites, images, &mut animation) {
                                 click = Some(c);
                             }
                         }
+                        animation.schedule(ui.ctx());
                     });
             });
         if !open {
@@ -117,6 +121,7 @@ fn draw_row(
     row: &Row,
     favourites: &[String],
     images: &mut ImageStore,
+    animation: &mut Animation,
 ) -> Option<Click> {
     let mut click = None;
     match row {
@@ -137,7 +142,6 @@ fn draw_row(
         }
         Row::Emotes(emotes) => {
             let ppp = ui.ctx().pixels_per_point();
-            let time = ui.input(|i| i.time);
             centered_wrap(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                 // The emoji page has thousands of emotes: only load the
@@ -157,7 +161,7 @@ fn draw_row(
                             let aspect = img.size[0] as f32 / img.size[1].max(1) as f32;
                             let size = vec2(size.y * aspect, size.y);
                             ui.add(
-                                egui::Image::new((img.frame_at(time), size))
+                                egui::Image::new((animation.frame(img), size))
                                     .sense(egui::Sense::click()),
                             )
                         }
