@@ -1,5 +1,6 @@
 mod commands;
 mod notebook;
+mod room_modes;
 mod split_menu;
 mod windows;
 
@@ -337,6 +338,8 @@ pub struct ChatterinoApp {
     /// The split that was clicked or typed in last (`selected split`).
     focused: Option<SplitId>,
     channel_dialog: Option<ChannelDialog>,
+    /// Asking for slow mode seconds or the followers only time.
+    room_mode_prompt: Option<room_modes::RoomModePrompt>,
     dragging: Option<ResizeHandle>,
     split_drag: Option<SplitDrag>,
     /// Every setting, saved in `settings.json` next to the layout.
@@ -548,6 +551,7 @@ impl ChatterinoApp {
             favourite_emotes: settings.get(&keys::FAVOURITE_EMOTES),
             focused: None,
             channel_dialog: None,
+            room_mode_prompt: None,
             dragging: None,
             split_drag: None,
             settings,
@@ -1107,6 +1111,7 @@ impl ChatterinoApp {
             ctx.set_zoom_factor(zoom);
         }
         self.channel_dialog_window();
+        self.room_mode_prompt_window(ctx);
         self.select_filters_window(ctx);
         // Ctrl+F / Ctrl+Shift+F: the default "showSearch" and
         // "showGlobalSearch" split hotkeys.
@@ -1166,6 +1171,7 @@ impl ChatterinoApp {
         let hotkey_split = self.hotkey_split(ctx);
         let typing_in_dialog = self.quick_switcher.is_open()
             || self.channel_dialog.is_some()
+            || self.room_mode_prompt_open()
             || self.notebook_modal_open();
         if !typing_in_dialog {
             for action in window_hotkeys::pressed(ctx, &self.window_hotkeys) {
@@ -2313,6 +2319,27 @@ impl ChatterinoApp {
                     Some(automod_error_message(allow, &error))
                 });
             }
+            // ChannelView::handleLinkClick, Link::UserAction: fill in the
+            // message's variables, then run it like typed text.
+            ChatAction::ModerationAction {
+                action,
+                channel,
+                login,
+                message_id,
+                text,
+            } => {
+                use chatterino_core::commands::{Command, MessageVars, exec_custom_command};
+                let mut env = self.command_env(&channel);
+                env.message = Some(MessageVars {
+                    login_name: login,
+                    id: message_id,
+                    text,
+                });
+                let command = Command::new("(modaction)", &action);
+                let value =
+                    exec_custom_command(&[], &command, &env, &std::collections::HashMap::new());
+                self.run_command(split, &channel, &value);
+            }
         }
     }
 
@@ -2807,6 +2834,42 @@ impl ChatterinoApp {
         {
             menu = Some(MenuAction::ChatterList);
         }
+        // SplitHeader::updateIcons: the moderation button, for mods or
+        // while moderation mode is on.
+        let moderation_mode = split.moderation_mode && self.chat_view.has_moderation_actions();
+        let mut moderation_click = None;
+        if matches!(split.kind.as_str(), "twitch" | "multi")
+            && (moderation_mode || channel.is_some_and(|c| self.has_mod_rights(c)))
+        {
+            let icon = match (moderation_mode, self.theme.is_light) {
+                (true, false) => {
+                    egui::include_image!(
+                        "../../../resources/buttons/moderationEnabled-darkMode.svg"
+                    )
+                }
+                (true, true) => {
+                    egui::include_image!(
+                        "../../../resources/buttons/moderationEnabled-lightMode.svg"
+                    )
+                }
+                (false, false) => egui::include_image!(
+                    "../../../resources/buttons/moderationDisabled-darkMode.svg"
+                ),
+                (false, true) => egui::include_image!(
+                    "../../../resources/buttons/moderationDisabled-lightMode.svg"
+                ),
+            };
+            let response = header_ui.add(
+                egui::Button::image(egui::Image::new(icon).fit_to_exact_size(vec2(16.0, 16.0)))
+                    .frame(false)
+                    .sense(Sense::click()),
+            );
+            if response.clicked() {
+                moderation_click = Some(true);
+            } else if response.secondary_clicked() || response.middle_clicked() {
+                moderation_click = Some(false);
+            }
+        }
         title_response.context_menu(|ui| {
             if let Some(a) = split_menu::menu_ui(ui, &self.split_menu_entries(&split)) {
                 menu = Some(a);
@@ -2819,8 +2882,36 @@ impl ChatterinoApp {
         if let Some(menu) = menu {
             action = Some(SplitAction::Menu(id, menu));
         }
-        if !modes.is_empty() {
+        // `modeButton_`: for mods, the room modes open a menu that
+        // changes them (`createChatModeMenu`).
+        let mut room_mode = None;
+        let mode_menu = split.kind == "twitch" && channel.is_some_and(|c| self.has_mod_rights(c));
+        if mode_menu && let Some(c) = channel {
+            header_ui
+                .menu_button(egui::RichText::new(&modes).small(), |ui| {
+                    room_mode = room_modes::menu_ui(ui, &c.room_state);
+                })
+                .response
+                .on_hover_text("Room modes");
+        } else if !modes.is_empty() {
             header_ui.small(modes);
+        }
+        if let (Some(mode), Some(name)) = (room_mode, channel_name.as_deref()) {
+            self.room_mode_picked(id, name, mode);
+        }
+        // The moderation button: a left click toggles moderation mode, or
+        // opens the settings first when there are no buttons yet; other
+        // clicks open the settings.
+        match moderation_click {
+            Some(true) if self.chat_view.has_moderation_actions() => {
+                self.set_moderation_mode(id, !split.moderation_mode);
+            }
+            Some(true) => {
+                self.open_settings(Preference::ModerationActions);
+                self.set_moderation_mode(id, true);
+            }
+            Some(false) => self.open_settings(Preference::ModerationActions),
+            None => {}
         }
 
         let body_top = header.max.y;
@@ -2964,6 +3055,10 @@ impl ChatterinoApp {
             let filter: Option<crate::chat_view::MessageFilter<'_>> =
                 (!split.filters.is_empty() || hiding.any()).then_some((&include, generation));
             self.chat_view.multi = merged.map(|m| m.indicator);
+            // ChannelView::getFlags: ModeratorTools in moderation mode.
+            self.chat_view.moderation_mode = split.moderation_mode;
+            self.chat_view
+                .set_my_login(self.account.as_ref().map(|a| a.login.as_str()));
             self.chat_view.reply_target = self
                 .inputs
                 .get(&id)
@@ -2979,6 +3074,7 @@ impl ChatterinoApp {
                 filter,
             );
             self.chat_view.multi = None;
+            self.chat_view.moderation_mode = false;
             if let Some(chat) = chat_actions.into_iter().next() {
                 action = Some(SplitAction::Chat(id, chat));
             }
@@ -3133,6 +3229,17 @@ impl ChatterinoApp {
         }
         self.filter_records = chatterino_core::filters::records_from_json(
             s.get_raw(chatterino_core::filters::FILTERS_PATH),
+        );
+        // `moderationActions`
+        let actions: Vec<crate::settings_dialog::moderation::ModerationAction> =
+            s.get_serde(keys::MODERATION_ACTIONS);
+        self.chat_view.set_moderation_actions(
+            actions
+                .iter()
+                .map(|a| {
+                    chatterino_core::moderation_actions::ModerationAction::new(&a.pattern, &a.icon)
+                })
+                .collect(),
         );
     }
 }
@@ -3291,6 +3398,18 @@ impl eframe::App for ChatterinoApp {
         self.search_popups.set_header_options(header_options);
         self.thread_popups.set_header_options(header_options);
         self.user_cards.set_header_options(header_options);
+        let hidden = crate::chat_view::HiddenMessages {
+            moderated: self.settings.get(&keys::HIDE_MODERATED),
+            // Streamer mode's "Hide moderation actions" (only "Enabled"
+            // counts: detecting streaming software isn't ported).
+            moderation_actions: self.settings.get(&keys::HIDE_MODERATION_ACTIONS)
+                || (self.settings.get(&keys::ENABLE_STREAMER_MODE) == StreamerModeSetting::Enabled
+                    && self.settings.get(&keys::STREAMER_MODE_HIDE_MOD_ACTIONS)),
+        };
+        self.chat_view.set_hidden_messages(hidden);
+        self.search_popups.set_hidden_messages(hidden);
+        self.thread_popups.set_hidden_messages(hidden);
+        self.user_cards.set_hidden_messages(hidden);
         let badge_options = badge_options(&self.settings);
         self.chat_view.set_badge_options(badge_options);
         self.search_popups.set_badge_options(badge_options);

@@ -5,8 +5,6 @@
 //! Left out until their features exist: "Popup overlay" (chatterino7's
 //! transparent overlay window), "Open in streamlink", "Reset
 //! /watching" and "Reload subscriber emotes" (no Twitch user emotes yet).
-//! "Open mod view in browser", "Create a clip" and "Toggle moderation
-//! mode" are moderation tools, which are paused.
 
 /// What a menu entry does when picked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +41,12 @@ pub enum MenuAction {
     /// "Mute highlight sounds" (`toggleMutedChannel`).
     ToggleMuted,
     ClearMessages,
+    /// "Open mod view in browser" (`Split::openModViewInBrowser`).
+    OpenModView,
+    /// "Create a clip" (`TwitchChannel::createClip`), while live.
+    CreateClip,
+    /// "Toggle moderation mode" (`Split::setModerationMode`).
+    ToggleModerationMode,
     /// chatterino7's "Set Context" for multi-channel splits: the child at
     /// this index.
     SetContext(usize),
@@ -74,6 +78,8 @@ pub struct MenuContext<'a> {
     /// (`dynamic_cast<TwitchChannel *>(getSelectedChannel())`).
     pub is_twitch: bool,
     pub has_mod_rights: bool,
+    /// The channel is live ("Create a clip" shows only then).
+    pub live: bool,
     /// `/external/urischeme` is set.
     pub has_custom_player: bool,
     /// The channel is in `/notifications/twitch`.
@@ -161,9 +167,17 @@ pub fn main_menu(ctx: &MenuContext, shortcut: &dyn Fn(MenuAction) -> String) -> 
                 shortcut,
             ));
         }
+        if ctx.has_mod_rights {
+            menu.push(item("Open mod view in browser", A::OpenModView, shortcut));
+        }
     }
     menu.push(item("Followed channels", A::FollowedChannels, shortcut));
     menu.push(MenuEntry::Separator);
+
+    if ctx.is_twitch && ctx.live {
+        menu.push(item("Create a clip", A::CreateClip, shortcut));
+        menu.push(MenuEntry::Separator);
+    }
 
     if ctx.kind == "whispers" && ctx.logged_in {
         menu.push(item(
@@ -196,7 +210,11 @@ pub fn main_menu(ctx: &MenuContext, shortcut: &dyn Fn(MenuAction) -> String) -> 
     });
     menu.push(MenuEntry::Separator);
 
-    let mut more = Vec::new();
+    let mut more = vec![item(
+        "Toggle moderation mode",
+        A::ToggleModerationMode,
+        shortcut,
+    )];
     if ctx.kind == "mentions" {
         more.push(check(
             "Enable /mention tab highlights",
@@ -278,6 +296,9 @@ pub fn hotkey_for(action: MenuAction) -> Option<HotkeyRef> {
         A::ToggleNotify => ("setChannelNotification", TOGGLE),
         A::ToggleMuted => ("setHighlightSounds", TOGGLE),
         A::ClearMessages => ("clearMessages", NONE),
+        A::OpenModView => ("openModView", NONE),
+        A::CreateClip => ("createClip", NONE),
+        A::ToggleModerationMode => ("setModerationMode", TOGGLE),
         A::ExplainMoving
         | A::ExplainSplitting
         | A::ToggleMentionTabHighlights
@@ -300,6 +321,11 @@ pub fn channel_url(channel: &str) -> String {
 /// `TWITCH_PLAYER_URL`.
 pub fn player_url(channel: &str) -> String {
     format!("https://player.twitch.tv/?channel={channel}&parent=twitch.tv")
+}
+
+/// `Split::openModViewInBrowser`.
+pub fn mod_view_url(channel: &str) -> String {
+    format!("https://www.twitch.tv/moderator/{channel}")
 }
 
 /// `TwitchChannel::subscriptionUrl_`.
@@ -405,6 +431,7 @@ mod tests {
             kind,
             is_twitch: kind == "twitch",
             has_mod_rights: false,
+            live: false,
             has_custom_player: false,
             notified: false,
             muted: false,
@@ -451,7 +478,7 @@ mod tests {
                 "-",
                 "How to...[move split,add/split]",
                 "-",
-                "More[Subscribe,Notify when live,Mute highlight sounds,-,Clear messages]",
+                "More[Toggle moderation mode,Subscribe,Notify when live,Mute highlight sounds,-,Clear messages]",
             ]
         );
     }
@@ -462,6 +489,7 @@ mod tests {
         c.has_custom_player = true;
         c.has_mod_rights = true;
         c.muted = true;
+        c.live = true;
         let menu = main_menu(&c, &|a| {
             if a == MenuAction::ClearMessages {
                 "Ctrl+L".into()
@@ -471,7 +499,17 @@ mod tests {
         });
         let l = labels(&menu);
         assert!(l.contains(&"Open in custom player".to_owned()));
-        assert!(l.last().unwrap().starts_with("More[Show chatter list,"));
+        let at = |label: &str| l.iter().position(|x| x == label).unwrap();
+        assert_eq!(
+            at("Open mod view in browser"),
+            at("Open in custom player") + 1
+        );
+        assert_eq!(at("Create a clip"), at("Followed channels") + 2);
+        assert!(
+            l.last()
+                .unwrap()
+                .starts_with("More[Toggle moderation mode,Show chatter list,")
+        );
         let MenuEntry::Submenu { entries, .. } = menu.last().unwrap() else {
             panic!()
         };
@@ -491,7 +529,7 @@ mod tests {
         let menu = main_menu(&ctx("mentions"), &|_| String::new());
         assert_eq!(
             labels(&menu).last().unwrap(),
-            "More[Enable /mention tab highlights,-,Clear messages]"
+            "More[Toggle moderation mode,Enable /mention tab highlights,-,Clear messages]"
         );
         assert!(!labels(&menu).contains(&"Reconnect".to_owned()));
 
