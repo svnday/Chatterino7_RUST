@@ -25,7 +25,6 @@ use chatterino_core::{
 };
 use chatterino_providers::cache::DiskCache;
 use chatterino_providers::twitch::HelixAuth;
-use chatterino_settings::enums::StreamerModeSetting;
 use chatterino_settings::{Settings, keys};
 use chatterino_twitch::{
     ClientConfig, ClientEvent, Credentials, ReadMode, RoomState, TokenStatus, TwitchClient,
@@ -285,8 +284,18 @@ fn split_overlay(
 /// it is dropped, or put back if the drop goes nowhere.
 struct SplitDrag {
     split: Split,
-    /// The uid of the window it came from; only that window handles it.
+    /// The uid of the window it came from; only that window ends the drag.
     window: u64,
+    /// The mouse on the screen, in physical pixels, read each frame: the
+    /// drop can land in another window.
+    pointer: Option<egui::Pos2>,
+    /// The uid of the frontmost window under the mouse.
+    over: Option<u64>,
+    /// Set when the drag ends this frame: `true` for Escape (back where it
+    /// was), `false` for a release (drop where the preview is).
+    ended: Option<bool>,
+    /// The window (uid) and the place in its selected tab it would land.
+    hover: Option<(u64, Option<Vec<usize>>, Direction)>,
     /// The tab it came from, and that tab as it was, to put it back.
     tab: usize,
     original: SplitTree,
@@ -432,6 +441,8 @@ pub struct ChatterinoApp {
     /// The uid of the window that shows the channel and filter dialogs and
     /// the quick switcher.
     dialogs_window: u64,
+    /// Window uids, the last focused first (z-order, roughly).
+    window_order: Vec<u64>,
     /// The popup windows' runtime state while another window is drawn.
     window_uis: HashMap<u64, windows::WindowUi>,
     /// The splits' overlay windows.
@@ -451,6 +462,7 @@ impl ChatterinoApp {
             .and_then(|s| eframe::get_value(s, TABS_KEY))
             .unwrap_or_default();
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        crate::streamer_mode::start(&cc.egui_ctx);
         let mut settings = match settings_dir() {
             Some(dir) => {
                 carry_over_settings_file(&dir);
@@ -618,6 +630,7 @@ impl ChatterinoApp {
             dialogs_window: selected_window,
             window_uis: HashMap::new(),
             overlays: Default::default(),
+            window_order: vec![selected_window],
             window_icon: crate::window_icon(),
             applied_hotkeys_generation: None,
         };
@@ -1226,6 +1239,9 @@ impl ChatterinoApp {
                         let hide = self.settings.get(&keys::HIDE_SIMILAR);
                         self.settings.set(&keys::HIDE_SIMILAR, !hide);
                     }
+                    WindowAction::SetStreamerMode(arg) => {
+                        crate::streamer_mode::apply_hotkey(&mut self.settings, arg.as_deref());
+                    }
                     WindowAction::ChangeMultichannelContext(arg) => {
                         if let Some(id) = hotkey_split {
                             self.change_multichannel_context(id, arg.as_deref());
@@ -1717,6 +1733,10 @@ impl ChatterinoApp {
         }
         let sent = match reply_to {
             Some(parent) => self.client.reply(&channel.name, parent, &text),
+            // Technorino's `fakeWebChat`.
+            None if self.settings.get(&keys::FAKE_WEB_CHAT) => {
+                self.client.send_message_as_webchat(&channel.name, &text)
+            }
             None => self.client.send_message(&channel.name, &text),
         };
         // sendMessage (not sendReply) reports our activity.
@@ -1738,10 +1758,8 @@ impl ChatterinoApp {
         if self.state.alerts.is_empty() {
             return;
         }
-        // Detecting streaming software isn't ported: only "Enabled" counts.
-        let streamer_mode =
-            self.settings.get(&keys::ENABLE_STREAMER_MODE) == StreamerModeSetting::Enabled;
-        let mute_mentions = streamer_mode && self.settings.get(&keys::STREAMER_MODE_MUTE_MENTIONS);
+        let mute_mentions =
+            crate::streamer_mode::hides(&self.settings, &keys::STREAMER_MODE_MUTE_MENTIONS);
         let muted = self.settings.get(&keys::MUTED_CHANNELS);
         // Any of the app's windows (`QApplication::focusWidget`).
         let focused = self
@@ -1864,6 +1882,10 @@ impl ChatterinoApp {
             helix: &self.helix,
             user_id: self.account.as_ref().map(|a| a.user_id.as_str()),
             custom_scheme: &custom_scheme,
+            hide_viewer_count_and_duration: crate::streamer_mode::hides(
+                &self.settings,
+                &keys::STREAMER_MODE_HIDE_VIEWER_COUNT_AND_DURATION,
+            ),
         };
         for action in self.followed_channels.show(ctx, &env) {
             use crate::followed_channels::FollowedAction;
@@ -1893,8 +1915,7 @@ impl ChatterinoApp {
     /// Whether user cards hide notes: streamer mode with
     /// `/streamerMode/hideUserNotes`.
     fn hide_user_notes(&self) -> bool {
-        self.settings.get(&keys::ENABLE_STREAMER_MODE) == StreamerModeSetting::Enabled
-            && self.settings.get(&keys::STREAMER_MODE_HIDE_USER_NOTES)
+        crate::streamer_mode::hides(&self.settings, &keys::STREAMER_MODE_HIDE_USER_NOTES)
     }
 
     /// Draws the open user cards and does what they ask.
@@ -1911,6 +1932,10 @@ impl ChatterinoApp {
             blocked_user_ids: &self.state.ignores().blocked_user_ids,
             user_data: &self.user_data,
             hide_notes: self.hide_user_notes(),
+            hide_avatar: crate::streamer_mode::hides(
+                &self.settings,
+                &keys::STREAMER_MODE_HIDE_USERCARD_AVATARS,
+            ),
             show_pronouns: self.settings.get(&keys::SHOW_PRONOUNS),
             show_seventv_avatar: self.settings.get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
             seventv_button: self.settings.get(&keys::STV_USERCARD_BUTTON),
@@ -2231,6 +2256,7 @@ impl ChatterinoApp {
             blocked_user_ids: &self.state.ignores().blocked_user_ids,
             user_data: &self.user_data,
             hide_notes: false,
+            hide_avatar: false,
             show_pronouns: self.settings.get(&keys::SHOW_PRONOUNS),
             show_seventv_avatar: self.settings.get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
             seventv_button: self.settings.get(&keys::STV_USERCARD_BUTTON),
@@ -2470,7 +2496,7 @@ impl ChatterinoApp {
         ui.allocate_rect(area, Sense::hover());
         let to_egui = |r: Rect| egui::Rect::from_min_size(egui::pos2(r.x, r.y), vec2(r.w, r.h));
         let core_area = Rect::new(area.min.x, area.min.y, area.width(), area.height());
-        let (pointer, released, escape) = ui.input(|i| {
+        let (local_pointer, released, escape) = ui.input(|i| {
             (
                 i.pointer.latest_pos(),
                 i.pointer.primary_released()
@@ -2480,7 +2506,16 @@ impl ChatterinoApp {
         });
         // SHOW_ADD_SPLIT_REGIONS / SHOW_SPLIT_OVERLAY_MODIFIERS: Ctrl+Alt.
         let ctrl_alt = ui.input(|i| i.modifiers.command && i.modifiers.alt && !i.modifiers.shift);
-        let dragging_split = self.dragging_split_here();
+        // A split dragged out of this window: this window ends the drag.
+        let own_drag = self.dragging_split_here();
+        // A split dragged out of any window: every window shows where it
+        // would land, like Qt's drag and drop between windows.
+        let dragging_split = self.split_drag.is_some();
+        let pointer = if dragging_split {
+            self.drag_pointer_in(ui)
+        } else {
+            local_pointer
+        };
         // SplitContainer::paintEvent: the container in `splits.background`,
         // its hint text in `splits.header.text`.
         ui.painter()
@@ -2609,6 +2644,7 @@ impl ChatterinoApp {
             let target = pointer
                 .filter(|p| area.contains(*p))
                 .and_then(|p| targets.iter().find(|t| t.rect.contains(p.x, p.y)));
+            self.set_drop_hover(target.map(|t| (t.node.clone(), t.direction)));
             if let Some(t) = target {
                 let rect = to_egui(t.rect);
                 overlay.rect_filled(rect, 0.0, DROP_PREVIEW);
@@ -2619,12 +2655,13 @@ impl ChatterinoApp {
                     egui::StrokeKind::Inside,
                 );
             }
-            if escape {
-                self.cancel_split_drag();
-            } else if released {
-                match target.cloned() {
-                    Some(t) => self.drop_split(t.node.as_deref(), t.direction),
-                    None => self.cancel_split_drag(),
+            // Ended after every window has drawn (`end_split_drag`), so the
+            // drop uses this frame's preview whichever window it is in.
+            if own_drag && let Some(drag) = &mut self.split_drag {
+                if escape {
+                    drag.ended = Some(true);
+                } else if released {
+                    drag.ended.get_or_insert(false);
                 }
             }
         }
@@ -2670,6 +2707,10 @@ impl ChatterinoApp {
             self.split_drag = Some(SplitDrag {
                 split,
                 window,
+                pointer: None,
+                over: None,
+                ended: None,
+                hover: None,
                 tab,
                 original,
             });
@@ -2749,6 +2790,10 @@ impl ChatterinoApp {
                         viewer_count: self.settings.get(&keys::HEADER_VIEWER_COUNT),
                         game: self.settings.get(&keys::HEADER_GAME),
                         stream_title: self.settings.get(&keys::HEADER_STREAM_TITLE),
+                        hide_viewer_count_and_duration: crate::streamer_mode::hides(
+                            &self.settings,
+                            &keys::STREAMER_MODE_HIDE_VIEWER_COUNT_AND_DURATION,
+                        ),
                     },
                 )
             },
@@ -3221,7 +3266,10 @@ impl ChatterinoApp {
     /// (`HighlightController` listens to `sharedHighlights`; ignores are
     /// read from the settings for every message).
     fn apply_highlight_settings(&mut self) {
-        let generation = self.settings.generation();
+        // Streamer mode turning on or off (also when detected) changes
+        // what is applied here, like a settings change.
+        let generation = self.settings.generation() << 1
+            | u64::from(crate::streamer_mode::is_active(&self.settings));
         if self.applied_settings_generation == Some(generation) {
             return;
         }
@@ -3242,7 +3290,9 @@ impl ChatterinoApp {
             blocked_user_ids: old.blocked_user_ids.clone(),
             blocked_user_logins: old.blocked_user_logins.clone(),
         });
-        self.state.inline_whispers = s.get(&keys::INLINE_WHISPERS);
+        // IrcMessageHandler: `streamerModeSuppressInlineWhispers`.
+        self.state.inline_whispers = s.get(&keys::INLINE_WHISPERS)
+            && !crate::streamer_mode::hides(s, &keys::STREAMER_MODE_SUPPRESS_INLINE_WHISPERS);
         self.services.set_notify_options(notify_options(s));
         self.state
             .set_find_all_usernames(s.get(&keys::FIND_ALL_USERNAMES));
@@ -3334,14 +3384,14 @@ fn notification_sound(settings: &Settings) -> chatterino_core::highlights::Sound
 
 /// What `notifyTwitchChannelLive` looks at.
 fn notify_options(settings: &Settings) -> chatterino_core::notifications::NotifyOptions {
-    // Detecting streaming software isn't ported: only "Enabled" counts.
-    let streamer_mode = settings.get(&keys::ENABLE_STREAMER_MODE) == StreamerModeSetting::Enabled;
     chatterino_core::notifications::NotifyOptions {
         channels: settings
             .get_serde::<Vec<String>>(crate::settings_dialog::notifications::TWITCH_CHANNELS),
         suppress_initial: settings.get(&keys::SUPPRESS_INITIAL_LIVE_NOTIFICATION),
-        suppress_all: streamer_mode
-            && settings.get(&keys::STREAMER_MODE_SUPPRESS_LIVE_NOTIFICATIONS),
+        suppress_all: crate::streamer_mode::hides(
+            settings,
+            &keys::STREAMER_MODE_SUPPRESS_LIVE_NOTIFICATIONS,
+        ),
         // Toasts are for Windows (`Toasts::isEnabled`).
         toast: cfg!(windows) && settings.get(&keys::NOTIFICATION_TOAST),
         play_sound: settings.get(&keys::NOTIFICATION_PLAY_SOUND),
@@ -3559,11 +3609,17 @@ impl eframe::App for ChatterinoApp {
         self.user_cards.set_header_options(header_options);
         let hidden = crate::chat_view::HiddenMessages {
             moderated: self.settings.get(&keys::HIDE_MODERATED),
-            // Streamer mode's "Hide moderation actions" (only "Enabled"
-            // counts: detecting streaming software isn't ported).
+            // `hideModerationActions || shouldHideModActions()`.
             moderation_actions: self.settings.get(&keys::HIDE_MODERATION_ACTIONS)
-                || (self.settings.get(&keys::ENABLE_STREAMER_MODE) == StreamerModeSetting::Enabled
-                    && self.settings.get(&keys::STREAMER_MODE_HIDE_MOD_ACTIONS)),
+                || crate::streamer_mode::hides(
+                    &self.settings,
+                    &keys::STREAMER_MODE_HIDE_MOD_ACTIONS,
+                ),
+            // `shouldHideRestrictedUsers()`.
+            restricted: crate::streamer_mode::hides(
+                &self.settings,
+                &keys::STREAMER_MODE_HIDE_RESTRICTED_USERS,
+            ),
         };
         self.chat_view.set_hidden_messages(hidden);
         self.search_popups.set_hidden_messages(hidden);
@@ -3678,6 +3734,7 @@ impl eframe::App for ChatterinoApp {
         }
 
         self.track_selected_window(&ctx);
+        self.update_drag_pointer(&ctx);
         self.update_tab_highlights();
         self.active_window = self.layout.main_index().unwrap_or(0);
         egui::CentralPanel::default()
@@ -3696,6 +3753,7 @@ impl eframe::App for ChatterinoApp {
         self.notebook_dialogs_ui(&ctx);
         self.popup_windows_ui(&ctx);
         self.overlays_ui(&ctx);
+        self.end_split_drag();
     }
 
     /// The overlay window is see-through, so windows clear to transparent
@@ -4049,9 +4107,10 @@ fn moderation_options(settings: &Settings) -> chatterino_core::moderation::Moder
             settings.get(&keys::DELETED_MESSAGE_LENGTH_LIMIT),
         )
         .unwrap_or(0),
-        hide_blocked_term_text: settings.get(&keys::ENABLE_STREAMER_MODE)
-            == StreamerModeSetting::Enabled
-            && settings.get(&keys::STREAMER_MODE_HIDE_BLOCKED_TERM_TEXT),
+        hide_blocked_term_text: crate::streamer_mode::hides(
+            settings,
+            &keys::STREAMER_MODE_HIDE_BLOCKED_TERM_TEXT,
+        ),
     }
 }
 

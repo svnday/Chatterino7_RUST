@@ -15,7 +15,9 @@ use chatterino_core::ChatState;
 use chatterino_core::moderation::ModerationOptions;
 use chatterino_core::recent_messages::{self, HistoryRequest};
 use chatterino_helix::{ChannelInfo, Helix, PinnedChatMessage, Stream};
-use chatterino_liveupdates::{BttvLiveUpdates, SeventvEventApi, bttv, seventv};
+use chatterino_liveupdates::{
+    BttvLiveUpdates, SeventvEventApi, TwitchPubSub, bttv, seventv, twitch_pubsub,
+};
 use chatterino_providers::badges as third_party;
 use chatterino_providers::seventv as seventv_emotes;
 use chatterino_providers::{EmoteMap, bttv as bttv_emotes};
@@ -122,6 +124,8 @@ enum Update {
     Bttv(bttv::Event),
     EventSub(chatterino_eventsub::Notification),
     Seventv(seventv::Event),
+    /// Twitch PubSub's `pinned-chat-updates-v1`.
+    PubSub(twitch_pubsub::Event),
     /// Forget what belonged to the previous account: its Twitch emotes and
     /// the users it whispered with (`TwitchAccount::whisperUsers_`).
     AccountChanged,
@@ -183,8 +187,8 @@ enum Update {
         request: u64,
         pin: Option<PinnedChatMessage>,
     },
-    /// `refreshPinnedMessage`, after we pinned or unpinned a message
-    /// (Twitch's PubSub tells Qt Chatterino; we have no PubSub).
+    /// `refreshPinnedMessage`, after we pinned or unpinned a message, so
+    /// the banner doesn't wait for PubSub.
     RefreshPinned {
         channel: String,
     },
@@ -259,6 +263,8 @@ pub struct TwitchServices {
     alerts: Vec<LiveAlert>,
     bttv: Option<BttvLiveUpdates>,
     seventv: Option<SeventvEventApi>,
+    /// `Application::twitchPubSub`.
+    pubsub: TwitchPubSub,
     /// 7TV user and emote set of each channel (`seventvUserID_` etc.).
     seventv_channels: HashMap<String, seventv_emotes::ChannelInfo>,
     /// Our user ID, for BTTV's `broadcast_me`; empty when anonymous.
@@ -311,6 +317,8 @@ impl TwitchServices {
             forward(&runtime, events, tx.clone(), ctx.clone(), Update::Seventv);
             api
         });
+        let (pubsub, pins) = TwitchPubSub::start(&liveupdates_url(twitch_pubsub::URL));
+        forward(&runtime, pins, tx.clone(), ctx.clone(), Update::PubSub);
         let (eventsub, notifications) = chatterino_eventsub::EventSub::start(
             &liveupdates_url(chatterino_eventsub::URL),
             helix.clone(),
@@ -342,6 +350,7 @@ impl TwitchServices {
             alerts: Vec::new(),
             bttv,
             seventv,
+            pubsub,
             seventv_channels: HashMap::new(),
             user_id: String::new(),
             login: String::new(),
@@ -784,6 +793,8 @@ impl TwitchServices {
             self.next_immediate
                 .saturating_duration_since(Instant::now()),
         );
+        // TwitchChannel::refreshPubSub
+        self.pubsub.listen_to_pinned_chat_updates(room_id);
         if let Some(bttv) = &self.bttv {
             bttv.join_channel(room_id, &self.user_id);
         }
@@ -1360,6 +1371,27 @@ impl TwitchServices {
                 state.apply_eventsub(&n.subscription_type, &n.event, n.timestamp);
             }
             Update::Seventv(event) => self.apply_seventv(state, event),
+            // TwitchIrcServer: another moderator pinned or unpinned.
+            Update::PubSub(event) => {
+                let (twitch_pubsub::Event::Pinned { channel_id }
+                | twitch_pubsub::Event::Unpinned { channel_id }) = &event;
+                let Some(channel) = state
+                    .channels
+                    .iter()
+                    .find(|c| c.room_state.room_id.as_deref() == Some(channel_id.as_str()))
+                    .map(|c| c.name.clone())
+                else {
+                    return;
+                };
+                match event {
+                    twitch_pubsub::Event::Pinned { channel_id } => {
+                        self.refresh_pinned(&channel, &channel_id);
+                    }
+                    twitch_pubsub::Event::Unpinned { .. } => {
+                        self.pinned.remove(&channel);
+                    }
+                }
+            }
         }
     }
 

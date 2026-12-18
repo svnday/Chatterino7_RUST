@@ -36,6 +36,9 @@ pub enum WindowAction {
     /// `changeMultichannelContext`: `next`, `prev` or an index; `None`
     /// when the hotkey has no argument.
     ChangeMultichannelContext(Option<String>),
+    /// `setStreamerMode`: `on`, `off`, `toggle` or `auto`; `None` when
+    /// the hotkey has no argument (toggle).
+    SetStreamerMode(Option<String>),
     /// `reloadEmotes`: `channel`, `subscriber` or `None` for everything.
     ReloadEmotes(Option<String>),
     /// A split hotkey from [`SPLIT_ACTIONS`] for the focused split, with
@@ -79,6 +82,7 @@ pub fn load(hotkeys: &Hotkeys) -> Vec<Hotkey> {
                     | "selectTabHistoryBack"
                     | "selectTabHistoryForward"
                     | "toggleLocalR9K"
+                    | "setStreamerMode"
                     | "newTab"
                     | "removeTab"
                     | "newSplit"
@@ -109,6 +113,9 @@ fn action_of(hotkey: &Hotkey) -> Option<WindowAction> {
         "selectTabHistoryBack" => Some(WindowAction::HistoryBack),
         "selectTabHistoryForward" => Some(WindowAction::HistoryForward),
         "toggleLocalR9K" => Some(WindowAction::ToggleLocalR9K),
+        "setStreamerMode" => Some(WindowAction::SetStreamerMode(
+            hotkey.arguments.first().cloned(),
+        )),
         "popup" => Some(WindowAction::Popup(hotkey.arguments.first().cloned())),
         "newTab" => Some(WindowAction::NewTab),
         "setTabVisibility" => Some(WindowAction::SetTabVisibility(

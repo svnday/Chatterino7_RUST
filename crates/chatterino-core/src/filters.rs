@@ -1168,7 +1168,9 @@ impl Context for MessageContext<'_> {
             "flags.whisper" => Value::Bool(t.received_whisper || m.whisper_to.is_some()),
             "flags.reply" => Value::Bool(m.reply.is_some()),
             "flags.automod" => Value::Bool(t.automod),
-            "flags.restricted" | "flags.monitored" => Value::Bool(t.low_trust),
+            // `MessageFlag::RestrictedMessage`.
+            "flags.restricted" => Value::Bool(t.restricted),
+            "flags.monitored" => Value::Bool(t.low_trust),
             "flags.shared" => Value::Bool(false),
             "flags.similar" => Value::Bool(m.similar),
             "flags.watch_streak" => Value::Bool(t.watch_streak),
@@ -1234,6 +1236,24 @@ mod tests {
 
     fn truthy(text: &str) -> bool {
         run(text).as_bool()
+    }
+
+    #[test]
+    fn restricted_flag_is_restricted_message() {
+        let mut message = crate::message::Message::system("hi");
+        let flag = |m: &crate::message::Message, name: &str| {
+            MessageContext {
+                message: m,
+                channel_live: false,
+                watching: None,
+            }
+            .identifier(name)
+            .as_bool()
+        };
+        assert!(!flag(&message, "flags.restricted"));
+        message.traits.restricted = true;
+        assert!(flag(&message, "flags.restricted"));
+        assert!(!flag(&message, "flags.monitored"));
     }
 
     #[test]
