@@ -167,11 +167,13 @@ fn add_emotes(out: &mut Vec<EmoteItem>, map: &EmoteMap, provider_name: &'static 
 /// The emotes usable in a channel, in the order of
 /// `EmoteSource::initializeFromChannel`.
 ///
-/// Not ported yet: "Local Twitch Emotes" and the user's own "Twitch Emote"s
-/// (need the Helix user emotes).
+/// Not ported yet: "Local Twitch Emotes" (the channel's follower emotes).
 pub fn emote_items(channel: &Channel) -> Vec<EmoteItem> {
     let mut out = Vec::new();
     if !channel.is_special() {
+        if let Ok(own) = channel.own_twitch_emotes.read() {
+            add_emotes(&mut out, &own.emotes, "Twitch Emote");
+        }
         for set in crate::personal_emotes::own_sets(&channel.personal_emotes) {
             add_emotes(&mut out, &set, "Personal 7TV");
         }
@@ -894,6 +896,18 @@ mod tests {
     /// its own).
     fn items(c: &Channel) -> Vec<EmoteItem> {
         emote_items(c).into_iter().filter(|i| !i.is_emoji).collect()
+    }
+
+    #[test]
+    fn completes_own_twitch_emotes_first() {
+        let c = channel();
+        c.own_twitch_emotes.write().unwrap().emotes.insert(
+            "Kappa".to_owned(),
+            Arc::new(chatterino_providers::twitch::emote("25", "Kappa")),
+        );
+        let all = items(&c);
+        assert_eq!(all[0].search_name, "Kappa");
+        assert_eq!(all[0].provider_name, "Twitch Emote");
     }
 
     #[test]
