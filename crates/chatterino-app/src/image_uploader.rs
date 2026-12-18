@@ -372,8 +372,9 @@ pub fn has_uploadable(paths: &[PathBuf]) -> bool {
     paths.iter().any(|p| is_image_path(p))
 }
 
-/// `getImagesFromUrls` and `processImages`: images among copied or
-/// dropped files; supported formats as they are, other images as PNG.
+/// `getImagesFromUrls` and `processImages`: copied or dropped files;
+/// supported image formats as they are, other images as PNG, and (from
+/// Technorino) any other file as it is, with its own content type.
 pub fn files_from_paths(paths: &[PathBuf]) -> Result<Vec<UploadFile>, String> {
     let mut files = Vec::new();
     for path in paths {
@@ -394,12 +395,33 @@ pub fn files_from_paths(paths: &[PathBuf]) -> Result<Vec<UploadFile>, String> {
                 )
             })?;
             files.push(png_file(data, Some(path.clone())));
+        } else {
+            let data = std::fs::read(path).map_err(|_| "Failed to open file :(".to_owned())?;
+            files.push(other_file(data, path));
         }
     }
     if files.is_empty() {
         return Err("no valid images to upload".to_owned());
     }
     Ok(files)
+}
+
+/// A file that isn't an image: Technorino sends it with `mime.name()` and
+/// `mime.preferredSuffix()`; here the content type comes from the
+/// extension and the format is the extension itself.
+fn other_file(data: Vec<u8>, path: &Path) -> UploadFile {
+    let mime = mime_guess::from_path(path).first_or_octet_stream();
+    let format = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| !e.is_empty())
+        .map_or_else(|| "bin".to_owned(), str::to_ascii_lowercase);
+    UploadFile {
+        data,
+        format,
+        mime: mime.essence_str().to_owned(),
+        path: Some(path.to_path_buf()),
+    }
 }
 
 fn png(image: &image::DynamicImage) -> Option<Vec<u8>> {
@@ -514,7 +536,8 @@ pub fn take_dropped(
             .map(|f| f.path().to_path_buf())
             .filter(|p| !p.as_os_str().is_empty())
             .collect();
-        if !over || !has_uploadable(&paths) {
+        // `Split::dropEvent` takes any dropped files (`hasUrls`).
+        if !over || paths.is_empty() {
             return None;
         }
         i.raw.dropped_files.clear();
@@ -587,7 +610,7 @@ mod tests {
     }
 
     #[test]
-    fn files_keep_supported_formats_and_convert_others() {
+    fn files_keep_supported_formats_convert_others_and_send_the_rest() {
         let dir = std::env::temp_dir().join(format!("chatterino-upload-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let png_path = dir.join("a.PNG");
@@ -601,16 +624,28 @@ mod tests {
         std::fs::write(&txt_path, b"text").unwrap();
 
         let files = files_from_paths(&[png_path.clone(), txt_path.clone()]).unwrap();
-        assert_eq!(files.len(), 1);
+        assert_eq!(files.len(), 2);
         assert_eq!(files[0].format, "png");
         assert_eq!(files[0].path.as_deref(), Some(png_path.as_path()));
+        // Technorino: other files go up as they are.
+        assert_eq!(files[1].format, "txt");
+        assert_eq!(files[1].mime, "text/plain");
+        assert_eq!(files[1].data, b"text");
+        // A paste only uploads when an image is among the files.
         assert!(!has_uploadable(std::slice::from_ref(&txt_path)));
         assert_eq!(
             files_from_paths(&[bmp_path]).unwrap_err(),
             "Couldn't load image :("
         );
+        let odd = dir.join("noext");
+        std::fs::write(&odd, b"x").unwrap();
+        let files = files_from_paths(&[odd]).unwrap();
         assert_eq!(
-            files_from_paths(&[txt_path]).unwrap_err(),
+            (files[0].format.as_str(), files[0].mime.as_str()),
+            ("bin", "application/octet-stream")
+        );
+        assert_eq!(
+            files_from_paths(&[]).unwrap_err(),
             "no valid images to upload"
         );
 
