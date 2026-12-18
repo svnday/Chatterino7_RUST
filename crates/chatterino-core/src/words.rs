@@ -189,6 +189,52 @@ pub fn find_emote<'a>(
     channel.get(name).or_else(|| global.get(name))
 }
 
+/// What turns `@name` (and, with `find_all`, plain `name`) in a message
+/// into a [`Mention`] (`MessageBuilder::addWordFromUserMessage`).
+#[derive(Clone, Copy)]
+pub struct MentionCtx<'a> {
+    /// Name colors by lowercase login (`ChannelChatters::getUserColor`).
+    pub colors: &'a std::collections::HashMap<String, crate::Rgb>,
+    /// Recent chatters, for `find_all`.
+    pub chatters: &'a crate::completion::ChatterSet,
+    /// `findAllUsernames`: also match names without an `@`.
+    pub find_all: bool,
+}
+
+/// The `(\w+)[.,!?;:]*?$` of `mentionRegex`: the name and what follows it.
+fn split_mention(word: &str) -> Option<(&str, &str)> {
+    let name = word.trim_end_matches(['.', ',', '!', '?', ';', ':']);
+    let valid = !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_');
+    valid.then(|| word.split_at(name.len()))
+}
+
+/// A mention word followed by its trailing punctuation, if `word` is one.
+fn mention_words(base: &str, word: &str, ctx: &MentionCtx<'_>, out: &mut Vec<Word>) -> bool {
+    let (prefix, rest) = match word.strip_prefix('@') {
+        Some(rest) => ("@", rest),
+        None if ctx.find_all => ("", word),
+        None => return false,
+    };
+    let Some((name, remainder)) = split_mention(rest) else {
+        return false;
+    };
+    if prefix.is_empty() && !ctx.chatters.contains(name) {
+        return false;
+    }
+    let login = name.to_lowercase();
+    out.push(Word::Mention(Box::new(Mention {
+        text: format!("{prefix}{name}"),
+        color: ctx.colors.get(&login).copied(),
+        login,
+        text_fallback: true,
+        trailing_space: remainder.is_empty(),
+    })));
+    if !remainder.is_empty() {
+        out.push(span_or_link(base, remainder));
+    }
+    true
+}
+
 /// Splits `text` into words, replacing Twitch emotes (by position, from the
 /// `emotes` tag) and third-party emotes (by name).
 pub fn split(
@@ -196,6 +242,17 @@ pub fn split(
     twitch_emotes: &[EmoteRange],
     channel: &EmoteSets,
     global: &EmoteSets,
+) -> Vec<Word> {
+    split_with(text, twitch_emotes, channel, global, None)
+}
+
+/// [`split`], also finding user mentions.
+pub fn split_with(
+    text: &str,
+    twitch_emotes: &[EmoteRange],
+    channel: &EmoteSets,
+    global: &EmoteSets,
+    mentions: Option<&MentionCtx<'_>>,
 ) -> Vec<Word> {
     let mut words: Vec<Word> = Vec::new();
     let chars: Vec<(usize, char)> = text.char_indices().collect();
@@ -220,6 +277,7 @@ pub fn split(
             &text[byte_at(from)..byte_at(to)],
             channel,
             global,
+            mentions,
         );
     };
     let mut current = 0;
@@ -284,11 +342,12 @@ fn add_text_with_emoji(
     word: &str,
     channel: &EmoteSets,
     global: &EmoteSets,
+    mentions: Option<&MentionCtx<'_>>,
 ) {
     for piece in crate::emoji::emojis().parse(word) {
         match piece {
             crate::emoji::Piece::Text(text) => {
-                add_text_or_emote(words, base, text, channel, global)
+                add_text_or_emote(words, base, text, channel, global, mentions)
             }
             crate::emoji::Piece::Emoji(emote) => words.push(Word::Emote {
                 emote,
@@ -308,9 +367,14 @@ fn add_text_or_emote(
     word: &str,
     channel: &EmoteSets,
     global: &EmoteSets,
+    mentions: Option<&MentionCtx<'_>>,
 ) {
     let Some(emote) = find_emote(word, channel, global) else {
-        words.push(span_or_link(base, word));
+        // Links win over mentions, as in `addWordFromUserMessage`.
+        let word_is_link = Link::from_word(word).is_some();
+        if word_is_link || !mentions.is_some_and(|ctx| mention_words(base, word, ctx, words)) {
+            words.push(span_or_link(base, word));
+        }
         return;
     };
     if emote.zero_width
@@ -526,5 +590,56 @@ mod tests {
                 "nope."
             ]
         );
+    }
+
+    #[test]
+    fn mentions_use_the_user_color() {
+        use std::collections::HashMap;
+        let none = Arc::new(EmoteMap::new());
+        let sets = EmoteSets {
+            ffz: none.clone(),
+            bttv: none.clone(),
+            seventv: none,
+        };
+        let colors = HashMap::from([("bob".to_owned(), [1, 2, 3])]);
+        let mut chatters = crate::completion::ChatterSet::default();
+        chatters.add_recent_chatter("Alice");
+        let ctx = |find_all| MentionCtx {
+            colors: &colors,
+            chatters: &chatters,
+            find_all,
+        };
+        let words = split_with("hi @Bob, @nobody! x", &[], &sets, &sets, Some(&ctx(false)));
+        let mentions: Vec<_> = words
+            .iter()
+            .filter_map(|w| match w {
+                Word::Mention(m) => {
+                    Some((m.text.as_str(), m.login.as_str(), m.color, m.trailing_space))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            mentions,
+            [
+                ("@Bob", "bob", Some([1, 2, 3]), false),
+                ("@nobody", "nobody", None, false)
+            ]
+        );
+        // Without `findAllUsernames`, plain names stay text.
+        let words = split_with("alice, hi", &[], &sets, &sets, Some(&ctx(false)));
+        assert!(words.iter().all(|w| !matches!(w, Word::Mention(_))));
+        let words = split_with("alice, bob", &[], &sets, &sets, Some(&ctx(true)));
+        let found: Vec<_> = words
+            .iter()
+            .filter_map(|w| match w {
+                Word::Mention(m) => Some(m.login.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(found, ["alice"]);
+        // Links stay links, a lone "@" stays text.
+        let words = split_with("@ @@x", &[], &sets, &sets, Some(&ctx(false)));
+        assert!(words.iter().all(|w| !matches!(w, Word::Mention(_))));
     }
 }

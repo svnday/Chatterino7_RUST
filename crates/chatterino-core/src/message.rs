@@ -106,6 +106,16 @@ impl Message {
         channel_emotes: &EmoteSets,
         global_emotes: &EmoteSets,
     ) -> Self {
+        Self::from_chat_with(m, channel_emotes, global_emotes, None)
+    }
+
+    /// [`Self::from_chat`] with `@name` mentions colored.
+    pub fn from_chat_with(
+        m: &ChatMessage,
+        channel_emotes: &EmoteSets,
+        global_emotes: &EmoteSets,
+        mentions: Option<&words::MentionCtx<'_>>,
+    ) -> Self {
         let time = m
             .timestamp_ms
             .and_then(|ms| Utc.timestamp_millis_opt(ms).single())
@@ -128,7 +138,8 @@ impl Message {
             external_badges: Box::default(),
             emotes: m.emotes.clone().into(),
             words: {
-                let mut words = words::split(&m.text, &m.emotes, channel_emotes, global_emotes);
+                let mut words =
+                    words::split_with(&m.text, &m.emotes, channel_emotes, global_emotes, mentions);
                 words.shrink_to_fit();
                 words
             },
