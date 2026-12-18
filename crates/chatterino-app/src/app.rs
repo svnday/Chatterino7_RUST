@@ -2951,6 +2951,9 @@ impl ChatterinoApp {
         self.state
             .set_find_all_usernames(s.get(&keys::FIND_ALL_USERNAMES));
         self.state.set_channel_links(s.get(&keys::CHANNEL_LINKS));
+        self.state.set_abnormal_nonces(
+            s.get(&keys::CLIENT_DETECTION) && s.get(&keys::ABNORMAL_NONCE_DETECTION),
+        );
         self.state.set_stack_bits(s.get(&keys::STACK_BITS));
         self.state
             .set_scrollback_limit(s.get(&keys::SCROLLBACK_SPLIT_LIMIT).max(1) as usize);
@@ -3061,6 +3064,26 @@ fn badge_options(settings: &Settings) -> BadgeOptions {
     }
 }
 
+/// Technorino's client detection settings, as the chat views draw them.
+fn client_view(settings: &Settings) -> crate::chat_view::ClientView {
+    let on = settings.get(&keys::CLIENT_DETECTION);
+    let color = |key: &chatterino_settings::Setting<String>| {
+        chatterino_core::theme::parse_color(&settings.get(key))
+            .map_or(egui::Color32::TRANSPARENT, crate::chat_view::theme_color)
+    };
+    crate::chat_view::ClientView {
+        colors: (on && settings.get(&keys::CLIENT_DETECTION_HIGHLIGHTS)).then(|| {
+            [
+                color(&keys::WEBCHAT_COLOR),
+                color(&keys::ANDROID_COLOR),
+                color(&keys::IOS_COLOR),
+                color(&keys::MOBILE_NEW_COLOR),
+            ]
+        }),
+        icons: on && settings.get(&keys::CLIENT_DETECTION_ICON),
+    }
+}
+
 struct Appearance {
     fonts: FontSettings,
     zoom: f32,
@@ -3076,6 +3099,7 @@ impl eframe::App for ChatterinoApp {
             &self.settings,
         ));
         self.chat_view.fade_history = self.settings.get(&keys::FADE_MESSAGE_HISTORY);
+        crate::chat_view::set_client_view(client_view(&self.settings));
         self.chat_view.pause_on_hover = self.settings.get(&keys::PAUSE_ON_HOVER_DURATION);
         self.chat_view.pause_modifier = self.settings.get(&keys::PAUSE_CHAT_MODIFIER);
         self.chat_view.color_usernames = self.settings.get(&keys::COLOR_USERNAMES);

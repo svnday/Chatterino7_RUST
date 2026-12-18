@@ -24,6 +24,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use chatterino_core::client_detection::Client;
 use chatterino_core::highlights::Rgba;
 use chatterino_core::message_view::{self, MessageIndex, TextMeasure, ViewMemory};
 use chatterino_core::multi_channel::IndicatorMode;
@@ -225,6 +226,8 @@ impl HeaderOptions {
             HeaderKind::Announcement => self.announcement,
             HeaderKind::Subscription => self.subscription,
             HeaderKind::WatchStreak => self.watch_streak,
+            // Only made while abnormal nonce detection is on.
+            HeaderKind::AbnormalNonce => true,
         }
     }
 }
@@ -1044,6 +1047,7 @@ impl ChatView {
                 let mut hovered: Option<(u64, Option<&Item>)> = None;
 
                 let fade_history = self.fade_history;
+                let clients = client_view();
                 let reply_target = self.reply_target.as_deref();
                 for (i, &(seq, msg_top)) in settled.visible.clone().zip(&order) {
                     let (Some(msg), Some(layout)) = (index.message(channel, i), cache.get(&seq))
@@ -1061,12 +1065,30 @@ impl ChatView {
                             .find(|i| i.rect().translate(origin.to_vec2()).contains(p));
                         hovered = Some((msg.seq, item));
                     }
-                    if let Some(color) = layout.highlight {
-                        // blendColors: the highlight's alpha over the background.
-                        painter.rect_filled(
-                            Rect::from_min_size(origin, vec2(width, layout.height)),
-                            0.0,
-                            color,
+                    let msg_rect = Rect::from_min_size(origin, vec2(width, layout.height));
+                    // blendColors: the highlight's alpha over the background;
+                    // without one, Technorino's client detection color.
+                    if let Some(color) = layout.highlight.or_else(|| clients.color(msg.client)) {
+                        painter.rect_filled(msg_rect, 0.0, color);
+                    }
+                    if let Some(url) = clients.icon(msg.client)
+                        && let Some(img) = ctx.images.get(url)
+                    {
+                        // MessageLayout::paint: 16px at the right edge,
+                        // left of the scrollbar padding.
+                        let size = 16.0;
+                        let icon = Rect::from_min_size(
+                            pos2(
+                                msg_rect.right() - CLIENT_ICON_PADDING - size,
+                                msg_rect.center().y - size / 2.0,
+                            ),
+                            vec2(size, size),
+                        );
+                        painter.image(
+                            img.frame_at(time),
+                            icon,
+                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                            Color32::WHITE,
                         );
                     }
                     let selected = selection::last_index(&layout.sels);
@@ -2420,13 +2442,18 @@ impl LayoutCtx<'_> {
     fn notice_header(&self, lines: &mut Lines, msg: &Message, header: &chatterino_core::Header) {
         let colors = self.colors;
         lines.part = Part::Meta;
-        if self.headers.timestamps {
+        let abnormal = header.kind == HeaderKind::AbnormalNonce;
+        if self.headers.timestamps || abnormal {
             let time = msg.time.format(TIMESTAMP_FORMAT).to_string();
             let timestamp = self.fonts.timestamp.clone();
             self.text_with_link(lines, &time, colors.system, true, None, &timestamp);
         }
-        for word in &header.words {
+        for (i, word) in header.words.iter().enumerate() {
             match word {
+                // "Abnormal nonce:" is a system word, the nonce is text.
+                Word::Text(text) if abnormal && i > 0 => {
+                    self.text(lines, text, colors.text, true);
+                }
                 Word::Text(text) if header.kind == HeaderKind::Announcement => {
                     // "Announcement" is `ChatMediumBold`.
                     let bold = self.fonts.bold.clone();
@@ -2969,6 +2996,60 @@ fn rgb([r, g, b]: Rgb) -> Color32 {
 
 fn rgba(c: Rgba) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
+}
+
+/// Technorino's client detection as drawn: the background color per
+/// client (`normalNonceDetection`) and the icons (`clientDetectionIcon`).
+/// The same for every view, so it is set once per frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ClientView {
+    /// Webchat, Android, iOS and new mobile colors, when highlights are on.
+    pub colors: Option<[Color32; 4]>,
+    pub icons: bool,
+}
+
+/// `SCROLLBAR_PADDING`, kept clear on the right of a client icon.
+const CLIENT_ICON_PADDING: f32 = 8.0;
+
+static CLIENT_VIEW: std::sync::Mutex<ClientView> = std::sync::Mutex::new(ClientView {
+    colors: None,
+    icons: false,
+});
+
+pub fn set_client_view(view: ClientView) {
+    if let Ok(mut current) = CLIENT_VIEW.lock() {
+        *current = view;
+    }
+}
+
+fn client_view() -> ClientView {
+    CLIENT_VIEW.lock().map(|v| *v).unwrap_or_default()
+}
+
+impl ClientView {
+    fn color(&self, client: Client) -> Option<Color32> {
+        let [webchat, android, ios, mobile] = self.colors?;
+        match client {
+            Client::Webchat => Some(webchat),
+            Client::Android => Some(android),
+            Client::Ios => Some(ios),
+            Client::MobileNew => Some(mobile),
+            Client::Unknown | Client::Abnormal => None,
+        }
+    }
+
+    fn icon(&self, client: Client) -> Option<&'static str> {
+        if !self.icons {
+            return None;
+        }
+        match client {
+            Client::Webchat => Some(crate::images::CLIENT_WEBCHAT),
+            Client::Android => Some(crate::images::CLIENT_ANDROID),
+            Client::Ios => Some(crate::images::CLIENT_IOS),
+            Client::MobileNew => Some(crate::images::CLIENT_MOBILE),
+            Client::Unknown | Client::Abnormal => None,
+        }
+    }
 }
 
 pub fn theme_color([r, g, b, a]: ThemeRgba) -> Color32 {
