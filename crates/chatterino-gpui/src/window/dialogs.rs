@@ -37,6 +37,8 @@ impl Dialog {
 /// An open dialog: its window once it is open, and its state.
 pub(super) struct OpenDialog {
     window: Option<AnyWindowHandle>,
+    /// The title its window was last given.
+    title: String,
     pub(super) dialog: Dialog,
 }
 
@@ -179,6 +181,7 @@ impl ChatWindow {
             id,
             OpenDialog {
                 window: None,
+                title: title.clone(),
                 dialog,
             },
         );
@@ -228,10 +231,12 @@ impl ChatWindow {
     pub(super) fn tick_dialogs(&mut self, cx: &mut Context<Self>) {
         self.poll_user_cards(cx);
         // Each window's title follows its dialog's.
-        for open in self.dialogs.open.values() {
-            let (Some(handle), title) = (open.window, open.dialog.title()) else {
+        for open in self.dialogs.open.values_mut() {
+            let title = open.dialog.title();
+            let Some(handle) = open.window.filter(|_| open.title != title) else {
                 continue;
             };
+            open.title.clone_from(&title);
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |_, window, _| window.set_window_title(&title));
             });

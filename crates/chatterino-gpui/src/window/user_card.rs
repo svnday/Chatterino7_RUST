@@ -12,7 +12,7 @@ use chatterino_core::Message;
 use chatterino_core::layout::SplitId;
 use chatterino_core::user_data::notes_preview;
 use chatterino_providers::seventv;
-use chatterino_session::commands::{self, logs_url};
+use chatterino_session::commands::{self, CommandHost, logs_url};
 use chatterino_session::streamer_mode;
 use chatterino_session::user_card::{
     CardAction, CardInfo, CardLoader, FetchOptions, localize_number, set_whisper_target,
@@ -155,7 +155,7 @@ impl ChatWindow {
             CardAction::Command { channel, text } => {
                 // As if typed in the split the card was opened from, or
                 // one showing its channel.
-                let Some(split) = self.split_for_channel(&channel) else {
+                let Some(split) = self.card_split(&channel) else {
                     return;
                 };
                 self.command_channel.clone_from(&channel);
@@ -178,7 +178,11 @@ impl ChatWindow {
                 }
             }
             CardAction::OpenChannelInPopup(name) => {
-                chatterino_session::commands::CommandHost::open_in_popup(self, &name);
+                // Where it says so, if popups aren't there yet.
+                if let Some(channel) = self.focus_split.and_then(|s| self.split_channel(s)) {
+                    self.command_channel = channel;
+                }
+                CommandHost::open_in_popup(self, &name);
             }
             CardAction::OpenChannelInTab(name) => {
                 let id = self.session.ids.next_id();
@@ -192,6 +196,18 @@ impl ChatWindow {
             _ => {}
         }
         cx.notify();
+    }
+
+    /// The channel `split` shows.
+    fn split_channel(&self, split: SplitId) -> Option<String> {
+        self.session
+            .layout
+            .windows
+            .iter()
+            .flat_map(|window| &window.tabs)
+            .flat_map(|tab| tab.splits.splits())
+            .find(|s| s.id == split)
+            .and_then(super::split_channel_name)
     }
 
     /// A split showing `channel`: the one that has the keys if it does.
@@ -209,6 +225,13 @@ impl ChatWindow {
         self.focus_split
             .filter(|focused| splits.contains(focused))
             .or_else(|| splits.first().copied())
+    }
+
+    /// The split commands from a card run in: one showing its channel,
+    /// else the selected one.
+    fn card_split(&mut self, channel: &str) -> Option<SplitId> {
+        self.split_for_channel(channel)
+            .or_else(|| CommandHost::main_selected_split(self))
     }
 
     fn with_card(
@@ -274,12 +297,13 @@ impl ChatWindow {
         let source = self.session.state.channel(&card.info.channel);
         let has_mod_rights = card.info.is_broadcaster(my_login) || source.is_some_and(|c| c.is_mod);
         let messages = card.info.messages(source, hide_similar);
+        // By number: a message read back from disk is another `Arc`.
         let appended = card.shown.len() <= messages.len()
             && card
                 .shown
                 .iter()
                 .zip(&messages)
-                .all(|(a, b)| Arc::ptr_eq(a, b));
+                .all(|(a, b)| a.seq == b.seq);
         if appended {
             if messages.len() > card.shown.len() {
                 let old = card.shown.len();
@@ -750,10 +774,11 @@ impl ChatWindow {
                             .flex()
                             .gap(px(6.0))
                             .child(action("OK").on_click(cx.listener(move |this, _, _, cx| {
-                                this.finish_notes(id, true, cx);
+                                let text = this.notes_text(id, cx);
+                                this.finish_notes(id, text, cx);
                             })))
                             .child(action("Cancel").on_click(
-                                cx.listener(move |this, _, _, cx| this.finish_notes(id, false, cx)),
+                                cx.listener(move |this, _, _, cx| this.finish_notes(id, None, cx)),
                             )),
                     ),
             );
@@ -892,11 +917,12 @@ impl ChatWindow {
             input.set_text(&saved);
             input
         });
-        let submitted = cx.subscribe(&input, move |this, _, _: &Submit, cx| {
-            this.finish_notes(id, true, cx);
+        // Enter hands over the text and empties the input.
+        let submitted = cx.subscribe(&input, move |this, _, Submit(text), cx| {
+            this.finish_notes(id, Some(text.clone()), cx);
         });
         let cancelled = cx.subscribe(&input, move |this, _, _: &Cancelled, cx| {
-            this.finish_notes(id, false, cx);
+            this.finish_notes(id, None, cx);
         });
         if let Some(Dialog::UserCard(card)) = self.dialogs.get_mut(id) {
             card.notes = Some(NotesEditor {
@@ -908,17 +934,27 @@ impl ChatWindow {
         cx.notify();
     }
 
-    /// OK (`save`) or Cancel in the notes editor.
-    fn finish_notes(&mut self, id: u64, save: bool, cx: &mut Context<Self>) {
+    /// What the notes editor holds.
+    fn notes_text(&self, id: u64, cx: &Context<Self>) -> Option<String> {
+        let Some(Dialog::UserCard(card)) = self.dialogs.open.get(&id).map(|o| &o.dialog) else {
+            return None;
+        };
+        let notes = card.notes.as_ref()?;
+        Some(notes.input.read(cx).text().to_owned())
+    }
+
+    /// Enter or OK (`Some` with the text) or Cancel in the notes editor.
+    fn finish_notes(&mut self, id: u64, text: Option<String>, cx: &mut Context<Self>) {
         let Some(Dialog::UserCard(card)) = self.dialogs.get_mut(id) else {
             return;
         };
         let Some(notes) = card.notes.take() else {
             return;
         };
-        let action = save.then(|| CardAction::SetNotes {
+        drop(notes);
+        let action = text.map(|notes| CardAction::SetNotes {
             user_id: card.info.user_id.clone(),
-            notes: notes.input.read(cx).text().to_owned(),
+            notes,
         });
         match action {
             Some(action) => self.card_action(action, cx),
