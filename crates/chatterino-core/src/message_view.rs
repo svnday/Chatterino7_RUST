@@ -438,12 +438,10 @@ pub fn settle(
         }
         changed
     };
-    let mut visible;
-    let start;
-    if follow {
+    let (start, visible) = if follow {
         // Bottom-anchored: show the last `view_height` pixels.
         let mut s = (index.total_height() - view_height).max(0.0);
-        visible = index.range(s, s + view_height);
+        let mut visible = index.range(s, s + view_height);
         for _ in 0..8 {
             if !lay_out(index, visible.clone()) {
                 break;
@@ -451,7 +449,7 @@ pub fn settle(
             s = (index.total_height() - view_height).max(0.0);
             visible = index.range(s, s + view_height);
         }
-        start = s;
+        (s, visible)
     } else {
         // Where last frame's anchor is now, after messages left the front
         // or the index was rebuilt.
@@ -469,7 +467,7 @@ pub fn settle(
         });
         let offset = anchor.map_or(0.0, |(_, top)| top - u0);
         let mut s = u0;
-        visible = index.range(s, s + view_height);
+        let mut visible = index.range(s, s + view_height);
         for _ in 0..8 {
             if !lay_out(index, visible.clone()) {
                 break;
@@ -483,8 +481,8 @@ pub fn settle(
         s = s.clamp(0.0, max);
         visible = index.range(s, s + view_height);
         lay_out(index, visible.clone());
-        start = s;
-    }
+        (s, visible)
+    };
     let shift = start - v0;
     memory.total = index.total_height().max(view_height);
     memory.anchor = index
