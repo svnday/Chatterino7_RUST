@@ -13,6 +13,7 @@ mod quick_switcher;
 mod reply_thread;
 mod search;
 mod selection;
+mod split_drag;
 mod typing;
 mod user_card;
 
@@ -168,6 +169,10 @@ pub struct ChatWindow {
     focus_split: Option<SplitId>,
     /// The main window and the popup windows open next to it.
     windows: popups::Windows,
+    /// A split or divider being dragged.
+    moving: split_drag::Moving,
+    /// A split drag just ended: its header's click isn't one.
+    drag_ended: bool,
     focus_prompt: bool,
     /// The built-in and custom commands a typed line is looked up in.
     commands: Commands,
@@ -247,6 +252,8 @@ impl ChatWindow {
             prompt: None,
             focus_split: None,
             windows: popups::Windows::default(),
+            moving: split_drag::Moving::default(),
+            drag_ended: false,
             focus_prompt: false,
             commands: commands::load(),
             command_channel: String::new(),
@@ -683,6 +690,11 @@ impl ChatWindow {
             .border_color(theme_color(splits.header.border))
             .text_color(theme_color(splits.header.text));
         let split_id = split.id;
+        // `Split::drag`: the header picks the split up.
+        let header = header.on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(move |this, event, _, _| this.split_header_pressed(split_id, event)),
+        );
         let header_hover = theme_color(splits.header.border);
         let header_button = |name: &'static str, label: &'static str| {
             div()
@@ -707,7 +719,9 @@ impl ChatWindow {
                     .cursor_pointer()
                     // `SplitHeader`: a click on the title changes the channel.
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_prompt(PromptKind::ChangeChannel(split_id), cx);
+                        if !this.drag_just_ended() {
+                            this.open_prompt(PromptKind::ChangeChannel(split_id), cx);
+                        }
                     }))
                     .child(SharedString::from(split_title(split))),
             )
@@ -878,11 +892,12 @@ impl ChatWindow {
             (size.height.as_f32() - TAB_BAR_HEIGHT).max(0.0),
         );
         let selected = self.selected_tab();
+        let dragging = self.dragging_split();
         let placement = self
             .window_mut()
             .tabs
             .get_mut(selected)
-            .map(|tab| tab.splits.layout(area, 1.0))
+            .map(|tab| tab.splits.layout_with_spacing(area, 1.0, dragging))
             .unwrap_or_default();
         let mut body = div().relative().flex_1().w_full();
         if let Some(tab) = self.window().tabs.get(selected) {
@@ -910,6 +925,7 @@ impl ChatWindow {
                 );
             }
         }
+        let body = body.child(self.split_overlay(&placement, area, window, cx));
         div()
             .size_full()
             // Tooltips that show their image only with Shift follow the key.

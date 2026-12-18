@@ -121,11 +121,13 @@ impl ChatWindow {
         let contents = self.window_contents(window, cx);
         self.windows.current = self.windows.selected;
         let id = uid.0;
+        let follow = self.follow_mouse(id, cx);
         div()
             .size_full()
             .capture_any_mouse_down(cx.listener(move |this, _, _, _| this.select_window(id)))
             .capture_key_down(cx.listener(move |this, _, _, _| this.select_window(id)))
             .child(contents)
+            .children(follow)
     }
 
     /// A window became the active one (`Window::event` on
@@ -143,7 +145,7 @@ impl ChatWindow {
     }
 
     /// The user clicked or typed in this window.
-    fn select_window(&mut self, uid: u64) {
+    pub(super) fn select_window(&mut self, uid: u64) {
         self.windows.selected = Some(uid);
         self.windows.current = Some(uid);
     }
