@@ -14,14 +14,12 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod accounts;
 mod app;
 mod chat_view;
 mod chatter_list;
 mod clipboard_keys;
 mod crash;
 mod emote_popup;
-mod emotes;
 mod followed_channels;
 mod fonts;
 mod image_uploader;
@@ -33,15 +31,16 @@ mod reply_thread_popup;
 mod search_popup;
 mod selection;
 mod settings_dialog;
-mod sound;
 mod split_input;
 mod streamer_mode;
 mod streamlink;
 mod toasts;
-mod twitch_services;
 mod user_card;
 mod user_notes;
 mod window_hotkeys;
+
+// The session modules shared with the GPUI renderer keep their old paths.
+use chatterino_session::{accounts, emotes, sound, twitch_services};
 
 /// `FileLogger`: the file named by `CHATTERINO_LOG_TO_FILE`
 /// (`env::LOG_TO_FILE`), truncated at start.

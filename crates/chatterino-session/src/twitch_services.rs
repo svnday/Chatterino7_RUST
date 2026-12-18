@@ -24,7 +24,6 @@ use chatterino_providers::{EmoteMap, bttv as bttv_emotes};
 use chatterino_settings::{Settings, keys};
 use chatterino_twitch::{ClientEvent, TwitchEvent};
 use chrono::{Local, Utc};
-use eframe::egui;
 use tokio::runtime::Handle;
 
 /// `TwitchLiveController::REFRESH_INTERVAL`.
@@ -203,7 +202,7 @@ enum Update {
 #[derive(Clone)]
 pub struct PinnedNotifier {
     tx: Sender<Update>,
-    ctx: egui::Context,
+    ctx: crate::Repaint,
 }
 
 impl PinnedNotifier {
@@ -245,7 +244,7 @@ pub struct TwitchServices {
     runtime: Handle,
     http: reqwest::Client,
     helix: Helix,
-    ctx: egui::Context,
+    ctx: crate::Repaint,
     tx: Sender<Update>,
     rx: Receiver<Update>,
     /// Channels by room ID (`TwitchLiveController::channels`).
@@ -302,7 +301,7 @@ impl TwitchServices {
         runtime: Handle,
         http: reqwest::Client,
         helix: Helix,
-        ctx: egui::Context,
+        ctx: crate::Repaint,
         settings: &Settings,
     ) -> Self {
         let (tx, rx) = channel();
@@ -1812,7 +1811,7 @@ fn forward<E: Send + 'static>(
     runtime: &Handle,
     mut events: tokio::sync::mpsc::UnboundedReceiver<E>,
     tx: Sender<Update>,
-    ctx: egui::Context,
+    ctx: crate::Repaint,
     wrap: fn(E) -> Update,
 ) {
     runtime.spawn(async move {
