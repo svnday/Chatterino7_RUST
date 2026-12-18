@@ -17,6 +17,7 @@ use chatterino_helix::Helix;
 use chatterino_helix::User;
 use chatterino_providers::ivr::{self, Subage};
 use chatterino_providers::pronouns::Pronouns;
+use chatterino_providers::seventv;
 use chatterino_settings::TimeoutButton;
 use chrono::{DateTime, Local, Utc};
 use eframe::egui::{self, Color32, RichText, vec2};
@@ -92,6 +93,8 @@ enum Loaded {
     },
     /// `None`: unspecified, or the lookup failed.
     Pronouns(Option<String>),
+    /// `loadSevenTVAvatar`.
+    SeventvAvatar(String),
 }
 
 struct Card {
@@ -108,6 +111,10 @@ struct Card {
     /// The ID label and what its copy button copies.
     id_label: (String, String),
     avatar: Option<String>,
+    /// The user's 7TV avatar, when it differs from the Twitch one. It is
+    /// shown first and `show_twitch_avatar` switches back.
+    seventv_avatar: Option<String>,
+    show_twitch_avatar: bool,
     followers: String,
     created: String,
     created_tooltip: Option<String>,
@@ -187,6 +194,8 @@ impl UserCards {
             localized_name: None,
             id_label: (String::new(), String::new()),
             avatar: None,
+            seventv_avatar: None,
+            show_twitch_avatar: false,
             followers: "Followers: ".to_owned(),
             created: "Created: ".to_owned(),
             created_tooltip: None,
@@ -254,6 +263,14 @@ impl UserCards {
                 }
             };
             send(Loaded::User(Some(user.clone())));
+
+            match seventv::fetch_avatar_url(&http, &user.id).await {
+                Ok(Some(url)) if url != user.profile_image_url => {
+                    send(Loaded::SeventvAvatar(url));
+                }
+                Ok(_) => {}
+                Err(err) => tracing::warn!("Error fetching 7TV profile picture: {err:?}"),
+            }
 
             if let Some(pronouns) = pronouns {
                 let result = pronouns.get_user_pronouns(&http, &user.login).await;
@@ -353,6 +370,10 @@ impl UserCards {
                         let text = pronouns.as_deref().unwrap_or(TEXT_UNSPECIFIED);
                         card.pronouns = Some(format!("Pronouns: {text}"));
                     }
+                }
+                Loaded::SeventvAvatar(url) => {
+                    card.seventv_avatar = Some(url);
+                    card.show_twitch_avatar = false;
                 }
                 Loaded::Block { blocked, ok } => {
                     card.block_busy = false;
@@ -585,16 +606,41 @@ fn card_ui(
 
     // First line: avatar, names, ID, follower count and dates.
     ui.horizontal(|ui| {
-        let (rect, avatar) =
-            ui.allocate_exact_size(vec2(AVATAR_SIZE, AVATAR_SIZE), egui::Sense::click());
-        if let Some(img) = card.avatar.as_deref().and_then(|u| images.get(u)) {
-            ui.painter().image(
-                img.frame_at(ui.input(|i| i.time)),
-                rect,
-                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        }
+        let shown = match &card.seventv_avatar {
+            Some(url) if !card.show_twitch_avatar => Some(url.clone()),
+            _ => card.avatar.clone(),
+        };
+        let avatar = ui
+            .vertical(|ui| {
+                let (rect, avatar) =
+                    ui.allocate_exact_size(vec2(AVATAR_SIZE, AVATAR_SIZE), egui::Sense::click());
+                if let Some(img) = shown.as_deref().and_then(|u| images.get(u)) {
+                    ui.painter().image(
+                        img.frame_at(ui.input(|i| i.time)),
+                        rect,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                    // An animated 7TV avatar plays like in a QMovie.
+                    if img.is_animated() {
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(16));
+                    }
+                }
+                // `switchAvatars`: only when 7TV has its own picture.
+                if card.seventv_avatar.is_some() {
+                    let text = if card.show_twitch_avatar {
+                        "Show 7TV"
+                    } else {
+                        "Show Twitch"
+                    };
+                    if ui.small_button(text).clicked() {
+                        card.show_twitch_avatar = !card.show_twitch_avatar;
+                    }
+                }
+                avatar
+            })
+            .inner;
         if avatar.clicked() {
             open_url(&format!(
                 "https://www.twitch.tv/{}",
@@ -602,9 +648,9 @@ fn card_ui(
             ));
         }
         // No menu without an avatar (an invalid user's card).
-        if card.avatar.is_some() {
+        if shown.is_some() {
             avatar.context_menu(|ui| {
-                let url = card.avatar.clone().unwrap_or_default();
+                let url = shown.clone().unwrap_or_default();
                 if ui.button("Open avatar in browser").clicked() {
                     open_url(&url);
                     ui.close();

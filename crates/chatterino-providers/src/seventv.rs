@@ -103,6 +103,8 @@ struct UserInfo {
     connections: Vec<Connection>,
     #[serde(default)]
     emote_sets: Vec<EmoteSetRef>,
+    #[serde(default)]
+    avatar_url: String,
 }
 
 /// An entry of `user.emote_sets`: only the ID and flags are read.
@@ -328,6 +330,7 @@ pub fn parse_channel_info(json: &str) -> Result<Option<ChannelInfo>, serde_json:
         id: String::new(),
         connections: Vec::new(),
         emote_sets: Vec::new(),
+        avatar_url: String::new(),
     });
     let index = info
         .connections
@@ -399,6 +402,27 @@ pub async fn fetch_own_user(
     Ok(parse_own_user(&get_text(client, &url, |r| r).await?)?)
 }
 
+/// The user card's 7TV avatar (`UserInfoPopup::loadSevenTVAvatar`): the
+/// `user.avatar_url` as an `https:` URL, `None` when there is none.
+pub fn parse_avatar_url(json: &str) -> Result<Option<String>, serde_json::Error> {
+    let user: User = serde_json::from_str(json)?;
+    let url = user.user.map(|u| u.avatar_url).unwrap_or_default();
+    Ok(match url {
+        url if url.is_empty() => None,
+        url if url.starts_with("https:") => Some(url),
+        url => Some(format!("https:{url}")),
+    })
+}
+
+/// `GET /v3/users/twitch/{id}`, for [`parse_avatar_url`].
+pub async fn fetch_avatar_url(
+    client: &reqwest::Client,
+    twitch_user_id: &str,
+) -> Result<Option<String>, FetchError> {
+    let url = format!("{USER_URL}{twitch_user_id}");
+    Ok(parse_avatar_url(&get_text(client, &url, |r| r).await?)?)
+}
+
 /// The body of `SeventvAPI::updatePresence` for a Twitch channel:
 /// `UserPresenceKindChannel` (1) with the channel's platform ID.
 pub fn presence_payload(twitch_channel_id: &str) -> serde_json::Value {
@@ -457,6 +481,17 @@ pub async fn fetch_channel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn avatar_url_gets_a_scheme() {
+        let json = r#"{"user":{"id":"u","avatar_url":"//cdn.7tv.app/pp/u/a.webp"}}"#;
+        assert_eq!(
+            parse_avatar_url(json).unwrap().as_deref(),
+            Some("https://cdn.7tv.app/pp/u/a.webp")
+        );
+        assert_eq!(parse_avatar_url(r#"{"user":{"id":"u"}}"#).unwrap(), None);
+        assert_eq!(parse_avatar_url("{}").unwrap(), None);
+    }
 
     fn files() -> &'static str {
         r#"[{"name":"1x.avif","width":32,"height":32,"format":"AVIF"},
