@@ -35,6 +35,7 @@ use eframe::egui::{self, Color32, FontId, Galley, Pos2, Rect, Sense, Vec2, pos2,
 use crate::emotes::Badges;
 use crate::fonts::{FontStyle, Fonts};
 use crate::images::ImageStore;
+use crate::selection::{self, CopyMode, Part, Sel, Selection, SelectionItem, add_selection_text};
 
 /// The `timestampFormat` setting's default, Qt `h:mm`: 24-hour, no leading
 /// zero on the hour.
@@ -200,7 +201,166 @@ struct Layout {
     /// The highlight color blended over the background, if any.
     highlight: Option<Color32>,
     items: Vec<Item>,
+    /// Per item: what selecting and copying it gives.
+    sels: Vec<Sel>,
+    /// Per item: the line it is on.
+    item_lines: Vec<usize>,
+    /// Top and bottom of each line.
+    line_spans: Vec<(f32, f32)>,
+    /// The width of a space, which trailing spaces take up.
+    space: f32,
 }
+
+impl Layout {
+    /// `MessageLayoutContainer::getElementAt`, relative to the message.
+    fn item_at(&self, p: Pos2) -> Option<usize> {
+        self.items.iter().position(|i| i.rect().contains(p))
+    }
+
+    /// The first item on `line`, or the item count past the last line.
+    fn line_start(&self, line: usize) -> usize {
+        self.item_lines
+            .iter()
+            .position(|&l| l >= line)
+            .unwrap_or(self.items.len())
+    }
+
+    /// `getSelectionIndex`: the selection index under `p`, relative to the
+    /// message. Lines span the whole width; below or above every line, the
+    /// last line is used.
+    fn selection_index(&self, p: Pos2) -> usize {
+        let Some(last_line) = self.line_spans.len().checked_sub(1) else {
+            return 0;
+        };
+        let line = self
+            .line_spans
+            .iter()
+            .position(|&(top, bottom)| p.y >= top && p.y < bottom);
+        let start = self.line_start(line.unwrap_or(last_line));
+        let end = match line {
+            Some(l) if l < last_line => self.line_start(l + 1),
+            _ => self.items.len(),
+        };
+        let mut index = 0;
+        for k in 0..end {
+            let sel = &self.sels[k];
+            if k >= start {
+                let margin = if sel.trailing_space { self.space } else { 0.0 };
+                if p.x <= self.items[k].rect().right() + margin {
+                    return index + self.mouse_over_index(k, p);
+                }
+            }
+            index += sel.count();
+        }
+        index
+    }
+
+    /// `getMouseOverIndex`: text goes to the nearest character boundary,
+    /// images to their start or end by which half `p` is on.
+    fn mouse_over_index(&self, k: usize, p: Pos2) -> usize {
+        let rect = self.items[k].rect();
+        match &self.items[k] {
+            Item::Text { galley, .. } => {
+                if p.x < rect.left() {
+                    return 0;
+                }
+                let cursor = galley.cursor_from_pos(vec2(p.x - rect.left(), rect.height() / 2.0));
+                cursor.index.0.min(self.sels[k].len())
+            }
+            _ if p.x >= rect.center().x => self.sels[k].count(),
+            _ => 0,
+        }
+    }
+
+    /// `getXFromIndex`, extended over a selected trailing space so that
+    /// selected words join up like Chatterino's per-line selection.
+    fn x_from_index(&self, k: usize, index: usize) -> f32 {
+        let rect = self.items[k].rect();
+        let len = self.sels[k].len();
+        if index == 0 {
+            rect.left()
+        } else if index > len {
+            rect.right() + self.space
+        } else if let Item::Text { galley, .. } = &self.items[k]
+            && index < len
+        {
+            rect.left()
+                + galley
+                    .pos_from_cursor(egui::text::CCursor::new(index))
+                    .min
+                    .x
+        } else {
+            rect.right()
+        }
+    }
+
+    /// `paintSelection`: the selected indexes `from..to` of this message,
+    /// as rectangles relative to it, one per element and as tall as its
+    /// line.
+    fn selection_rects(&self, from: usize, to: usize) -> Vec<Rect> {
+        let mut rects = Vec::new();
+        let mut index = 0;
+        for (k, sel) in self.sels.iter().enumerate() {
+            let count = sel.count();
+            let a = from.saturating_sub(index).min(count);
+            let b = to.saturating_sub(index).min(count);
+            if a < b {
+                let (top, bottom) = self.line_spans[self.item_lines[k]];
+                rects.push(Rect::from_x_y_ranges(
+                    self.x_from_index(k, a)..=self.x_from_index(k, b),
+                    top..=bottom,
+                ));
+            }
+            index += count;
+        }
+        rects
+    }
+
+    /// `getWordBounds` of the element under `p`, or an empty selection at
+    /// the index under `p` when there is none.
+    fn word_at(&self, p: Pos2) -> Option<(usize, usize)> {
+        self.item_at(p)
+            .map(|k| selection::word_bounds(&self.sels, k))
+    }
+
+    /// `addSelectionText`.
+    fn text(&self, from: usize, to: usize, mode: CopyMode) -> String {
+        let mut out = String::new();
+        add_selection_text(&mut out, &self.sels, from, to, mode);
+        out
+    }
+}
+
+/// `ChannelView`'s mouse state for selecting text.
+#[derive(Default)]
+struct SelectState {
+    selection: Selection,
+    /// `isLeftMouseDown_`: dragging selects characters.
+    left_down: bool,
+    /// `isDoubleClick_`: dragging selects whole words.
+    double_click: bool,
+    /// `doubleClickSelection_`: the word the double click selected.
+    double_click_selection: Selection,
+    /// `lastLeftPressPosition_`.
+    last_press: Pos2,
+    /// When the last press was, for double clicks.
+    last_press_time: Option<f64>,
+    /// `lastDoubleClickPosition_` and when `clickTimer_` (500 ms) started;
+    /// a click there within that time selects the whole message.
+    last_double_click: Option<(f64, Pos2)>,
+}
+
+/// Where a pointer is in a view: a message, its layout and the position
+/// relative to it.
+struct HitMessage<'a> {
+    seq: u64,
+    layout: &'a Layout,
+    pos: Pos2,
+}
+
+/// `clickTimer_` in `ChannelView`: a triple click must follow the double
+/// click within this time.
+const TRIPLE_CLICK_SECS: f64 = 0.5;
 
 /// The theme's message colors (`MessageColors::applyTheme`).
 #[derive(Clone, Copy)]
@@ -211,6 +371,8 @@ struct Colors {
     /// Drawn over disabled (timed out) messages (`MessageLayout::paint`).
     disabled: Color32,
     background: Color32,
+    /// `messages.selection`, drawn over selected text.
+    selection: Color32,
 }
 
 impl Colors {
@@ -223,6 +385,7 @@ impl Colors {
             link: rgba(m.text_colors.link),
             disabled: rgba(m.disabled),
             background: rgba(m.backgrounds.regular),
+            selection: rgba(m.selection),
         }
     }
 }
@@ -241,6 +404,8 @@ pub struct ChatView {
     /// generation they were computed for.
     filtered: HashMap<u64, (u64, HashMap<u64, bool>)>,
     menu: Option<MenuTarget>,
+    /// Per split, the text selection and the mouse state making it.
+    selections: HashMap<u64, SelectState>,
     /// `fadeMessageHistory`: draw history from recent-messages faded.
     pub fade_history: bool,
     /// `colorUsernames` and `boldUsernames`.
@@ -289,6 +454,7 @@ impl Default for ChatView {
             replies: ReplyViewOptions::default(),
             filtered: HashMap::new(),
             menu: None,
+            selections: HashMap::new(),
             fade_history: false,
             color_usernames: true,
             bold_usernames: true,
@@ -341,6 +507,7 @@ impl ChatView {
         self.splits.retain(|id, _| splits.contains(id));
         self.cleared_before.retain(|id, _| splits.contains(id));
         self.filtered.retain(|id, _| splits.contains(id));
+        self.selections.retain(|id, _| splits.contains(id));
     }
 
     /// Hides the messages a split shows now; new ones still appear
@@ -397,6 +564,7 @@ impl ChatView {
         let colors = self.colors;
         let fonts = self.fonts.clone();
         let cache = self.splits.entry(split).or_default();
+        let select = self.selections.entry(split).or_default();
         // Forget messages that scrolled out of the history.
         if let Some(first) = channel.messages.front() {
             cache.retain(|seq, _| *seq >= first.seq);
@@ -472,7 +640,20 @@ impl ChatView {
                     ctx.ui.ctx().request_repaint();
                 }
 
-                let (rect, response) = ctx.ui.allocate_exact_size(vec2(width, top), Sense::click());
+                // Messages by seq with their tops, for finding the one
+                // under the pointer.
+                let order: Vec<(u64, f32)> = messages
+                    .clone()
+                    .map(|m| m.seq)
+                    .zip(tops.iter().copied())
+                    .collect();
+                // At least as tall as the view: pressing below the last
+                // message starts a selection at its end.
+                let (rect, response) = ctx.ui.allocate_exact_size(
+                    vec2(width, top.max(viewport.height())),
+                    Sense::click_and_drag(),
+                );
+                handle_selection(ctx.ui, rect, &order, cache, select, split);
                 let painter = ctx.ui.painter_at(ctx.ui.clip_rect());
                 painter.rect_filled(
                     viewport.translate(rect.min.to_vec2()),
@@ -511,6 +692,8 @@ impl ChatView {
                             color,
                         );
                     }
+                    let selected = selection::last_index(&layout.sels);
+                    let selected = select.selection.range_in(msg.seq, selected);
                     for item in &layout.items {
                         match item {
                             Item::Text { pos, galley, .. } => {
@@ -549,6 +732,15 @@ impl ChatView {
                                     tooltip = Some(tip);
                                 }
                             }
+                        }
+                    }
+                    if let Some((from, to)) = selected {
+                        for r in layout.selection_rects(from, to) {
+                            painter.rect_filled(
+                                r.translate(origin.to_vec2()),
+                                0.0,
+                                colors.selection,
+                            );
                         }
                     }
                     // MessageLayout::paint: disabled messages and faded
@@ -642,9 +834,16 @@ impl ChatView {
                     response.context_menu(|ui| {
                         if let Some(target) = menu.as_ref()
                             && let Some(msg) = channel.messages.iter().find(|m| m.seq == target.seq)
+                            && let Some(layout) = cache.get(&target.seq)
                         {
                             let reply = can_reply.then(|| channel.thread_of(msg).map(|t| &*t.root));
-                            context_menu(ui, target, msg, reply, &mut actions);
+                            let selected = selected_text(&select.selection, &order, cache);
+                            let copy = CopyTexts {
+                                selection: (!select.selection.is_empty()).then_some(selected),
+                                message: layout.text(0, usize::MAX, CopyMode::OnlyTextAndEmotes),
+                                full: layout.text(0, usize::MAX, CopyMode::EverythingButReplies),
+                            };
+                            context_menu(ui, target, msg, &copy, reply, &mut actions);
                         }
                     });
                     if !response.context_menu_opened() {
@@ -664,6 +863,7 @@ fn context_menu(
     ui: &mut egui::Ui,
     target: &MenuTarget,
     msg: &Message,
+    copy_texts: &CopyTexts,
     reply: Option<Option<&Message>>,
     actions: &mut Vec<ChatAction>,
 ) {
@@ -698,11 +898,16 @@ fn context_menu(
     }
 
     // addMessageContextMenuItems
+    if let Some(selection) = &copy_texts.selection
+        && ui.button("Copy selection").clicked()
+    {
+        copy(ui, selection);
+    }
     if ui.button("Copy message").clicked() {
-        copy(ui, &copy_text(msg, false));
+        copy(ui, &copy_texts.message);
     }
     if ui.button("Copy full message").clicked() {
-        copy(ui, &copy_text(msg, true));
+        copy(ui, &copy_texts.full);
     }
     if let Some(root) = reply {
         reply_menu_items(ui, msg, root, actions);
@@ -736,12 +941,264 @@ fn context_menu(
     }
 
     // addHiddenContextMenuItems
-    if target.shift
-        && let Some(id) = &msg.id
-        && ui.button("Copy message ID").clicked()
-    {
-        copy(ui, id);
+    if target.shift {
+        if let Some(id) = msg.id.as_deref().filter(|id| !id.is_empty())
+            && ui.button("Copy message ID").clicked()
+        {
+            copy(ui, id);
+        }
+        if ui.button("Copy message JSON").clicked() {
+            copy(ui, &msg.to_json_string());
+        }
     }
+}
+
+/// What the copy entries of the context menu copy.
+struct CopyTexts {
+    /// "Copy selection", shown only with a selection.
+    selection: Option<String>,
+    /// "Copy message" (`CopyMode::OnlyTextAndEmotes`).
+    message: String,
+    /// "Copy full message" (`CopyMode::EverythingButReplies`).
+    full: String,
+}
+
+/// `ChannelView::getSelectedText`: the selected part of each message,
+/// one per line.
+fn selected_text(
+    selection: &Selection,
+    order: &[(u64, f32)],
+    cache: &HashMap<u64, Layout>,
+) -> String {
+    let mut lines = Vec::new();
+    for (seq, _) in order {
+        let Some(layout) = cache.get(seq) else {
+            continue;
+        };
+        let last = selection::last_index(&layout.sels);
+        if let Some((from, to)) = selection.range_in(*seq, last) {
+            lines.push(layout.text(from, to, CopyMode::Everything));
+        }
+    }
+    lines.join("\n")
+}
+
+/// The message under `p` (absolute), if any.
+fn hit_message<'a>(
+    p: Pos2,
+    rect: Rect,
+    order: &[(u64, f32)],
+    cache: &'a HashMap<u64, Layout>,
+) -> Option<HitMessage<'a>> {
+    let y = p.y - rect.min.y;
+    let i = order.partition_point(|(_, top)| *top <= y).checked_sub(1)?;
+    let (seq, top) = order[i];
+    let layout = cache.get(&seq)?;
+    (y < top + layout.height).then(|| HitMessage {
+        seq,
+        layout,
+        pos: pos2(p.x - rect.min.x, y - top),
+    })
+}
+
+/// The id under which the view that last got a press is kept, so that
+/// Ctrl+C copies from that view only.
+fn selection_owner_id() -> egui::Id {
+    egui::Id::unique("chatterino-selection-owner")
+}
+
+/// `ChannelView::mousePressEvent`, `mouseMoveEvent`, `mouseReleaseEvent`
+/// and `mouseDoubleClickEvent` for selecting, and Ctrl+C
+/// (`copySelectedText`). Presses and releases are taken from the input
+/// events, in order, so that a quick double click within one frame still
+/// counts.
+fn handle_selection(
+    ui: &egui::Ui,
+    rect: Rect,
+    order: &[(u64, f32)],
+    cache: &HashMap<u64, Layout>,
+    state: &mut SelectState,
+    split: u64,
+) {
+    let ctx = ui.ctx().clone();
+    let (buttons, down, pointer, time) = ui.input(|i| {
+        let buttons: Vec<(Pos2, bool)> = i
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    ..
+                } => Some((*pos, *pressed)),
+                _ => None,
+            })
+            .collect();
+        (
+            buttons,
+            i.pointer.primary_down(),
+            i.pointer.latest_pos(),
+            i.time,
+        )
+    });
+    let double_delay = ctx.options(|o| o.input_options.max_double_click_delay);
+    let clip = ui.clip_rect();
+    // Over this view, and not under a menu or popup.
+    let over_view = |p: Pos2| clip.contains(p) && ctx.layer_id_at(p) == Some(ui.layer_id());
+
+    for (p, pressed) in buttons {
+        if pressed {
+            if over_view(p) {
+                ctx.data_mut(|d| d.insert_temp(selection_owner_id(), split));
+                press(state, p, time, double_delay, rect, order, cache);
+            }
+        } else {
+            release(state, p, time, rect, order, cache);
+        }
+    }
+
+    if down
+        && (state.left_down || state.double_click)
+        && let Some(p) = pointer
+        && let Some(hit) = hit_message(p, rect, order, cache)
+    {
+        if state.left_down {
+            let index = hit.layout.selection_index(hit.pos);
+            state.selection.end = SelectionItem::new(hit.seq, index);
+        }
+        if state.double_click
+            && let Some((start, end)) = hit.layout.word_at(hit.pos)
+        {
+            let word = Selection::new(
+                SelectionItem::new(hit.seq, start),
+                SelectionItem::new(hit.seq, end),
+            );
+            state.selection = state.double_click_selection.union(&word);
+        }
+    }
+
+    // Ctrl+C copies the selection of the view last clicked, unless a text
+    // box has text selected (`SplitInput`'s copy handling).
+    let copy = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
+    if copy
+        && !state.selection.is_empty()
+        && ctx.data(|d| d.get_temp::<u64>(selection_owner_id())) == Some(split)
+        && !text_box_has_selection(&ctx)
+    {
+        ctx.copy_text(selected_text(&state.selection, order, cache));
+    }
+}
+
+/// A left press: `mousePressEvent`, or `mouseDoubleClickEvent` for the
+/// second press of a double click (Qt sends that one as a double click
+/// only; a third press is an ordinary press again).
+fn press(
+    state: &mut SelectState,
+    p: Pos2,
+    time: f64,
+    double_delay: f64,
+    rect: Rect,
+    order: &[(u64, f32)],
+    cache: &HashMap<u64, Layout>,
+) {
+    let hit = hit_message(p, rect, order, cache);
+    let double = !state.double_click
+        && state
+            .last_press_time
+            .is_some_and(|t| time - t < double_delay)
+        && state.last_press.distance(p) < 6.0
+        && state
+            .last_double_click
+            .is_none_or(|(t, _)| time - t > double_delay);
+    state.last_press_time = Some(time);
+    if double {
+        let Some(hit) = hit else {
+            return;
+        };
+        state.double_click = true;
+        state.left_down = false;
+        state.last_double_click = Some((time, p));
+        match hit.layout.word_at(hit.pos) {
+            Some((start, end)) => {
+                state.double_click_selection = Selection::new(
+                    SelectionItem::new(hit.seq, start),
+                    SelectionItem::new(hit.seq, end),
+                );
+                state.selection = state.double_click_selection;
+            }
+            None => {
+                let index = hit.layout.selection_index(hit.pos);
+                let item = SelectionItem::new(hit.seq, index);
+                state.double_click_selection = Selection::new(item, item);
+            }
+        }
+        return;
+    }
+    state.last_press = p;
+    match hit {
+        Some(hit) => {
+            state.left_down = true;
+            let item = SelectionItem::new(hit.seq, hit.layout.selection_index(hit.pos));
+            state.selection = Selection::new(item, item);
+        }
+        // Below the messages: start at the last one's end.
+        None => {
+            if let Some(&(seq, _)) = order.last()
+                && let Some(layout) = cache.get(&seq)
+            {
+                let item = SelectionItem::new(seq, selection::last_index(&layout.sels));
+                state.selection = Selection::new(item, item);
+            }
+        }
+    }
+}
+
+/// A left release: `mouseReleaseEvent`. A third click near the double
+/// click and soon after it selects the whole message.
+fn release(
+    state: &mut SelectState,
+    p: Pos2,
+    time: f64,
+    rect: Rect,
+    order: &[(u64, f32)],
+    cache: &HashMap<u64, Layout>,
+) {
+    if state.double_click {
+        state.double_click = false;
+        // Not a triple click after all.
+        if state
+            .last_double_click
+            .is_some_and(|(_, at)| at.distance(p) > 10.0)
+        {
+            state.last_double_click = None;
+        }
+    } else if state.left_down {
+        state.left_down = false;
+        let triple = state
+            .last_double_click
+            .is_some_and(|(t, at)| time - t < TRIPLE_CLICK_SECS && at.distance(p) < 10.0);
+        if state.last_press.distance(p) <= 15.0
+            && triple
+            && let Some(hit) = hit_message(p, rect, order, cache)
+        {
+            // selectWholeMessage
+            let sels = &hit.layout.sels;
+            state.selection = Selection::new(
+                SelectionItem::new(hit.seq, selection::first_message_index(sels)),
+                SelectionItem::new(hit.seq, selection::last_index(sels)),
+            );
+            state.last_double_click = None;
+        }
+    }
+}
+
+/// Whether the focused widget is a text box with text selected.
+fn text_box_has_selection(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.focused())
+        .and_then(|id| egui::text_edit::TextEditState::load(ctx, id))
+        .and_then(|state| state.cursor.char_range())
+        .is_some_and(|range| !range.is_empty())
 }
 
 /// The reply entries of `addMessageContextMenuItems`, by
@@ -891,74 +1348,6 @@ fn open_url(url: &str) {
     }
 }
 
-/// `MessageLayoutContainer::addSelectionText` over the whole message.
-/// "Copy message" (`CopyMode::OnlyTextAndEmotes`) leaves out the
-/// timestamp and username; "Copy full message" keeps them.
-fn copy_text(msg: &Message, full: bool) -> String {
-    let mut out = String::new();
-    if full {
-        out.push_str(&msg.time.format(TIMESTAMP_FORMAT).to_string());
-        out.push(' ');
-        if msg.kind == MessageKind::Chat {
-            out.push_str(&msg.display_name);
-            out.push_str(if msg.is_action { " " } else { ": " });
-        }
-    }
-    for word in &msg.words {
-        match word {
-            Word::Text(t) => {
-                out.push_str(t);
-                out.push(' ');
-            }
-            Word::Emote {
-                emote,
-                layers,
-                trailing_space,
-            } => {
-                out.push_str(&emote.name);
-                for layer in layers {
-                    out.push(' ');
-                    out.push_str(&layer.name);
-                }
-                if *trailing_space {
-                    out.push(' ');
-                }
-            }
-            Word::Link(link) => {
-                out.push_str(&link.prefix);
-                out.push_str(&link.lowercase);
-                out.push_str(&link.suffix);
-                out.push(' ');
-            }
-            Word::Mention {
-                text,
-                trailing_space,
-                ..
-            } => {
-                out.push_str(text);
-                if *trailing_space {
-                    out.push(' ');
-                }
-            }
-            Word::Button { text, .. } => {
-                out.push_str(text);
-                out.push(' ');
-            }
-            Word::LineBreak => {}
-            Word::ChannelName(name) => {
-                out.push('#');
-                out.push_str(name);
-                out.push(' ');
-            }
-            Word::Timestamp(time) => {
-                out.push_str(&time.format(TIMESTAMP_FORMAT).to_string());
-                out.push(' ');
-            }
-        }
-    }
-    out.trim_end().to_owned()
-}
-
 /// The channel a twitch.tv link points to, as in
 /// `ChannelView::addTwitchLinkContextMenuItems`.
 fn twitch_channel_from_url(url: &str) -> Option<String> {
@@ -1041,12 +1430,43 @@ struct Lines {
     space: f32,
     line: Vec<Pending>,
     items: Vec<Item>,
+    /// Per item, in the same order: what selecting it copies.
+    sels: Vec<Sel>,
+    /// Per item, the line it is on.
+    item_lines: Vec<usize>,
+    /// Top and bottom of each line.
+    line_spans: Vec<(f32, f32)>,
+    /// What the elements added next are, for the copy modes.
+    part: Part,
+    /// The word id of the next element (`MessageLayoutElement::wordId`).
+    word: u32,
+    /// Keep `word` for the next element: the pieces of a split word.
+    same_word: bool,
 }
 
 impl Lines {
-    fn add(&mut self, size: Vec2, compact: bool, trailing_space: bool, item: Item) {
+    /// Adds an element; `copy` is its copy text, and `image` makes it count
+    /// as one selection index.
+    fn add(
+        &mut self,
+        size: Vec2,
+        compact: bool,
+        trailing_space: bool,
+        item: Item,
+        (copy, image): (String, bool),
+    ) {
         if self.x > 0.0 && self.x + size.x > self.max_width {
             self.break_line();
+        }
+        self.sels.push(Sel {
+            copy,
+            image,
+            trailing_space,
+            part: self.part,
+            word: self.word,
+        });
+        if !self.same_word {
+            self.word += 1;
         }
         self.line.push(Pending {
             x: self.x,
@@ -1074,6 +1494,11 @@ impl Lines {
                     }
             })
             .fold(0.0, f32::max);
+        if !self.line.is_empty() {
+            self.item_lines
+                .extend(std::iter::repeat_n(self.line_spans.len(), self.line.len()));
+            self.line_spans.push((self.y, self.y + height));
+        }
         for p in self.line.drain(..) {
             let extra = if p.compact {
                 COMPACT_EMOTES_OFFSET / 2.0
@@ -1171,6 +1596,7 @@ impl LayoutCtx<'_> {
         let colors = self.colors;
         let small = self.fonts.small.clone();
         let height = self.galley_in("Ag".into(), colors.text, &small).size().y;
+        lines.part = Part::Replied;
         lines.add(
             vec2(18.0, height),
             false,
@@ -1178,6 +1604,7 @@ impl LayoutCtx<'_> {
             Item::Curve {
                 rect: Rect::NOTHING,
             },
+            (String::new(), true),
         );
         let view = reply.thread.clone().map(ElementLink::ViewThread);
         self.text_with_link(
@@ -1211,8 +1638,16 @@ impl LayoutCtx<'_> {
             overflow_character: Some('…'),
         };
         let galley = self.ui.painter().layout_job(job);
-        lines.add(galley.size(), false, false, text_item(galley, view));
+        let copy = galley.text().to_owned();
+        lines.add(
+            galley.size(),
+            false,
+            false,
+            text_item(galley, view),
+            (copy, false),
+        );
         lines.break_line();
+        lines.part = Part::Body;
     }
 
     fn galley(&self, text: String, color: Color32) -> Arc<Galley> {
@@ -1244,9 +1679,12 @@ impl LayoutCtx<'_> {
                 false,
                 trailing_space,
                 text_item(galley, link),
+                (text.to_owned(), false),
             );
             return;
         }
+        // The pieces stay one word for double clicks.
+        lines.same_word = true;
         // A word wider than the line is split by characters.
         let mut chunk = String::new();
         for ch in text.chars() {
@@ -1254,18 +1692,22 @@ impl LayoutCtx<'_> {
             let width = self.galley_in(chunk.clone(), color, font).size().x;
             if width > lines.max_width - lines.x && chunk.chars().count() > 1 {
                 chunk.pop();
-                let galley = self.galley_in(std::mem::take(&mut chunk), color, font);
-                lines.add(galley.size(), false, false, text_item(galley, link.clone()));
+                let piece = std::mem::take(&mut chunk);
+                let galley = self.galley_in(piece.clone(), color, font);
+                let item = text_item(galley.clone(), link.clone());
+                lines.add(galley.size(), false, false, item, (piece, false));
                 lines.break_line();
                 chunk.push(ch);
             }
         }
-        let galley = self.galley_in(chunk, color, font);
+        let galley = self.galley_in(chunk.clone(), color, font);
+        lines.same_word = false;
         lines.add(
             galley.size(),
             false,
             trailing_space,
             text_item(galley, link),
+            (chunk, false),
         );
     }
 
@@ -1293,6 +1735,12 @@ impl LayoutCtx<'_> {
             space,
             line: Vec::new(),
             items: Vec::new(),
+            sels: Vec::new(),
+            item_lines: Vec::new(),
+            line_spans: Vec::new(),
+            part: Part::Body,
+            word: 0,
+            same_word: false,
         };
         let dim = msg.disabled;
         // Disabled messages keep their colors; an overlay dims them.
@@ -1305,12 +1753,14 @@ impl LayoutCtx<'_> {
             && !msg.channel.is_empty()
             && !msg.channel.starts_with('/')
         {
+            lines.part = Part::ChannelName;
             self.text(
                 &mut lines,
                 &format!("#{}", msg.channel),
                 colors.system,
                 true,
             );
+            lines.part = Part::Body;
         }
         if self.reply_context
             && msg.kind == MessageKind::Chat
@@ -1321,7 +1771,9 @@ impl LayoutCtx<'_> {
         let time = msg.time.format(TIMESTAMP_FORMAT).to_string();
         // TimestampElement draws in the system color.
         let timestamp = self.fonts.timestamp.clone();
+        lines.part = Part::Meta;
         self.text_with_link(&mut lines, &time, colors.system, true, None, &timestamp);
+        lines.part = Part::Body;
 
         if msg.kind == MessageKind::System {
             for word in &msg.words {
@@ -1333,6 +1785,9 @@ impl LayoutCtx<'_> {
                 }
             }
         } else {
+            // Badges and the username (`MessageElementFlag::Badges`,
+            // `Username`).
+            lines.part = Part::Meta;
             self.badges(&mut lines, msg, dim);
             let name_color = rgb(msg.name_color);
             // Usernames are `ChatMediumBold`.
@@ -1358,6 +1813,7 @@ impl LayoutCtx<'_> {
                 let link = Some(ElementLink::UserInfo(user));
                 self.text_with_link(&mut lines, &name, name_color, true, link, &bold);
             }
+            lines.part = Part::Body;
             let body_color = if msg.is_action {
                 name_color
             } else {
@@ -1381,6 +1837,11 @@ impl LayoutCtx<'_> {
                 };
                 let font = self.fonts.medium.clone();
                 self.text_with_link(&mut lines, "↩", colors.system, false, Some(link), &font);
+                // An image button in Chatterino: one index, no copy text.
+                if let Some(sel) = lines.sels.last_mut() {
+                    sel.copy.clear();
+                    sel.image = true;
+                }
             }
         }
 
@@ -1394,6 +1855,10 @@ impl LayoutCtx<'_> {
                 .filter(|_| msg.highlighted && !self.ignore_highlights)
                 .map(rgba),
             items: lines.items,
+            sels: lines.sels,
+            item_lines: lines.item_lines,
+            line_spans: lines.line_spans,
+            space,
         }
     }
 
@@ -1414,7 +1879,8 @@ impl LayoutCtx<'_> {
                 dim,
                 menu: vec![ImageMenu::new(None, "badge", &image.images, None)],
             };
-            lines.add(size, false, true, item);
+            // BadgeElement copies nothing.
+            lines.add(size, false, true, item, (String::new(), true));
         }
     }
 
@@ -1495,7 +1961,13 @@ impl LayoutCtx<'_> {
                         dim,
                         menu,
                     };
-                    lines.add(size, true, *trailing_space, item);
+                    // LayeredEmoteElement::getCleanCopyString: the names.
+                    let mut copy = emote.name.clone();
+                    for layer in layers {
+                        copy.push(' ');
+                        copy.push_str(&layer.name);
+                    }
+                    lines.add(size, true, *trailing_space, item, (copy, true));
                 }
             }
         }
@@ -1589,19 +2061,6 @@ mod tests {
         assert_eq!(f("https://twitch.tv/ab"), None);
         assert_eq!(f("https://twitch.tv.evil.com/forsen"), None);
         assert_eq!(f("https://youtube.com/forsen"), None);
-    }
-
-    #[test]
-    fn copies_message_text() {
-        let mut msg = Message::system("see (Chatterino.COM/x), ok");
-        assert_eq!(copy_text(&msg, false), "see (chatterino.com/x), ok");
-        msg.kind = MessageKind::Chat;
-        msg.display_name = "Pajlada".into();
-        let full = copy_text(&msg, true);
-        assert!(
-            full.ends_with(" Pajlada: see (chatterino.com/x), ok"),
-            "{full}"
-        );
     }
 
     #[test]

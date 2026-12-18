@@ -24,6 +24,7 @@ mod fonts;
 mod images;
 mod reply_thread_popup;
 mod search_popup;
+mod selection;
 mod settings_dialog;
 mod sound;
 mod split_input;

@@ -19,6 +19,7 @@ pub mod links;
 pub mod live;
 pub mod live_emotes;
 mod message;
+pub mod message_json;
 pub mod moderation;
 pub mod paths;
 pub mod recent_messages;
