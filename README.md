@@ -44,6 +44,18 @@ Beta > Receive beta updates**.
 The installed app keeps its settings in `%APPDATA%\Chatterino2-Rust`,
 separate from C++ Chatterino. For maintainers: [making a release](docs/releasing.md).
 
+## Uninstall
+
+- **Installed**: open **Settings > Apps > Installed apps** (on Windows 10:
+  **Apps & features**), find **Chatterino Rust**, click **...** (or the app)
+  and **Uninstall**.
+- **Portable**: close the app and delete its folder. That removes everything,
+  settings included.
+
+Uninstalling keeps your settings, accounts and logs in case you install it
+again. To remove those too, press **Win + R**, type `%APPDATA%`, press Enter,
+and delete the `Chatterino2-Rust` folder.
+
 ## Features
 
 - Tabs, splits and popup windows with Chatterino's layout and hotkeys
