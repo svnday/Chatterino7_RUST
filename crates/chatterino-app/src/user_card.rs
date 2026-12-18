@@ -90,6 +90,9 @@ pub struct CardEnv<'a> {
     pub seventv_button: bool,
     /// `/misc/logsUrl`, for the Logs button (see [`logs_url`]).
     pub logs_url: &'a str,
+    /// `/appearance/messages/hideSimilar` (`MessageLayout` hides them in
+    /// every view).
+    pub hide_similar: bool,
 }
 
 /// The logs page for `user` in `channel` (Technorino's Logs button and
@@ -965,7 +968,7 @@ fn card_ui(
         messages.messages = source
             .messages
             .iter()
-            .filter(|m| is_users_message(&card.user_name, m))
+            .filter(|m| !(env.hide_similar && m.similar) && is_users_message(&card.user_name, m))
             .cloned()
             .collect();
     }
