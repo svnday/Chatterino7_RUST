@@ -59,6 +59,12 @@ impl HistorySettings {
 }
 
 enum Update {
+    /// A `/mods` or `/vips` result: `(display name, login)` pairs.
+    UserList {
+        channel: String,
+        prefix: String,
+        users: Vec<(String, String)>,
+    },
     Streams {
         batch: Vec<String>,
         streams: Vec<Stream>,
@@ -655,6 +661,30 @@ impl TwitchServices {
         });
     }
 
+    /// Like [`Self::spawn_command`], for commands that list users
+    /// (`makeListOfUsersMessage`): `Ok((prefix, users))` becomes a line of
+    /// clickable names, `Err(text)` a system message.
+    pub fn spawn_user_list<F>(&self, channel: String, work: F)
+    where
+        F: std::future::Future<Output = Result<(String, Vec<(String, String)>), String>>
+            + Send
+            + 'static,
+    {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        self.runtime.spawn(async move {
+            let update = match work.await {
+                Ok((prefix, users)) => Update::UserList {
+                    channel,
+                    prefix,
+                    users,
+                },
+                Err(text) => Update::SystemMessage { channel, text },
+            };
+            let _ = tx.send(update);
+            ctx.request_repaint();
+        });
+    }
+
     /// Runs timers and applies finished work. Call once per frame.
     pub fn poll(&mut self, state: &mut ChatState, moderation: &ModerationOptions) {
         self.refresh_eventsub(state);
@@ -779,6 +809,20 @@ impl TwitchServices {
                 reconnect,
                 result,
             } => self.apply_history(state, &channel, reconnect, result),
+            Update::UserList {
+                channel,
+                prefix,
+                users,
+            } => {
+                if let Some(channel) = state.channel_mut(&channel) {
+                    let msg = chatterino_core::moderation::list_of_users_message(
+                        &prefix,
+                        &users,
+                        &channel.user_colors,
+                    );
+                    channel.push(msg);
+                }
+            }
             Update::SystemMessage { channel, text } => {
                 if let Some(channel) = state.channel_mut(&channel) {
                     channel.push(chatterino_core::Message::system(&text));

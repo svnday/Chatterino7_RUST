@@ -19,6 +19,14 @@ pub enum ErrorKind {
     TargetBanned,
     CannotBanUser,
     TargetNotBanned,
+    // Warnings
+    CannotWarnUser,
+    // Chat settings
+    /// A duration outside Twitch's range ("must be in the range").
+    OutOfRange,
+    // Shield mode
+    /// "Requester does not have permissions" (not a moderator).
+    MissingPermission,
     // Moderators
     TargetAlreadyModded,
     TargetIsVIP,

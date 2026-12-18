@@ -218,3 +218,11 @@ pub struct Block {
     pub user_login: String,
     pub display_name: String,
 }
+
+/// `HelixShieldModeStatus`: what Update Shield Mode Status returns; only
+/// `is_active` is used.
+#[derive(Debug, Default, Clone, Deserialize)]
+pub struct ShieldModeStatus {
+    #[serde(default)]
+    pub is_active: bool,
+}
