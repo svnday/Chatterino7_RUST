@@ -331,10 +331,9 @@ fn parse_clip_args(words: &[String]) -> Result<(String, Option<i32>), ()> {
             None => (option, None),
         };
         if name == "d" || name == "duration" {
-            let value = inline.or_else(|| iter.next().cloned());
-            if let Some(value) = value {
-                duration = Some(to_int(&value).ok_or(())?);
-            }
+            // A missing value counts as set and fails `toInt`.
+            let value = inline.or_else(|| iter.next().cloned()).unwrap_or_default();
+            duration = Some(to_int(&value).ok_or(())?);
         }
         // Unknown options are dropped, like the parser does.
     }
@@ -346,21 +345,29 @@ const CLIPS_LINK: &str = "https://clips.twitch.tv/";
 /// The "Clip created!" line with its copy and edit links.
 pub fn clip_created_message(clip: &Clip) -> Message {
     let mut msg = Message::system("Clip created! Copy link to clipboard or edit it in browser.");
-    msg.words = vec![
-        Word::text("Clip"),
-        Word::text("created!"),
-        Word::Button(Box::new(Button {
-            text: "Copy link to clipboard".to_owned(),
-            color: [0, 0, 0],
-            action: WordAction::CopyToClipboard(format!("{CLIPS_LINK}{}", clip.id)),
-        })),
-        Word::text("or"),
-        Word::Button(Box::new(Button {
-            text: "edit it in browser.".to_owned(),
-            color: [0, 0, 0],
-            action: WordAction::Url(clip.edit_url.clone()),
-        })),
-    ];
+    // One link word per word, so the links wrap like `TextElement`s.
+    fn link(text: &str, action: WordAction) -> Vec<Word> {
+        text.split(' ')
+            .map(|word| {
+                Word::Button(Box::new(Button {
+                    text: word.to_owned(),
+                    color: [0, 0, 0],
+                    action: action.clone(),
+                }))
+            })
+            .collect()
+    }
+    let mut words = vec![Word::text("Clip"), Word::text("created!")];
+    words.extend(link(
+        "Copy link to clipboard",
+        WordAction::CopyToClipboard(format!("{CLIPS_LINK}{}", clip.id)),
+    ));
+    words.push(Word::text("or"));
+    words.extend(link(
+        "edit it in browser.",
+        WordAction::Url(clip.edit_url.clone()),
+    ));
+    msg.words = words;
     msg
 }
 
@@ -381,11 +388,11 @@ clip creation to subscribers, or followers of an unknown duration."
             "Failed to create a clip - the streamer has disabled clips while in this category."
                 .to_owned()
         }
-        // The C++ links "Click here to add your account again." to the
-        // accounts page.
-        ErrorKind::UserNotAuthenticated => "Failed to create a clip - you need to \
-re-authenticate. Click here to add your account again."
-            .to_owned(),
+        // The C++ adds "Click here to add your account again.", linked to
+        // the accounts page, which has no link action here yet.
+        ErrorKind::UserNotAuthenticated => {
+            "Failed to create a clip - you need to re-authenticate.".to_owned()
+        }
         _ => format!("Failed to create a clip: {}", error.message),
     }
 }
@@ -545,6 +552,10 @@ pub fn set_title(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         return String::new();
     };
     let title = ctx.words[1..].join(" ");
+    if title.is_empty() {
+        // `updateChannel` sends nothing and calls back nothing.
+        return String::new();
+    }
     let helix = app.helix.clone();
     app.services.spawn_command(ctx.channel.clone(), async move {
         Some(match helix.update_channel(&room_id, "", "", &title).await {
@@ -565,11 +576,10 @@ pub fn set_game(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         let Ok(games) = helix.search_games(&name).await else {
             return Some("Failed to look up game.".to_owned());
         };
-        // The last exact (case-insensitive) match, else the first result.
+        // The first exact (case-insensitive) match, else the first result.
         let lower = name.to_lowercase();
         let Some(game) = games
             .iter()
-            .rev()
             .find(|g| g.name.to_lowercase() == lower)
             .or_else(|| games.first())
         else {
@@ -618,6 +628,7 @@ mod tests {
             "options after the title are part of it"
         );
         assert_eq!(parse_clip_args(&words("/clip -d abc")), Err(()));
+        assert_eq!(parse_clip_args(&words("/clip -d")), Err(()));
     }
 
     #[test]
@@ -662,11 +673,19 @@ mod tests {
                 _ => None,
             })
             .collect();
+        let copy = WordAction::CopyToClipboard("https://clips.twitch.tv/Slug".to_owned());
+        let edit = WordAction::Url("https://edit".to_owned());
         assert_eq!(
             actions,
             [
-                WordAction::CopyToClipboard("https://clips.twitch.tv/Slug".to_owned()),
-                WordAction::Url("https://edit".to_owned()),
+                copy.clone(),
+                copy.clone(),
+                copy.clone(),
+                copy,
+                edit.clone(),
+                edit.clone(),
+                edit.clone(),
+                edit,
             ]
         );
     }
