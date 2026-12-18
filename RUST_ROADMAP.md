@@ -1,9 +1,10 @@
 # Chatterino in Rust: roadmap
 
-This repository is being rebuilt in Rust. The original C++/Qt source stays in
-`src/` as the reference implementation until the Rust version reaches parity,
-then it will be removed. The Rust code lives in the Cargo workspace at the repo
-root (`Cargo.toml`, `crates/`).
+This repository was rebuilt in Rust. The original C++/Qt source (chatterino7)
+was the reference implementation until the Rust version reached parity, and
+was then removed from the tree; it stays in git history (commit `c24d898`
+has it). The Rust code lives in the Cargo workspace at the repo root
+(`Cargo.toml`, `crates/`).
 
 **This is a port, not a reimagining.** Every feature is built by first reading
 the C++ files that implement it and reproducing their behavior. `PARITY.md`

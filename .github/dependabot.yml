@@ -8,12 +8,9 @@ updates:
       - "ci"
     cooldown:
       default-days: 7
-  - package-ecosystem: "gitsubmodule"
+  - package-ecosystem: "cargo"
     directory: "/"
     schedule:
-      interval: "daily"
-    labels:
-      - "ci"
-      - "submodules"
+      interval: "weekly"
     cooldown:
       default-days: 7
