@@ -247,6 +247,7 @@ impl Channel {
     /// first").
     pub(crate) fn add_reward_header(&self, msg: &mut Message) {
         let Some(reward) = msg
+            .rare
             .reward_id
             .as_deref()
             .and_then(|id| self.channel_point_rewards.get(id))
@@ -255,18 +256,18 @@ impl Channel {
         };
         let mut header = reward.header().0;
         // Technorino's abnormal nonce line stays, after the reward.
-        if let Some(old) = msg.header.take()
+        if let Some(old) = msg.rare.header.clone()
             && old.kind == HeaderKind::AbnormalNonce
         {
             header.words.push(Word::LineBreak);
             header.words.extend(old.words);
         }
-        msg.header = Some(Box::new(header));
+        msg.set_header(Some(header));
     }
 
     /// `addQueuedRedemption`: `msg` waits for its reward.
     pub(crate) fn queue_redemption(&mut self, msg: &Message) {
-        let (Some(reward_id), Some(message_id)) = (&msg.reward_id, &msg.id) else {
+        let (Some(reward_id), Some(message_id)) = (&msg.rare.reward_id, &msg.id) else {
             return;
         };
         if self.channel_point_rewards.contains_key(&**reward_id) {
@@ -328,7 +329,7 @@ impl Channel {
             let Some(index) = self
                 .messages
                 .iter()
-                .rposition(|m| m.id.as_deref() == Some(queued.message_id.as_str()))
+                .rposition(|m| m.has_id(&queued.message_id))
             else {
                 // message gone
                 continue;
@@ -365,14 +366,14 @@ fn redemption_message(
     msg.channel = intern::str(channel);
     msg.no_notification = false;
     if !reward.user_login.is_empty() {
-        msg.sender_login = Some(intern::str(&reward.user_login));
-        msg.display_name = intern::str(&reward.user_display_name);
+        msg.sender = intern::sender(
+            Some(&reward.user_login),
+            &reward.user_display_name,
+            (!reward.user_id.is_empty()).then_some(reward.user_id.as_str()),
+        );
     }
-    if !reward.user_id.is_empty() {
-        msg.user_id = Some(intern::str(&reward.user_id));
-    }
-    msg.reward_id = Some(reward.id.as_str().into());
-    msg.header = Some(Box::new(header));
+    msg.rare_mut().reward_id = Some(reward.id.as_str().into());
+    msg.set_header(Some(header));
     let traits = crate::highlights::MessageTraits {
         redeemed: true,
         ..Default::default()
@@ -458,9 +459,9 @@ mod tests {
         let mut msg = Message::system("my redeemed text");
         msg.kind = MessageKind::Chat;
         msg.id = Some("m1".into());
-        msg.reward_id = Some("r-say".into());
+        msg.rare_mut().reward_id = Some("r-say".into());
         channel.add_reward_header(&mut msg);
-        assert!(msg.header.is_none());
+        assert!(msg.rare.header.is_none());
         channel.queue_redemption(&msg);
         channel.push(msg);
         let seq = channel.messages[0].seq;
@@ -471,7 +472,7 @@ mod tests {
         channel.add_channel_point_reward(input.clone(), &highlighter, &mut Vec::new());
         let msg = &channel.messages[0];
         assert_ne!(msg.seq, seq, "replaced, so views lay it out again");
-        let header = msg.header.as_ref().expect("reward header");
+        let header = msg.rare.header.as_ref().expect("reward header");
         assert_eq!(header.kind, HeaderKind::ChannelPointReward);
         assert_eq!(header.reward.as_ref().unwrap().title, "Say something");
         assert!(channel.waiting_redemptions.is_empty());

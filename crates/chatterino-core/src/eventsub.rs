@@ -167,8 +167,8 @@ pub fn clear_chat_message(actor: &str, count: u32, time: DateTime<Local>) -> Mes
     msg.clear_chat = true;
     msg.moderation_action = true;
     msg.pubsub = true;
-    msg.count = count;
-    msg.timeout_user = Some(actor.to_owned().into());
+    msg.set_count(count);
+    msg.set_timeout_user(Some(actor));
     msg
 }
 
@@ -251,7 +251,7 @@ pub fn moderate(
             msg.timeout = true;
             msg.moderation_action = true;
             msg.pubsub = true;
-            msg.timeout_user = Some(target_login.into());
+            msg.set_timeout_user(Some(&target_login));
             return ModerateOutcome::Timeout(msg);
         }
         _ => {}
@@ -442,7 +442,7 @@ pub fn moderate(
     msg.untimeout = untimeout;
     msg.pubsub = untimeout;
     if !target_login.is_empty() && action != "raid" && action != "unraid" {
-        msg.timeout_user = Some(target_login.into());
+        msg.set_timeout_user(Some(&target_login));
     }
     ModerateOutcome::Message(msg)
 }
@@ -481,8 +481,8 @@ pub fn user_message_notice(kind: &str, event: &Value, time: DateTime<Utc>) -> Op
     let mut msg = system(text, time.with_timezone(&Local));
     msg.kind = crate::MessageKind::Chat;
     msg.id = Some(format!("automod_{}", str_of(event, "message_id")).into());
-    msg.sender_login = Some("automod".to_owned().into());
-    msg.display_name = "AutoMod".to_owned().into();
+    msg.set_sender_login(Some("automod"));
+    msg.set_display_name("AutoMod");
     // QColor(0, 0, 255), shown as the name.
     msg.name_color = [0, 0, 255];
     msg.channel = str_of(event, "broadcaster_user_login").to_owned().into();
@@ -561,7 +561,7 @@ fn localized_display_name(login: &str, name: &str) -> String {
 fn automod_style(name: &str, text: &str, time: DateTime<Local>) -> Message {
     let mut msg = system(text, time);
     msg.kind = crate::MessageKind::Chat;
-    msg.display_name = name.to_owned().into();
+    msg.set_display_name(name);
     // QColor(0, 0, 255)
     msg.name_color = [0, 0, 255];
     msg.words.clear();
@@ -617,7 +617,7 @@ pub fn automod_hold_message(
     );
     msg.id = Some(format!("automod_{id}").into());
     msg.channel = str_of(event, "broadcaster_user_login").to_owned().into();
-    msg.sender_login = Some(login.to_owned().into());
+    msg.set_sender_login(Some(login));
     msg.moderation_action = true;
     msg.pubsub = true;
     msg.words.extend(text_words(&header));
@@ -674,8 +674,9 @@ pub fn suspicious_user_message(
         time,
     );
     msg.channel = str_of(event, "broadcaster_user_login").to_owned().into();
-    msg.sender_login = Some(login.clone().into());
+    msg.set_sender_login(Some(&login));
     msg.pubsub = true;
+    msg.traits.restricted = true;
     msg.words.extend(text_words(&header));
     let channel = msg.channel.clone();
     held_message_tail(&mut msg, &channel, time, &name, &login, text, colors);
@@ -770,11 +771,7 @@ impl crate::ChatState {
 impl Channel {
     /// `Channel::disableMessage`.
     pub fn disable_message(&mut self, id: &str) {
-        if let Some(msg) = self
-            .messages
-            .iter_mut()
-            .find(|m| m.id.as_deref() == Some(id))
-        {
+        if let Some(msg) = self.messages.iter_mut().find(|m| m.has_id(id)) {
             Arc::make_mut(msg).disabled = true;
         }
     }
@@ -1042,7 +1039,7 @@ mod tests {
         let mut channel = Channel::new("pajlada");
         let mut chat = Message::system("hi");
         chat.kind = crate::MessageKind::Chat;
-        chat.sender_login = Some("weeb123".into());
+        chat.set_sender_login(Some("weeb123"));
         channel.push(chat);
         let irc = crate::moderation::timeout_message("weeb123", Some(600), Local::now());
         channel.add_or_replace_timeout(irc, Default::default());
@@ -1105,8 +1102,8 @@ mod tests {
             held.text,
             "Hey! Your message is being checked by mods and has not been sent.".into()
         );
-        assert_eq!(held.display_name, "AutoMod".into());
-        assert_eq!(held.id.as_deref(), Some("automod_abc"));
+        assert_eq!(held.sender.display_name, "AutoMod".into());
+        assert!(held.has_id("automod_abc"));
         let update = user_message_notice("channel.chat.user_message_update", &e, now()).unwrap();
         assert_eq!(update.text, "Mods have denied your message.".into());
     }
@@ -1170,8 +1167,8 @@ mod tests {
             msg.text,
             "AutoMod: Held a message for reason: swearing level 4. Allow will post it in chat. Allow Deny weeb123(Weeb): bad Word here BAD".into()
         );
-        assert_eq!(msg.display_name, "AutoMod".into());
-        assert_eq!(msg.id.as_deref(), Some("automod_m1"));
+        assert_eq!(msg.sender.display_name, "AutoMod".into());
+        assert!(msg.has_id("automod_m1"));
         assert!(msg.words.contains(&Word::Button(Box::new(Button {
             text: "Allow".into(),
             color: [0, 255, 0],
@@ -1218,7 +1215,8 @@ mod tests {
             msg.text,
             "Suspicious User: Restricted. Detected as likely ban evader. Banned in 2 shared channels Sus: hi there".into()
         );
-        assert_eq!(msg.display_name, "Suspicious User".into());
+        assert_eq!(msg.sender.display_name, "Suspicious User".into());
+        assert!(msg.traits.restricted);
         let mut monitored = e.clone();
         monitored["low_trust_status"] = "active_monitoring".into();
         assert!(suspicious_user_message(&monitored, now(), &HashMap::new()).is_none());

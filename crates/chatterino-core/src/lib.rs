@@ -29,6 +29,7 @@ pub mod live_emotes;
 pub mod logging;
 pub mod markdown;
 mod message;
+mod message_id;
 pub mod message_json;
 pub mod message_view;
 pub mod moderation;
@@ -50,6 +51,7 @@ pub mod send;
 pub mod similarity;
 pub mod split_header;
 pub mod split_menu;
+pub mod streamer_mode;
 pub mod tab_groups;
 pub mod tab_highlight;
 pub mod tab_history;
@@ -72,7 +74,8 @@ use highlights::{
 };
 use ignores::{IgnoreParams, IgnoreSettings};
 
-pub use message::{Header, HeaderKind, Message, MessageKind, Rgb};
+pub use message::{Header, HeaderKind, Message, MessageKind, Rare, RareParts, Rgb, Sender};
+pub use message_id::{IdText, MessageId};
 pub use words::{Button, EmoteSets, Layers, Mention, Word, WordAction};
 
 /// The sequence number of a channel's first live message.
@@ -196,7 +199,7 @@ impl Highlighter<'_> {
         alerts: &mut Vec<HighlightAlert>,
     ) {
         msg.traits = traits;
-        let login = msg.sender_login.clone().unwrap_or_default();
+        let login = msg.sender.login.clone().unwrap_or_default();
         let filter_msg = msg.clone();
         let filter_context = filters::MessageContext {
             message: &filter_msg,
@@ -214,7 +217,7 @@ impl Highlighter<'_> {
             return;
         };
         msg.highlighted = true;
-        msg.highlight_color = result.color;
+        msg.set_highlight_color(result.color);
         msg.show_in_mentions = result.show_in_mentions;
         // MessageBuilder::triggerHighlights
         if result.alert || result.sound.is_some() {
@@ -406,7 +409,7 @@ impl Channel {
             && message.client == client_detection::Client::Abnormal
             && let Some(nonce) = &m.client_nonce
         {
-            message.header = Some(Box::new(client_detection::abnormal_nonce_header(nonce)));
+            message.set_header(Some(client_detection::abnormal_nonce_header(nonce)));
         }
         message
     }
@@ -433,8 +436,8 @@ impl Channel {
     pub fn push_unlogged(&mut self, mut message: Message) {
         if message.kind == MessageKind::Chat
             && !message.moderation_action
-            && let Some(login) = &message.sender_login
-            && message.whisper_to.is_none()
+            && let Some(login) = &message.sender.login
+            && message.rare.whisper_to.is_none()
         {
             self.user_colors
                 .insert(login.to_string(), message.name_color);
@@ -509,11 +512,7 @@ impl Channel {
     fn reply_thread(&mut self, m: &ChatMessage, h: &Highlighter<'_>) -> Option<String> {
         let id = m.reply_parent.as_ref()?.thread_id.clone()?;
         if !self.threads.contains_key(&id) {
-            let root = self
-                .messages
-                .iter()
-                .rev()
-                .find(|r| r.id.as_deref() == Some(&id))?;
+            let root = self.messages.iter().rev().find(|r| r.has_id(&id))?;
             self.threads
                 .insert(id.clone(), threads::MessageThread::new(root.clone()));
         }
@@ -540,7 +539,7 @@ impl Channel {
                 self.messages
                     .iter()
                     .rev()
-                    .find(|r| r.id.as_deref() == Some(p.message_id.as_str()))
+                    .find(|r| r.has_id(p.message_id.as_str()))
                     .map(|r| &**r)
             };
             let shown = parent.unwrap_or(&thread.root);
@@ -608,7 +607,7 @@ impl Channel {
         for m in &self.messages {
             if let Some(id) = m.reply.as_ref().and_then(|r| r.thread.as_deref())
                 && !self.threads.contains_key(id)
-                && let Some(root) = self.messages.iter().find(|r| r.id.as_deref() == Some(id))
+                && let Some(root) = self.messages.iter().find(|r| r.has_id(id))
             {
                 found.push(root.clone());
             }
@@ -864,9 +863,10 @@ impl Channel {
         msg.no_notification = !line.notify;
         msg.words = usernotice::words_with_users(line.text, line.users);
         msg.channel = self.name.clone().into();
-        msg.sender_login = line.sender.filter(|s| !s.is_empty()).map(intern::str);
-        if msg.sender_login.is_some() {
-            msg.user_id = n.raw.tags.get("user-id").map(intern::str);
+        let login = line.sender.filter(|s| !s.is_empty());
+        msg.set_sender_login(login);
+        if login.is_some() {
+            msg.set_user_id(n.raw.tags.get("user-id"));
         }
         let mut sys_alerts = Vec::new();
         highlighter.apply(
@@ -894,10 +894,10 @@ impl Channel {
     ) {
         let m = &process_ignores(highlighter.ignores, m);
         let mut msg = self.build_chat(m);
-        msg.external_badges = self.external_badges(&msg).into();
+        msg.set_external_badges(self.external_badges(&msg));
         // Keeps an abnormal nonce line when the notice has no header.
-        if let Some(header) = header {
-            msg.header = Some(Box::new(header));
+        if header.is_some() {
+            msg.set_header(header);
         }
         let mut traits = traits;
         traits.first_message = m.first_message;
@@ -953,7 +953,7 @@ impl Channel {
                 let m = &m;
                 let thread = self.reply_thread(m, highlighter);
                 let mut msg = self.build_chat(m);
-                msg.external_badges = self.external_badges(&msg).into();
+                msg.set_external_badges(self.external_badges(&msg));
                 // The reward comes first, or the message waits for it.
                 self.add_reward_header(&mut msg);
                 self.queue_redemption(&msg);
@@ -1498,7 +1498,7 @@ fn badges_for(
     msg: &Message,
     channel: Option<&FfzChannelBadges>,
 ) -> Vec<Arc<ExternalBadge>> {
-    let user_id = msg.user_id.as_deref().unwrap_or_default();
+    let user_id = msg.sender.user_id.as_deref().unwrap_or_default();
     let mut out = match badges.read() {
         Ok(b) => b.for_user(user_id, channel),
         Err(_) => Vec::new(),
@@ -1615,7 +1615,7 @@ impl ChatState {
         };
         let mut msg = Message::from_chat(&chat, &EmoteSets::default(), &self.global_emotes);
         msg.channel = WHISPERS_CHANNEL.to_owned().into();
-        msg.whisper_to = Some(target.into());
+        msg.set_whisper_to(Some(target));
         if self.inline_whispers {
             for channel in self.channels.iter_mut().filter(|c| !c.is_special()) {
                 channel.push_unlogged(msg.clone());
@@ -1636,9 +1636,9 @@ impl ChatState {
         let m = &process_ignores(&self.ignores, m);
         let mut msg = Message::from_chat(m, &EmoteSets::default(), &self.global_emotes);
         // makeIrcMessage without a Twitch channel: no channel FFZ badges.
-        msg.external_badges = badges_for(&self.badges, &msg, None).into();
+        msg.set_external_badges(badges_for(&self.badges, &msg, None));
         msg.channel = WHISPERS_CHANNEL.to_owned().into();
-        msg.whisper_to = Some(m.channel.clone().into());
+        msg.set_whisper_to(Some(&m.channel));
         self.last_user_that_whispered_me = Some(m.sender_login.clone());
         // addWhisperUser: the whispers channel completes this user.
         if !m.sender_login.is_empty() {
@@ -1752,6 +1752,7 @@ mod tests {
             .set_chatterino(Default::default());
         let messages = &state.channel("chan").unwrap().messages;
         let sources: Vec<_> = messages[0]
+            .rare
             .external_badges
             .iter()
             .map(|b| b.source)
@@ -1761,7 +1762,7 @@ mod tests {
             [BadgeSource::Chatterino, BadgeSource::FfzModerator]
         );
         assert_eq!(messages[0].external_badge_names(), ["chatterino:Dev"]);
-        assert!(messages[1].external_badges.is_empty());
+        assert!(messages[1].rare.external_badges.is_empty());
     }
 
     #[test]
@@ -1816,12 +1817,12 @@ mod tests {
         let m = &channel.messages[0];
         assert_eq!(m.kind, MessageKind::Chat);
         assert_eq!(m.text, "hype".into());
-        let header = m.header.as_ref().unwrap();
+        let header = m.rare.header.as_ref().unwrap();
         assert_eq!(header.kind, HeaderKind::Subscription);
         assert!(matches!(&header.words[0], Word::Mention(b) if b.login == "bob"));
         // The Subscriptions highlight colors it.
         let purple = Some(highlights::Rgba::new(196, 102, 255, 100));
-        assert_eq!(m.highlight_color, purple);
+        assert_eq!(m.rare.highlight_color, purple);
         assert!(state.mentions.messages.is_empty());
     }
 
@@ -1833,7 +1834,7 @@ mod tests {
         let channel = state.channel("chan").unwrap();
         assert_eq!(channel.messages.len(), 1);
         assert_eq!(channel.messages[0].kind, MessageKind::System);
-        assert!(channel.messages[0].header.is_none());
+        assert!(channel.messages[0].rare.header.is_none());
     }
 
     #[test]
@@ -1843,7 +1844,7 @@ mod tests {
         ]);
         let m = &state.channel("chan").unwrap().messages[0];
         assert_eq!(m.text, "hype".into());
-        assert!(m.header.is_none());
+        assert!(m.rare.header.is_none());
     }
 
     #[test]
@@ -1854,7 +1855,10 @@ mod tests {
         let channel = state.channel("chan").unwrap();
         assert_eq!(channel.messages.len(), 1);
         let m = &channel.messages[0];
-        assert_eq!(m.header.as_ref().unwrap().kind, HeaderKind::Announcement);
+        assert_eq!(
+            m.rare.header.as_ref().unwrap().kind,
+            HeaderKind::Announcement
+        );
         assert!(m.traits.announcement);
     }
 
@@ -1976,8 +1980,8 @@ mod tests {
         );
         state.add_sent_whisper("me", "@Bob", "bob", "psst Kappa");
         let w = &state.whispers.messages[0];
-        assert_eq!(w.whisper_to.as_deref(), Some("@Bob"));
-        assert_eq!(w.display_name.as_ref(), "me");
+        assert_eq!(w.rare.whisper_to.as_deref(), Some("@Bob"));
+        assert_eq!(w.sender.display_name.as_ref(), "me");
         assert_eq!(w.emotes.len(), 1, "own Twitch emote: {:?}", w.emotes);
         assert_eq!((w.emotes[0].start, w.emotes[0].end), (5, 9));
         assert!(state.whispers.chatters.contains("bob"));
@@ -2000,7 +2004,7 @@ mod tests {
         )));
         let w = &state.whispers.messages[0];
         assert_eq!(w.text, "psst".into());
-        assert_eq!(w.whisper_to.as_deref(), Some("me"));
+        assert_eq!(w.rare.whisper_to.as_deref(), Some("me"));
         assert_eq!(state.last_user_that_whispered_me.as_deref(), Some("bob"));
         assert!(state.whispers.chatters.contains("bob"), "addWhisperUser");
         assert!(w.highlighted, "the Whispers highlight");

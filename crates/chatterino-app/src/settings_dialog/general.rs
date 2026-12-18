@@ -1356,6 +1356,11 @@ pub fn layout() -> Vec<Item> {
             "Technorino: show **bold**, *italic*, ~~strikethrough~~ and `code` in new messages.",
         ),
     );
+    l.add(
+        Widget::checkbox("Fake messages as webchat", &keys::FAKE_WEB_CHAT).tooltip(
+            "Technorino: your messages carry a random client-nonce tag, like the ones sent from the Twitch website.",
+        ),
+    );
     l.add(Widget::checkbox(
         "Show username autocompletion popup menu",
         &keys::SHOW_USERNAME_COMPLETION_MENU,

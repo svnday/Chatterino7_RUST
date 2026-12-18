@@ -222,17 +222,23 @@ impl Default for ReplyViewOptions {
 }
 
 /// Messages laid out as nothing (`MessageLayout::actuallyLayout`):
-/// `hideModerated` (timed out or deleted) and `hideModerationActions`
-/// (timeout, ban, deletion and clear lines).
+/// `hideModerated` (timed out or deleted), `hideModerationActions` or
+/// streamer mode's "Hide moderation actions" (timeout, ban, deletion and
+/// clear lines) and streamer mode's "Hide restricted users' messages".
+/// Every view (splits, search, user cards, reply threads) uses them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HiddenMessages {
     pub moderated: bool,
     pub moderation_actions: bool,
+    /// `MessageFlag::RestrictedMessage`.
+    pub restricted: bool,
 }
 
 impl HiddenMessages {
     fn hides(self, msg: &Message) -> bool {
-        (self.moderated && msg.disabled) || (self.moderation_actions && msg.moderation_action)
+        (self.moderated && msg.disabled)
+            || (self.moderation_actions && msg.moderation_action)
+            || (self.restricted && msg.traits.restricted)
     }
 }
 
@@ -1062,7 +1068,7 @@ impl ChatView {
                         .messages
                         .iter()
                         .rev()
-                        .find(|m| m.id.as_deref() == Some(id.as_str()))
+                        .find(|m| m.has_id(id))
                         .and_then(|m| view.index.find(m.seq));
                     let goal = target.and_then(|i| {
                         message_view::reveal_start(
@@ -1311,7 +1317,7 @@ impl ChatView {
                         );
                     }
                     // Outline the reply target (`ChannelView::paintEvent`).
-                    if reply_target.is_some() && msg.id.as_deref() == reply_target {
+                    if reply_target.is_some_and(|id| msg.has_id(id)) {
                         painter.rect_stroke(
                             Rect::from_min_size(origin, vec2(width, layout.height)).shrink(1.0),
                             0.0,
@@ -1427,8 +1433,12 @@ impl ChatView {
                                 actions.push(ChatAction::ModerationAction {
                                     action,
                                     channel: source_channel(),
-                                    login: msg.sender_login.as_deref().unwrap_or("").to_owned(),
-                                    message_id: msg.id.as_deref().unwrap_or("").to_owned(),
+                                    login: msg.sender_login().unwrap_or("").to_owned(),
+                                    message_id: msg
+                                        .id
+                                        .as_ref()
+                                        .map(ToString::to_string)
+                                        .unwrap_or_default(),
                                     text: msg.text.to_string(),
                                 });
                             }
@@ -1610,10 +1620,14 @@ fn context_menu(
 
     // addHiddenContextMenuItems
     if target.shift {
-        if let Some(id) = msg.id.as_deref().filter(|id| !id.is_empty())
+        if let Some(id) = msg
+            .id
+            .as_ref()
+            .map(|id| id.text())
+            .filter(|id| !id.is_empty())
             && ui.button("Copy message ID").clicked()
         {
-            copy(ui, id);
+            copy(ui, &id);
         }
         if ui.button("Copy message JSON").clicked() {
             copy(ui, &msg.to_json_string());
@@ -1947,7 +1961,8 @@ fn username_right_click(
     modifiers: egui::Modifiers,
 ) -> Option<ChatAction> {
     let own = msg.filter(|m| {
-        m.sender_login
+        m.sender
+            .login
             .as_deref()
             .is_some_and(|login| login.eq_ignore_ascii_case(&user))
     });
@@ -2611,7 +2626,7 @@ impl LayoutCtx<'_> {
             lines.part = Part::Body;
         }
         // The sub, announcement or watch streak header and its line break.
-        if let Some(header) = &msg.header
+        if let Some(header) = &msg.rare.header
             && self.headers.shows(header.kind)
         {
             self.notice_header(&mut lines, msg, header);
@@ -2626,7 +2641,7 @@ impl LayoutCtx<'_> {
         // TimestampElement draws in the system color.
         let timestamp = self.fonts.timestamp.clone();
         lines.part = Part::Meta;
-        if !reward_only(msg) {
+        if !msg.is_redemption_line() {
             self.text_with_link(&mut lines, &time, colors.system, true, None, &timestamp);
         }
         lines.part = Part::Body;
@@ -2670,22 +2685,40 @@ impl LayoutCtx<'_> {
             let bold = self.fonts.bold.clone();
             // appendUsername: the link holds the display name, or the
             // login when the display name is localized.
-            let user = match &msg.sender_login {
-                Some(login) if !msg.display_name.eq_ignore_ascii_case(login) => login.clone(),
-                _ => msg.display_name.clone(),
+            let user = match &msg.sender.login {
+                Some(login) if !msg.sender.display_name.eq_ignore_ascii_case(login) => {
+                    login.clone()
+                }
+                _ => msg.sender.display_name.clone(),
             };
-            if let Some(to) = &msg.whisper_to {
+            if let Some(to) = &msg.rare.whisper_to {
                 // appendUsername for a received whisper: `sender -> me:`,
                 // the sender linked as Link::UserWhisper.
-                let link = Some(ElementLink::UserWhisper(msg.display_name.to_string()));
-                self.text_with_link(&mut lines, &msg.display_name, name_color, true, link, &bold);
+                let link = Some(ElementLink::UserWhisper(
+                    msg.sender.display_name.to_string(),
+                ));
+                self.text_with_link(
+                    &mut lines,
+                    &msg.sender.display_name,
+                    name_color,
+                    true,
+                    link,
+                    &bold,
+                );
                 self.text(&mut lines, "->", colors.system, true);
                 self.text_with_link(&mut lines, &format!("{to}:"), text_color, true, None, &bold);
             } else if msg.is_action {
                 let link = Some(ElementLink::UserInfo(user.to_string()));
-                self.text_with_link(&mut lines, &msg.display_name, name_color, true, link, &bold);
+                self.text_with_link(
+                    &mut lines,
+                    &msg.sender.display_name,
+                    name_color,
+                    true,
+                    link,
+                    &bold,
+                );
             } else {
-                let name = format!("{}:", msg.display_name);
+                let name = format!("{}:", msg.sender.display_name);
                 let link = Some(ElementLink::UserInfo(user.to_string()));
                 self.text_with_link(&mut lines, &name, name_color, true, link, &bold);
             }
@@ -2702,7 +2735,7 @@ impl LayoutCtx<'_> {
             }
             // The reply button, not on whispers, announcements or subs.
             if self.reply_button
-                && msg.whisper_to.is_none()
+                && msg.rare.whisper_to.is_none()
                 && !msg.traits.announcement
                 && !msg.traits.subscription
                 && let Some(id) = &msg.id
@@ -2727,6 +2760,7 @@ impl LayoutCtx<'_> {
             state: (msg.disabled, msg.deleted),
             height: lines.y + MARGIN_Y,
             highlight: msg
+                .rare
                 .highlight_color
                 .filter(|_| msg.highlighted && !self.ignore_highlights)
                 .map(rgba),
@@ -2799,7 +2833,7 @@ impl LayoutCtx<'_> {
             }
         }
         // A redemption without a chat message is just its header.
-        if !reward_only(msg) {
+        if !msg.is_redemption_line() {
             lines.break_line();
         }
         lines.part = Part::Body;
@@ -2847,7 +2881,7 @@ impl LayoutCtx<'_> {
                 _ => None,
             };
             if let Some(source) = custom
-                && let Some(b) = msg.external_badges.iter().find(|b| b.source == source)
+                && let Some(b) = msg.rare.external_badges.iter().find(|b| b.source == source)
             {
                 self.external_badge(lines, b, dim);
                 continue;
@@ -2879,7 +2913,7 @@ impl LayoutCtx<'_> {
         }
         // appendChatterinoBadges, appendFfzBadges, appendBttvBadges,
         // appendSeventvBadges.
-        for b in &msg.external_badges {
+        for b in &msg.rare.external_badges {
             if opts.shows_external(b.source) {
                 self.external_badge(lines, b, dim);
             }
@@ -3092,17 +3126,6 @@ impl LayoutCtx<'_> {
             }
         }
     }
-}
-
-/// A channel point redemption without user input
-/// (`makeChannelPointRewardMessage`): only its reward header.
-fn reward_only(msg: &Message) -> bool {
-    msg.kind == MessageKind::System
-        && msg.words.is_empty()
-        && msg
-            .header
-            .as_ref()
-            .is_some_and(|h| h.kind == HeaderKind::ChannelPointReward)
 }
 
 /// Whether `modifier` and no other is held (Qt compares

@@ -308,7 +308,7 @@ impl Channel {
             self.add_messages_at_start(messages);
             return;
         }
-        let existing: HashSet<Box<str>> = self
+        let existing: HashSet<crate::MessageId> = self
             .messages
             .iter()
             .filter(|m| m.kind != MessageKind::System)

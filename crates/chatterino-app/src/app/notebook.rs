@@ -101,6 +101,8 @@ enum Event {
     Move(u64, usize),
     Add,
     Settings,
+    /// The streamer mode icon opens its settings page.
+    StreamerModeSettings,
 }
 
 /// What a tab shows, gathered before drawing.
@@ -358,6 +360,12 @@ impl ChatterinoApp {
         if show_settings {
             buttons.push(TAB_HEIGHT);
         }
+        // SplitNotebook's streamer mode icon, shown while streamer mode is
+        // on (`updateStreamerModeIcon`).
+        let show_streamer = main && crate::streamer_mode::is_active(&self.settings);
+        if show_streamer {
+            buttons.push(TAB_HEIGHT);
+        }
         let layout = nl::layout(&nl::LayoutInput {
             location,
             width: area.width(),
@@ -427,6 +435,20 @@ impl ChatterinoApp {
                 events.push(Event::Settings);
             }
             response.context_menu(|ui| notebook_menu_ui(ui, &menu, &mut events));
+        }
+        if show_streamer && let Some(rect) = button_rects.next() {
+            let response = ui
+                .put(
+                    rect,
+                    egui::Button::image(egui::include_image!(
+                        "../../../../resources/buttons/streamerModeEnabledDark.svg"
+                    ))
+                    .frame(false),
+                )
+                .on_hover_text("Streamer Mode");
+            if response.clicked() {
+                events.push(Event::StreamerModeSettings);
+            }
         }
 
         for (((item, tab), rect), galley) in items.iter().zip(&layout.tabs).zip(galleys) {
@@ -782,6 +804,7 @@ impl ChatterinoApp {
             }
             Event::Add => self.new_tab(),
             Event::Settings => self.open_settings(Preference::None),
+            Event::StreamerModeSettings => self.open_settings(Preference::StreamerMode),
         }
     }
 

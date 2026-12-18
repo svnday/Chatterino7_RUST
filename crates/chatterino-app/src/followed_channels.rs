@@ -27,10 +27,11 @@ pub enum FollowedAction {
     OpenTab(String),
 }
 
-/// A finished request, tagged with the user it was made for.
+/// A finished request, tagged with the request generation of its kind; a
+/// newer request (a refresh, an account switch) makes older answers stale.
 enum Loaded {
-    Streams(String, Result<Vec<Stream>, String>),
-    Channels(String, Result<Vec<FollowedChannel>, String>),
+    Streams(u64, Result<Vec<Stream>, String>),
+    Channels(u64, Result<Vec<FollowedChannel>, String>),
 }
 
 pub struct FollowedChannelsWindow {
@@ -48,6 +49,9 @@ pub struct FollowedChannelsWindow {
     channels_error: Option<String>,
     loading_streams: bool,
     loading_channels: bool,
+    /// The generation of the latest streams / channels request.
+    streams_generation: u64,
+    channels_generation: u64,
     streams_at: Option<Instant>,
     channels_at: Option<Instant>,
     selected: Option<String>,
@@ -73,6 +77,8 @@ impl Default for FollowedChannelsWindow {
             channels_error: None,
             loading_streams: false,
             loading_channels: false,
+            streams_generation: 0,
+            channels_generation: 0,
             streams_at: None,
             channels_at: None,
             selected: None,
@@ -90,22 +96,18 @@ pub struct Env<'a> {
     pub user_id: Option<&'a str>,
     /// `customURIScheme`; empty hides "Open in custom player".
     pub custom_scheme: &'a str,
+    /// Streamer mode is on and `/streamerMode/hideViewerCountAndDuration`
+    /// is set: the viewer and uptime cells stay empty.
+    pub hide_viewer_count_and_duration: bool,
 }
 
 impl FollowedChannelsWindow {
-    /// `Window::addShortcuts` `openFollowedChannels`: shows the window, or
-    /// closes it if it is already open.
-    pub fn toggle(&mut self) {
-        self.open = !self.open;
-        self.focus_search = self.open;
-    }
-
-    /// `Window::showFollowedChannels`: opens the window (the split menu's
-    /// "Followed channels").
-    pub fn show_window(&mut self) {
-        if !self.open {
-            self.toggle();
-        }
+    /// `Window::showFollowedChannels`, behind both the `openFollowedChannels`
+    /// hotkey and the split menu's "Followed channels": shows and raises the
+    /// window (focusing its search box), never closes it.
+    pub fn open(&mut self) {
+        self.open = true;
+        self.focus_search = true;
     }
 
     /// `FollowedChannelsWindow::load`: forgets everything and fetches both
@@ -117,6 +119,9 @@ impl FollowedChannelsWindow {
         self.channels_error = None;
         self.loading_streams = false;
         self.loading_channels = false;
+        // Answers to requests made before this load are stale.
+        self.streams_generation += 1;
+        self.channels_generation += 1;
         self.streams_at = None;
         self.channels_at = None;
         self.user_id = env.user_id.map(str::to_owned);
@@ -129,6 +134,8 @@ impl FollowedChannelsWindow {
     fn load_streams(&mut self, env: &Env, ctx: &egui::Context, user: &str) {
         self.loading_streams = true;
         self.streams_at = Some(Instant::now());
+        self.streams_generation += 1;
+        let generation = self.streams_generation;
         let (helix, tx, ctx, user) = (
             env.helix.clone(),
             self.tx.clone(),
@@ -140,7 +147,7 @@ impl FollowedChannelsWindow {
                 .get_followed_streams(&user)
                 .await
                 .map_err(|e| e.message);
-            let _ = tx.send(Loaded::Streams(user, result));
+            let _ = tx.send(Loaded::Streams(generation, result));
             ctx.request_repaint();
         });
     }
@@ -148,6 +155,8 @@ impl FollowedChannelsWindow {
     fn load_channels(&mut self, env: &Env, ctx: &egui::Context, user: &str) {
         self.loading_channels = true;
         self.channels_at = Some(Instant::now());
+        self.channels_generation += 1;
+        let generation = self.channels_generation;
         let (helix, tx, ctx, user) = (
             env.helix.clone(),
             self.tx.clone(),
@@ -159,16 +168,17 @@ impl FollowedChannelsWindow {
                 .get_followed_channels(&user)
                 .await
                 .map_err(|e| e.message);
-            let _ = tx.send(Loaded::Channels(user, result));
+            let _ = tx.send(Loaded::Channels(generation, result));
             ctx.request_repaint();
         });
     }
 
     fn receive(&mut self) {
         while let Ok(loaded) = self.rx.try_recv() {
-            // Answers for a user we are no longer showing are dropped.
+            // Answers to anything but the latest request of their kind
+            // (an older account, a refresh since) are dropped.
             match loaded {
-                Loaded::Streams(user, result) if self.user_id.as_deref() == Some(&user) => {
+                Loaded::Streams(generation, result) if generation == self.streams_generation => {
                     self.loading_streams = false;
                     match result {
                         Ok(streams) => {
@@ -178,7 +188,7 @@ impl FollowedChannelsWindow {
                         Err(err) => self.streams_error = Some(err),
                     }
                 }
-                Loaded::Channels(user, result) if self.user_id.as_deref() == Some(&user) => {
+                Loaded::Channels(generation, result) if generation == self.channels_generation => {
                     self.loading_channels = false;
                     match result {
                         Ok(channels) => {
@@ -223,8 +233,9 @@ impl FollowedChannelsWindow {
         entries.retain(|e| model::matches(e, &self.query, self.show_offline));
         model::sort(&mut entries, self.sort, self.descending, now);
 
+        let raise = self.focus_search;
         let mut open = true;
-        egui::Window::new("Followed Channels")
+        let response = egui::Window::new("Followed Channels")
             .id(egui::Id::unique("followed-channels-window"))
             .open(&mut open)
             .default_size([750.0, 450.0])
@@ -263,6 +274,10 @@ impl FollowedChannelsWindow {
                 }
                 self.table(ui, &entries, now, env, &mut actions);
             });
+        if let Some(response) = response.filter(|_| raise) {
+            // `raise()`: the window comes to the front when opened again.
+            ctx.move_to_top(response.response.layer_id);
+        }
         self.open &= open;
         actions
     }
@@ -324,7 +339,14 @@ impl FollowedChannelsWindow {
                     row.set_selected(self.selected.as_deref() == Some(&entry.id));
                     for column in Column::ALL {
                         row.col(|ui| {
-                            let text = egui::RichText::new(model::cell(entry, column, now));
+                            let hidden = env.hide_viewer_count_and_duration
+                                && matches!(column, Column::Viewers | Column::Uptime);
+                            let text = if hidden {
+                                String::new()
+                            } else {
+                                model::cell(entry, column, now)
+                            };
+                            let text = egui::RichText::new(text);
                             let text = if entry.live.is_none() {
                                 text.color(weak)
                             } else {

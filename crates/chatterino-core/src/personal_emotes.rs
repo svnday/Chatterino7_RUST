@@ -155,7 +155,7 @@ impl Channel {
         let start = self.messages.len().saturating_sub(5);
         let Some(index) = (start..self.messages.len()).rev().find(|&i| {
             let m = &self.messages[i];
-            m.kind == MessageKind::Chat && m.sender_login.as_deref() == Some(login)
+            m.kind == MessageKind::Chat && m.sender.login.as_deref() == Some(login)
         }) else {
             return;
         };
@@ -261,7 +261,7 @@ mod tests {
         let mut push = |login: &str, text: &str| {
             let mut m = Message::system(text);
             m.kind = MessageKind::Chat;
-            m.sender_login = Some(login.into());
+            m.set_sender_login(Some(login));
             m.words = words::split(text, &[], &Default::default(), &Default::default());
             channel.push(m);
         };

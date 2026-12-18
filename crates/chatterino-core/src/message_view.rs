@@ -63,10 +63,13 @@ pub fn estimate_height(msg: &Message, width: f32, measure: &dyn TextMeasure) -> 
     }
     flow.add(measure.text_width("00:00"), line);
     if msg.kind == MessageKind::Chat {
-        for _ in 0..msg.badges.len() + msg.external_badges.len() {
+        for _ in 0..msg.badges.len() + msg.rare.external_badges.len() {
             flow.add(18.0, 18.0);
         }
-        flow.add(measure.text_width(&msg.display_name) + flow.space, line);
+        flow.add(
+            measure.text_width(&msg.sender.display_name) + flow.space,
+            line,
+        );
     }
     for word in &msg.words {
         match word {

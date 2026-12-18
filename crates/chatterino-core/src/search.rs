@@ -50,10 +50,11 @@ fn message_flags(m: &Message) -> u32 {
         flag::SYSTEM,
     );
     set(t.first_message, flag::FIRST_MESSAGE);
-    set(m.bits > 0, flag::CHEER_MESSAGE);
-    set(t.redeemed || m.reward_id.is_some(), flag::REDEEMED);
+    set(m.rare.bits > 0, flag::CHEER_MESSAGE);
+    set(t.redeemed || m.rare.reward_id.is_some(), flag::REDEEMED);
     set(m.reply.is_some(), flag::REPLY);
-    set(t.low_trust, flag::RESTRICTED | flag::MONITORED);
+    set(t.restricted, flag::RESTRICTED);
+    set(t.low_trust, flag::MONITORED);
     set(t.watch_streak, flag::WATCH_STREAK);
     set(t.announcement, flag::ANNOUNCEMENT);
     f
@@ -95,8 +96,10 @@ fn contains_ci(list: &[String], value: &str) -> bool {
 /// `Message::searchText`: for chat, the names then the text, so plain
 /// words also find authors.
 pub fn search_text(m: &Message) -> String {
-    match (&m.kind, &m.sender_login) {
-        (MessageKind::Chat, Some(login)) => format!("{} {login}: {}", m.display_name, m.text),
+    match (&m.kind, &m.sender.login) {
+        (MessageKind::Chat, Some(login)) => {
+            format!("{} {login}: {}", m.sender.display_name, m.text)
+        }
         _ => m.text.to_string(),
     }
 }
@@ -105,8 +108,9 @@ impl Predicate {
     fn applies_impl(&self, m: &Message) -> bool {
         match &self.kind {
             Kind::Author(authors) => {
-                contains_ci(authors, &m.display_name)
-                    || m.sender_login
+                contains_ci(authors, &m.sender.display_name)
+                    || m.sender
+                        .login
                         .as_deref()
                         .is_some_and(|l| contains_ci(authors, l))
             }
@@ -262,8 +266,8 @@ mod tests {
     fn msg(login: &str, text: &str) -> Message {
         let mut m = Message::system(text);
         m.kind = MessageKind::Chat;
-        m.sender_login = Some(login.to_owned().into());
-        m.display_name = login.to_uppercase().into();
+        m.set_sender_login(Some(login));
+        m.set_display_name(&login.to_uppercase());
         m.channel = "forsen".to_owned().into();
         m
     }

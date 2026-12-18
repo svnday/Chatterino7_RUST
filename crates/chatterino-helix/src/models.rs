@@ -1,7 +1,7 @@
 //! Helix response types, from the structs in the C++ `Helix.hpp`.
 //! Missing fields default to empty, as `QJsonObject::value` does.
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 /// `{ "data": [...] }`
 #[derive(Debug, Deserialize)]
@@ -64,25 +64,48 @@ pub struct ChannelFollowers {
     pub specified_follower: Option<ChannelFollower>,
 }
 
+/// `null` as the default, as `QJsonValue::toString` / `toArray` read it;
+/// `#[serde(default)]` alone only covers missing fields.
+fn null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 /// `HelixStream`: a live stream.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Stream {
+    #[serde(deserialize_with = "null_default")]
     pub id: String,
+    #[serde(deserialize_with = "null_default")]
     pub user_id: String,
+    #[serde(deserialize_with = "null_default")]
     pub user_login: String,
+    #[serde(deserialize_with = "null_default")]
     pub user_name: String,
+    #[serde(deserialize_with = "null_default")]
     pub game_id: String,
+    #[serde(deserialize_with = "null_default")]
     pub game_name: String,
     /// `live`, or empty on error.
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "null_default")]
     pub kind: String,
+    #[serde(deserialize_with = "null_default")]
     pub title: String,
+    #[serde(deserialize_with = "null_default")]
     pub viewer_count: u64,
     /// ISO 8601.
+    #[serde(deserialize_with = "null_default")]
     pub started_at: String,
+    #[serde(deserialize_with = "null_default")]
     pub language: String,
+    #[serde(deserialize_with = "null_default")]
     pub thumbnail_url: String,
+    /// Twitch sends `null` for a stream without tags.
+    #[serde(deserialize_with = "null_default")]
     pub tags: Vec<String>,
 }
 
@@ -363,4 +386,24 @@ pub struct PinnedChatMessage {
     pub starts_at: String,
     /// RFC 3339; `None` until the stream ends.
     pub ends_at: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stream_reads_null_as_default() {
+        let stream: Stream = serde_json::from_str(
+            r#"{"user_id":"1","user_name":"Alpha","game_name":null,"title":null,
+                "viewer_count":null,"tags":null}"#,
+        )
+        .unwrap();
+        assert_eq!(stream.user_name, "Alpha");
+        assert_eq!(stream.game_name, "");
+        assert_eq!(stream.title, "");
+        assert_eq!(stream.viewer_count, 0);
+        assert!(stream.tags.is_empty());
+        assert_eq!(stream.started_at, "");
+    }
 }
