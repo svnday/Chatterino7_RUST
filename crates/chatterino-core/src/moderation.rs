@@ -4,6 +4,7 @@
 //! timeouts (`util/ChannelHelpers.hpp`).
 
 use chrono::{DateTime, Local, TimeDelta};
+use std::sync::Arc;
 
 use crate::{Channel, Message, MessageKind, format_duration};
 
@@ -169,10 +170,12 @@ pub fn notice_text(text: &str, msg_id: Option<&str>, login: Option<&str>) -> Opt
 impl Channel {
     /// Replaces the message at `index`, with a new seq so views lay it out
     /// again (`Channel::replaceMessage`).
-    fn replace_at(&mut self, index: usize, mut message: Message) {
+    /// Puts `message` in place of the one at `index`, with a new number
+    /// so views lay it out again.
+    pub(crate) fn replace_at(&mut self, index: usize, mut message: Message) {
         message.seq = self.next_seq;
         self.next_seq += 1;
-        self.messages[index] = message;
+        self.messages[index] = message.into();
         self.structure_changed();
     }
 
@@ -180,10 +183,10 @@ impl Channel {
     /// whispers is greyed out.
     pub fn disable_all_messages(&mut self) {
         for msg in &mut self.messages {
-            if msg.kind == MessageKind::System || msg.whisper_to.is_some() {
+            if msg.kind == MessageKind::System || msg.whisper_to.is_some() || msg.disabled {
                 continue;
             }
-            msg.disabled = true;
+            Arc::make_mut(msg).disabled = true;
         }
     }
 
@@ -247,8 +250,9 @@ impl Channel {
                 if msg.sender_login.as_deref() == Some(&**user)
                     && !msg.moderation_action
                     && msg.whisper_to.is_none()
+                    && !msg.disabled
                 {
-                    msg.disabled = true;
+                    Arc::make_mut(msg).disabled = true;
                 }
             }
         }
@@ -307,6 +311,7 @@ impl Channel {
         else {
             return false;
         };
+        let msg = Arc::make_mut(msg);
         msg.disabled = true;
         msg.deleted = true;
         if options.show_deletions {

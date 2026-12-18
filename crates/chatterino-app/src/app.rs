@@ -1504,6 +1504,7 @@ impl ChatterinoApp {
             .iter()
             .rev()
             .find(|m| m.id.as_deref() == Some(id))
+            .map(|m| &**m)
             .or_else(|| channel.threads.get(id).map(|t| &*t.root));
         let Some(target) = message.and_then(ReplyTarget::new) else {
             return;
@@ -1528,7 +1529,7 @@ impl ChatterinoApp {
         let input = self.inputs.entry(split).or_default();
         let current = input.reply_target().map(|r| r.id.clone());
         let target = chatterino_core::threads::find_reply_target(
-            channel.messages.iter(),
+            channel.messages.iter().map(|m| &**m),
             current.as_deref(),
             older,
             |m| channel.thread_of(m).map(|t| &*t.root),

@@ -4,6 +4,8 @@
 //! Ported from `widgets/dialogs/ReplyThreadPopup.cpp` and
 //! `ChannelView::showReplyThreadPopup`.
 
+use std::sync::Arc;
+
 use chatterino_core::completion::{CommandItem, CompletionSettings};
 use chatterino_core::{Channel, Message};
 use eframe::egui;
@@ -21,7 +23,7 @@ struct Popup {
     /// The split it was opened from; replies go to its channel.
     split: u64,
     channel: String,
-    root: Message,
+    root: Arc<Message>,
     root_id: String,
     view: ChatView,
     input: SplitInput,
@@ -39,7 +41,7 @@ pub enum PopupEvent {
     /// The "Subscribe to thread" checkbox.
     Subscribe {
         channel: String,
-        root: Box<Message>,
+        root: Arc<Message>,
         subscribed: bool,
     },
 }
@@ -69,25 +71,31 @@ pub struct ReplyThreadPopups {
 }
 
 /// `addMessagesFromThread`: the root, then the replies still in the
-/// channel. The root is numbered 0 so the view's layout cache keeps it
-/// apart from the replies, which keep their channel numbers (plus one).
-fn thread_channel(channel: &Channel, root: &Message, root_id: &str) -> Channel {
+/// channel, shared with it. They keep their channel numbers, which the
+/// view's layout cache tells them apart by; a root numbered like one of
+/// the replies (from elsewhere) gets a copy numbered 0.
+fn thread_channel(channel: &Channel, root: &Arc<Message>, root_id: &str) -> Channel {
     let mut virtual_channel = Channel::with_limit(&channel.name, usize::MAX);
-    let mut root = root.clone();
-    root.seq = 0;
+    let replies: Vec<Arc<Message>> = channel.thread_replies(root_id).cloned().collect();
+    let root = if replies
+        .iter()
+        .any(|r| r.seq == root.seq && !Arc::ptr_eq(r, root))
+    {
+        let mut copy = Message::clone(root);
+        copy.seq = 0;
+        Arc::new(copy)
+    } else {
+        Arc::clone(root)
+    };
     virtual_channel.messages.push_back(root);
-    for reply in channel.thread_replies(root_id) {
-        let mut reply = reply.clone();
-        reply.seq += 1;
-        virtual_channel.messages.push_back(reply);
-    }
+    virtual_channel.messages.extend(replies);
     virtual_channel
 }
 
 impl ReplyThreadPopups {
     /// `ChannelView::showReplyThreadPopup` for the thread whose root is
     /// `root`.
-    pub fn open(&mut self, split: u64, channel: &str, root: &Message) {
+    pub fn open(&mut self, split: u64, channel: &str, root: &Arc<Message>) {
         let Some(target) = ReplyTarget::new(root) else {
             return;
         };
@@ -153,7 +161,7 @@ impl ReplyThreadPopups {
             };
             popup.view.set_reply_options(replies);
             let thread = channel.threads.get(&popup.root_id);
-            let root = thread.map_or(&popup.root, |t| &*t.root);
+            let root = thread.map_or(&popup.root, |t| &t.root);
             let snapshot = thread_channel(channel, root, &popup.root_id);
             let title = format!(
                 "Reply Thread - @{} in #{}",
@@ -179,7 +187,7 @@ impl ReplyThreadPopups {
                                 {
                                     events.push(PopupEvent::Subscribe {
                                         channel: channel.name.clone(),
-                                        root: Box::new(root.clone()),
+                                        root: Arc::clone(root),
                                         subscribed,
                                     });
                                 }
@@ -296,7 +304,8 @@ mod tests {
         let snapshot = thread_channel(&c, &root, "r");
         let texts: Vec<_> = snapshot.messages.iter().map(|m| &*m.text).collect();
         assert_eq!(texts, ["root", "one", "two"]);
-        assert_eq!(snapshot.messages[0].seq, 0);
+        assert!(Arc::ptr_eq(&snapshot.messages[0], &root));
+        assert!(Arc::ptr_eq(&snapshot.messages[1], &c.messages[2]));
 
         let mut popups = ReplyThreadPopups::default();
         popups.open(7, "c", &root);

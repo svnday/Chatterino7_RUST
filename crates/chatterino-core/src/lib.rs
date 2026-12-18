@@ -173,7 +173,10 @@ impl Highlighter<'_> {
 pub struct Channel {
     /// Channel login, lowercase, without `#`.
     pub name: String,
-    pub messages: VecDeque<Message>,
+    /// Shared with search and thread popups, user cards and reply
+    /// threads, which hold the same messages instead of copies
+    /// (Chatterino's `MessagePtr`). Change one with [`Arc::make_mut`].
+    pub messages: VecDeque<Arc<Message>>,
     pub room_state: RoomState,
     /// Our own standing here, from `USERSTATE` badges.
     pub is_mod: bool,
@@ -300,7 +303,7 @@ impl Channel {
             self.log.popped += 1;
             self.message_removed_from_start(&removed);
         }
-        self.messages.push_back(message);
+        self.messages.push_back(Arc::new(message));
         self.log.pushed += 1;
     }
 
@@ -354,6 +357,7 @@ impl Channel {
                     .iter()
                     .rev()
                     .find(|r| r.id.as_deref() == Some(p.message_id.as_str()))
+                    .map(|r| &**r)
             };
             let shown = parent.unwrap_or(&thread.root);
             return Some(threads::Reply::from_message(
@@ -373,7 +377,10 @@ impl Channel {
     }
 
     /// `TwitchChannel::getOrCreateThread`.
-    pub fn get_or_create_thread(&mut self, root: &Message) -> Option<&mut threads::MessageThread> {
+    pub fn get_or_create_thread(
+        &mut self,
+        root: &Arc<Message>,
+    ) -> Option<&mut threads::MessageThread> {
         let id = root.id.clone()?;
         Some(
             self.threads
@@ -398,7 +405,10 @@ impl Channel {
     }
 
     /// A thread's replies still in the channel (`MessageThread::replies`).
-    pub fn thread_replies<'a>(&'a self, root_id: &'a str) -> impl Iterator<Item = &'a Message> {
+    pub fn thread_replies<'a>(
+        &'a self,
+        root_id: &'a str,
+    ) -> impl Iterator<Item = &'a Arc<Message>> {
         self.messages.iter().filter(move |m| {
             m.reply
                 .as_ref()
@@ -795,9 +805,10 @@ impl ChatState {
                 // TwitchIrcServer::onReadConnected: "reconnected" replaces
                 // a trailing "disconnected", otherwise add "connected".
                 for channel in self.channels.iter_mut().filter(|c| !c.is_special()) {
-                    match channel.messages.back_mut() {
+                    match channel.messages.back() {
                         Some(last) if last.disconnected_marker => {
-                            *last = Message::system("reconnected");
+                            let last = channel.messages.len() - 1;
+                            channel.replace_at(last, Message::system("reconnected"));
                         }
                         _ => channel.push(Message::system("connected")),
                     }
@@ -871,7 +882,7 @@ impl ChatState {
                         }
                         if msg.highlighted
                             && msg.show_in_mentions
-                            && !mentions.iter().any(|m: &Message| {
+                            && !mentions.iter().any(|m: &Arc<Message>| {
                                 m.id.is_some() && m.id == msg.id && m.channel == msg.channel
                             })
                         {
@@ -880,7 +891,7 @@ impl ChatState {
                     }
                 }
                 for msg in mentions.into_iter().rev() {
-                    self.mentions.push(msg);
+                    self.mentions.push(Arc::unwrap_or_clone(msg));
                 }
             }
         }

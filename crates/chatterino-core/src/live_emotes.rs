@@ -140,7 +140,7 @@ impl Channel {
         replacement.seq = self.next_seq;
         self.next_seq += 1;
         self.live.last_update.seq = Some(replacement.seq);
-        self.messages[index] = replacement;
+        self.messages[index] = replacement.into();
         self.structure_changed();
         true
     }

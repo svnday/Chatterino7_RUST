@@ -8,6 +8,7 @@
 //! URLs, parses responses and merges the messages into a channel.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use chatterino_twitch::TwitchEvent;
 use chatterino_twitch::irc::IrcMessage;
@@ -271,7 +272,8 @@ impl Channel {
         scratch
             .messages
             .into_iter()
-            .map(|mut m| {
+            .map(|m| {
+                let mut m = Arc::unwrap_or_clone(m);
                 m.history = true;
                 m
             })
@@ -287,7 +289,7 @@ impl Channel {
         for mut msg in messages.into_iter().skip(skip).rev() {
             self.prev_seq -= 1;
             msg.seq = self.prev_seq;
-            self.messages.push_front(msg);
+            self.messages.push_front(msg.into());
         }
         self.structure_changed();
         self.index_threads();
@@ -327,12 +329,12 @@ impl Channel {
             self.next_seq += 1;
             match position {
                 Some(i) => {
-                    self.messages.insert(i, msg);
+                    self.messages.insert(i, msg.into());
                     last_index += 1;
                 }
                 None => {
                     last_index += 1;
-                    self.messages.insert(last_index, msg);
+                    self.messages.insert(last_index, msg.into());
                 }
             }
         }
