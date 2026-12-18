@@ -627,7 +627,7 @@ pub struct ChatView {
     /// Set before each `show`.
     pub moderation_mode: bool,
     /// Our login, for which messages get moderation buttons.
-    pub my_login: Option<String>,
+    my_login: Option<String>,
     /// `moderationActions`: the buttons moderation mode shows.
     moderation_actions: Arc<[ModerationAction]>,
     /// `ChannelView::pausable_`: only splits pause.
@@ -801,6 +801,15 @@ impl ChatView {
     pub fn set_moderation_actions(&mut self, actions: Vec<ModerationAction>) {
         if *self.moderation_actions != *actions {
             self.moderation_actions = actions.into();
+            self.splits.clear();
+        }
+    }
+
+    /// Uses our new login (the broadcaster also gets buttons on mods'
+    /// messages), laying messages out again if it changed.
+    pub fn set_my_login(&mut self, login: Option<&str>) {
+        if self.my_login.as_deref() != login {
+            self.my_login = login.map(str::to_owned);
             self.splits.clear();
         }
     }

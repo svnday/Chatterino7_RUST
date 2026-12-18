@@ -2890,7 +2890,8 @@ impl ChatterinoApp {
             self.chat_view.multi = merged.map(|m| m.indicator);
             // ChannelView::getFlags: ModeratorTools in moderation mode.
             self.chat_view.moderation_mode = split.moderation_mode;
-            self.chat_view.my_login = self.account.as_ref().map(|a| a.login.clone());
+            self.chat_view
+                .set_my_login(self.account.as_ref().map(|a| a.login.as_str()));
             self.chat_view.reply_target = self
                 .inputs
                 .get(&id)

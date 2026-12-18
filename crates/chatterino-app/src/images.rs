@@ -371,8 +371,10 @@ impl ImageStore {
 
 /// The file a `file://` URL names.
 async fn read_local(url: &str) -> Result<(Vec<u8>, Source), chatterino_providers::FetchError> {
+    // Only local paths: a `file://host/...` URL would be a network share.
     let path = reqwest::Url::parse(url)
         .ok()
+        .filter(|u| u.host_str().is_none_or(str::is_empty))
         .and_then(|u| u.to_file_path().ok())
         .ok_or(chatterino_providers::FetchError::NotFound)?;
     let read = {

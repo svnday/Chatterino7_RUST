@@ -120,6 +120,11 @@ pub fn has_buttons(msg: &Message, me: Option<&str>) -> bool {
     if msg.kind != MessageKind::Chat || msg.whisper_to.is_some() || msg.traits.received_whisper {
         return false;
     }
+    // AutoMod's notices to the sender ("Your message is being checked")
+    // are Chatterino's own lines, with no buttons in C++.
+    if msg.sender_login.as_deref() == Some("automod") {
+        return false;
+    }
     let channel = msg.channel.trim_start_matches('#');
     let is_sender = |login: &str| login.eq_ignore_ascii_case(channel);
     // You can't time out the broadcaster.
@@ -219,5 +224,6 @@ mod tests {
         ));
         assert!(has_buttons(&msg("pajlada", Some("vip")), None));
         assert!(!has_buttons(&Message::system("x"), Some("me")));
+        assert!(!has_buttons(&msg("automod", None), Some("me")));
     }
 }
