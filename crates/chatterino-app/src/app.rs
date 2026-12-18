@@ -283,8 +283,18 @@ fn split_overlay(
 /// it is dropped, or put back if the drop goes nowhere.
 struct SplitDrag {
     split: Split,
-    /// The uid of the window it came from; only that window handles it.
+    /// The uid of the window it came from; only that window ends the drag.
     window: u64,
+    /// The mouse on the screen, in physical pixels, read each frame: the
+    /// drop can land in another window.
+    pointer: Option<egui::Pos2>,
+    /// The uid of the frontmost window under the mouse.
+    over: Option<u64>,
+    /// Set when the drag ends this frame: `true` for Escape (back where it
+    /// was), `false` for a release (drop where the preview is).
+    ended: Option<bool>,
+    /// The window (uid) and the place in its selected tab it would land.
+    hover: Option<(u64, Option<Vec<usize>>, Direction)>,
     /// The tab it came from, and that tab as it was, to put it back.
     tab: usize,
     original: SplitTree,
@@ -430,6 +440,8 @@ pub struct ChatterinoApp {
     /// The uid of the window that shows the channel and filter dialogs and
     /// the quick switcher.
     dialogs_window: u64,
+    /// Window uids, the last focused first (z-order, roughly).
+    window_order: Vec<u64>,
     /// The popup windows' runtime state while another window is drawn.
     window_uis: HashMap<u64, windows::WindowUi>,
     window_icon: std::sync::Arc<egui::IconData>,
@@ -614,6 +626,7 @@ impl ChatterinoApp {
             selected_window,
             dialogs_window: selected_window,
             window_uis: HashMap::new(),
+            window_order: vec![selected_window],
             window_icon: crate::window_icon(),
             applied_hotkeys_generation: None,
         };
@@ -651,6 +664,7 @@ impl ChatterinoApp {
         };
         let zoom = chatterino_settings::clamped_ui_scale(s);
         let top_most = s.get(&keys::WINDOW_TOP_MOST);
+        crate::popup_viewport::set_top_most(&self.ctx, top_most);
         let applied = self.appearance.as_ref();
         if applied.is_none_or(|a| a.fonts != font_settings) {
             let fonts = fonts::install(&self.ctx, font_settings.clone());
@@ -1200,7 +1214,7 @@ impl ChatterinoApp {
             for action in window_hotkeys::pressed(ctx, &self.window_hotkeys) {
                 match action {
                     WindowAction::OpenQuickSwitcher => self.quick_switcher.open(),
-                    WindowAction::OpenFollowedChannels => self.followed_channels.toggle(),
+                    WindowAction::OpenFollowedChannels => self.followed_channels.open(),
                     WindowAction::OpenTab(target) => self.open_tab_by(&target),
                     WindowAction::HistoryBack => self.select_history(false),
                     WindowAction::HistoryForward => self.select_history(true),
@@ -1715,6 +1729,10 @@ impl ChatterinoApp {
         }
         let sent = match reply_to {
             Some(parent) => self.client.reply(&channel.name, parent, &text),
+            // Technorino's `fakeWebChat`.
+            None if self.settings.get(&keys::FAKE_WEB_CHAT) => {
+                self.client.send_message_as_webchat(&channel.name, &text)
+            }
             None => self.client.send_message(&channel.name, &text),
         };
         // sendMessage (not sendReply) reports our activity.
@@ -1918,6 +1936,7 @@ impl ChatterinoApp {
             show_seventv_avatar: self.settings.get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
             seventv_button: self.settings.get(&keys::STV_USERCARD_BUTTON),
             logs_url: &logs_url,
+            hide_similar: self.settings.get(&keys::HIDE_SIMILAR),
         };
         let actions = self.user_cards.show(
             ctx,
@@ -2164,7 +2183,8 @@ impl ChatterinoApp {
             return;
         };
         if let Some(thread) = channel.threads.get(root_id) {
-            self.thread_popups.open(split, &name, &thread.root);
+            self.thread_popups
+                .open(&self.ctx, split, &name, &thread.root);
         }
     }
 
@@ -2190,6 +2210,7 @@ impl ChatterinoApp {
                     .subscribed_thread_highlight_enabled(),
                 auto_close: self.settings.get(&keys::AUTO_CLOSE_THREAD_POPUP),
                 replies: reply_view_options(&self.settings),
+                hide_similar: self.settings.get(&keys::HIDE_SIMILAR),
             },
         );
         for event in events {
@@ -2237,6 +2258,7 @@ impl ChatterinoApp {
             show_seventv_avatar: self.settings.get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
             seventv_button: self.settings.get(&keys::STV_USERCARD_BUTTON),
             logs_url: &logs_url,
+            hide_similar: self.settings.get(&keys::HIDE_SIMILAR),
         };
         self.user_cards.open(user, channel, split, &env);
     }
@@ -2472,7 +2494,7 @@ impl ChatterinoApp {
         ui.allocate_rect(area, Sense::hover());
         let to_egui = |r: Rect| egui::Rect::from_min_size(egui::pos2(r.x, r.y), vec2(r.w, r.h));
         let core_area = Rect::new(area.min.x, area.min.y, area.width(), area.height());
-        let (pointer, released, escape) = ui.input(|i| {
+        let (local_pointer, released, escape) = ui.input(|i| {
             (
                 i.pointer.latest_pos(),
                 i.pointer.primary_released()
@@ -2482,7 +2504,16 @@ impl ChatterinoApp {
         });
         // SHOW_ADD_SPLIT_REGIONS / SHOW_SPLIT_OVERLAY_MODIFIERS: Ctrl+Alt.
         let ctrl_alt = ui.input(|i| i.modifiers.command && i.modifiers.alt && !i.modifiers.shift);
-        let dragging_split = self.dragging_split_here();
+        // A split dragged out of this window: this window ends the drag.
+        let own_drag = self.dragging_split_here();
+        // A split dragged out of any window: every window shows where it
+        // would land, like Qt's drag and drop between windows.
+        let dragging_split = self.split_drag.is_some();
+        let pointer = if dragging_split {
+            self.drag_pointer_in(ui)
+        } else {
+            local_pointer
+        };
         // SplitContainer::paintEvent: the container in `splits.background`,
         // its hint text in `splits.header.text`.
         ui.painter()
@@ -2611,6 +2642,7 @@ impl ChatterinoApp {
             let target = pointer
                 .filter(|p| area.contains(*p))
                 .and_then(|p| targets.iter().find(|t| t.rect.contains(p.x, p.y)));
+            self.set_drop_hover(target.map(|t| (t.node.clone(), t.direction)));
             if let Some(t) = target {
                 let rect = to_egui(t.rect);
                 overlay.rect_filled(rect, 0.0, DROP_PREVIEW);
@@ -2621,12 +2653,13 @@ impl ChatterinoApp {
                     egui::StrokeKind::Inside,
                 );
             }
-            if escape {
-                self.cancel_split_drag();
-            } else if released {
-                match target.cloned() {
-                    Some(t) => self.drop_split(t.node.as_deref(), t.direction),
-                    None => self.cancel_split_drag(),
+            // Ended after every window has drawn (`end_split_drag`), so the
+            // drop uses this frame's preview whichever window it is in.
+            if own_drag && let Some(drag) = &mut self.split_drag {
+                if escape {
+                    drag.ended = Some(true);
+                } else if released {
+                    drag.ended.get_or_insert(false);
                 }
             }
         }
@@ -2672,6 +2705,10 @@ impl ChatterinoApp {
             self.split_drag = Some(SplitDrag {
                 split,
                 window,
+                pointer: None,
+                over: None,
+                ended: None,
+                hover: None,
                 tab,
                 original,
             });
@@ -3554,6 +3591,8 @@ impl eframe::App for ChatterinoApp {
         self.chat_view.bold_usernames = self.settings.get(&keys::BOLD_USERNAMES);
         self.search_popups
             .set_fade_history(self.chat_view.fade_history);
+        self.search_popups
+            .set_hide_similar(self.settings.get(&keys::HIDE_SIMILAR));
         self.thread_popups
             .set_fade_history(self.chat_view.fade_history);
         self.chat_view
@@ -3695,6 +3734,7 @@ impl eframe::App for ChatterinoApp {
         }
 
         self.track_selected_window(&ctx);
+        self.update_drag_pointer(&ctx);
         self.update_tab_highlights();
         self.active_window = self.layout.main_index().unwrap_or(0);
         egui::CentralPanel::default()
@@ -3712,6 +3752,7 @@ impl eframe::App for ChatterinoApp {
         // The rename and close dialogs of this window's tabs.
         self.notebook_dialogs_ui(&ctx);
         self.popup_windows_ui(&ctx);
+        self.end_split_drag();
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

@@ -35,12 +35,16 @@ struct Popup {
     predicates: Vec<search::Predicate>,
     focus: bool,
     open: bool,
+    /// Its own window (`SearchPopup` is a top-level window in C++).
+    window: crate::popup_viewport::DialogWindow,
 }
 
 #[derive(Default)]
 pub struct SearchPopups {
     popups: Vec<Popup>,
     next_id: u64,
+    /// `/appearance/messages/hideSimilar`.
+    hide_similar: bool,
 }
 
 /// `SearchPopup::buildSnapshot`: the sources' messages, shared with their
@@ -76,6 +80,7 @@ impl SearchPopups {
             query,
             focus: true,
             open: true,
+            window: Default::default(),
         });
     }
 
@@ -89,6 +94,11 @@ impl SearchPopups {
         for p in &mut self.popups {
             p.view.set_header_options(options);
         }
+    }
+
+    /// `MessageLayout`: `hideSimilar` hides similar messages in every view.
+    pub fn set_hide_similar(&mut self, hide: bool) {
+        self.hide_similar = hide;
     }
 
     pub fn set_hidden_messages(&mut self, hidden: crate::chat_view::HiddenMessages) {
@@ -113,15 +123,18 @@ impl SearchPopups {
         badge_generation: u64,
     ) -> Vec<(u64, ChatAction)> {
         let mut actions = Vec::new();
+        let hide_similar = self.hide_similar;
         for popup in &mut self.popups {
-            let mut open = popup.open;
-            egui::Window::new(&popup.title)
-                .id(egui::Id::unique(("search-popup", popup.id)))
-                .open(&mut open)
-                .default_size([400.0, 600.0])
-                .resizable(true)
-                .collapsible(false)
-                .show(ctx, |ui| {
+            let mut window = std::mem::take(&mut popup.window);
+            let title = popup.title.clone();
+            let shown = crate::popup_viewport::show(
+                ctx,
+                ("search-popup", popup.id),
+                &title,
+                egui::vec2(400.0, 600.0),
+                egui::vec2(250.0, 200.0),
+                &mut window,
+                |ui| {
                     let input = ui.add(
                         egui::TextEdit::singleline(&mut popup.query)
                             .hint_text("Type to search")
@@ -142,10 +155,13 @@ impl SearchPopups {
                     let generation = {
                         let mut h = std::collections::hash_map::DefaultHasher::new();
                         popup.query.hash(&mut h);
+                        hide_similar.hash(&mut h);
                         h.finish()
                     };
                     let predicates = &popup.predicates;
-                    let include = |m: &Message| search::matches(predicates, m);
+                    let include = |m: &Message| {
+                        !(hide_similar && m.similar) && search::matches(predicates, m)
+                    };
                     let size = ui.available_size().max(egui::vec2(300.0, 200.0));
                     ui.allocate_ui(size, |ui| {
                         let chat = popup.view.show(
@@ -159,8 +175,10 @@ impl SearchPopups {
                         );
                         actions.extend(chat.into_iter().map(|a| (popup.split, a)));
                     });
-                });
-            popup.open &= open;
+                },
+            );
+            popup.window = window;
+            popup.open &= !shown.close();
         }
         self.popups.retain(|p| p.open);
         actions

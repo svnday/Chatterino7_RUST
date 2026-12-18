@@ -90,6 +90,9 @@ pub struct CardEnv<'a> {
     pub seventv_button: bool,
     /// `/misc/logsUrl`, for the Logs button (see [`logs_url`]).
     pub logs_url: &'a str,
+    /// `/appearance/messages/hideSimilar` (`MessageLayout` hides them in
+    /// every view).
+    pub hide_similar: bool,
 }
 
 /// The logs page for `user` in `channel` (Technorino's Logs button and
@@ -175,9 +178,8 @@ struct Card {
     confirm_block: bool,
     pinned: bool,
     open: bool,
-    /// Frames since it opened; the click that opened it must not close it.
-    frames: u32,
-    position: egui::Pos2,
+    /// Its own window (`UserInfoPopup` is a top-level window in C++).
+    window: crate::popup_viewport::DialogWindow,
 }
 
 pub struct UserCards {
@@ -231,9 +233,8 @@ impl UserCards {
             Some(user_id) => (String::new(), user_id.to_owned()),
             None => (name.to_owned(), String::new()),
         };
-        let pointer = self.ctx.pointer_latest_pos().unwrap_or_default();
-        // QPoint offset(width / 3, height / 5) from the cursor.
-        let position = pointer - vec2(140.0, 100.0);
+        // QPoint offset(width / 3, height / 5) from the cursor, on the
+        // screen: the card can open from any window.
         self.cards.push(Card {
             id,
             split,
@@ -266,8 +267,7 @@ impl UserCards {
             confirm_block: false,
             pinned: false,
             open: true,
-            frames: 0,
-            position: position.max(egui::Pos2::ZERO),
+            window: crate::popup_viewport::DialogWindow::at_cursor(&self.ctx, vec2(140.0, 100.0)),
         });
         self.fetch_user(id, user_name, user_id, env);
     }
@@ -503,13 +503,16 @@ impl UserCards {
         let mut block_changes = Vec::new();
         for card in &mut self.cards {
             let mut open = card.open;
-            let response = egui::Window::new(&card.title)
-                .id(egui::Id::unique(("usercard", card.id)))
-                .open(&mut open)
-                .default_pos(card.position)
-                .resizable(true)
-                .collapsible(false)
-                .show(ctx, |ui| {
+            let mut window = std::mem::take(&mut card.window);
+            let title = card.title.clone();
+            let shown = crate::popup_viewport::show(
+                ctx,
+                ("usercard", card.id),
+                &title,
+                egui::vec2(420.0, 600.0),
+                egui::vec2(300.0, 250.0),
+                &mut window,
+                |ui| {
                     card_ui(
                         ui,
                         card,
@@ -521,8 +524,10 @@ impl UserCards {
                         &mut actions,
                         &mut block_changes,
                     );
-                });
-            // A click in the notes editor (also its OK) doesn't close the card.
+                },
+            );
+            card.window = window;
+            // The notes editor, in a window of its own.
             let editing_notes = card.notes_dialog.is_some();
             if let Some(dialog) = &mut card.notes_dialog {
                 match dialog.show(ctx, egui::Id::unique(("usernotes", card.id))) {
@@ -537,19 +542,17 @@ impl UserCards {
                     NotesResult::Cancel => card.notes_dialog = None,
                 }
             }
-            card.frames += 1;
-            // The "Automatically close usercard when it loses focus" setting:
-            // a click outside an unpinned card closes it.
+            // Escape goes to the notes editor or the block confirmation
+            // first.
+            if shown.close_requested || (shown.escape && !editing_notes && !card.confirm_block) {
+                open = false;
+            }
+            // The "Automatically close usercard when it loses focus" setting.
             if env.auto_close
                 && !card.pinned
                 && !card.confirm_block
                 && !editing_notes
-                && card.frames > 2
-                && let Some(r) = &response
-                && ctx.input(|i| i.pointer.any_pressed())
-                && ctx
-                    .pointer_interact_pos()
-                    .is_some_and(|p| !r.response.rect.contains(p))
+                && shown.focus_lost
             {
                 open = false;
             }
@@ -965,7 +968,7 @@ fn card_ui(
         messages.messages = source
             .messages
             .iter()
-            .filter(|m| is_users_message(&card.user_name, m))
+            .filter(|m| !(env.hide_similar && m.similar) && is_users_message(&card.user_name, m))
             .cloned()
             .collect();
     }

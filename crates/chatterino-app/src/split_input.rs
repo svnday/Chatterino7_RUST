@@ -380,6 +380,11 @@ impl SplitInput {
     }
 
     /// Draws the text box and handles its hotkeys.
+    /// The emote picker is open.
+    pub fn emote_picker_open(&self) -> bool {
+        self.emote_popup.is_open()
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,

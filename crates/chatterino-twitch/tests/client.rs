@@ -175,6 +175,18 @@ async fn oauth_login_sends_messages_and_replies() {
         expect_line(&mut ws, "@reply-parent-msg-id").await,
         "@reply-parent-msg-id=parent-1 PRIVMSG #chan yes"
     );
+    client.send_message_as_webchat("chan", "hey").unwrap();
+    let line = expect_line(&mut ws, "@client-nonce").await;
+    let nonce = line
+        .strip_prefix("@client-nonce=")
+        .and_then(|l| l.strip_suffix(" PRIVMSG #chan hey"))
+        .unwrap();
+    assert_eq!(nonce.len(), 32);
+    assert!(
+        nonce
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+    );
 }
 
 #[tokio::test]
