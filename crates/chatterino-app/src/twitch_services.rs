@@ -78,6 +78,12 @@ pub enum CommandOutput {
 }
 
 enum Update {
+    /// A `/mods` or `/vips` result: `(display name, login)` pairs.
+    UserList {
+        channel: String,
+        prefix: String,
+        users: Vec<(String, String)>,
+    },
     Streams {
         batch: Vec<String>,
         streams: Vec<Stream>,
@@ -114,10 +120,10 @@ enum Update {
     /// Forget what belonged to the previous account: its Twitch emotes and
     /// the users it whispered with (`TwitchAccount::whisperUsers_`).
     AccountChanged,
-    /// The account's Twitch emotes, name to ID (`reloadEmotes`).
+    /// The account's Twitch emotes and sets (`reloadEmotes`).
     OwnTwitchEmotes {
         for_user: String,
-        emotes: std::collections::HashMap<String, String>,
+        emotes: chatterino_core::own_emotes::OwnTwitchEmotes,
     },
     /// The account's blocked users (`TwitchAccount::loadBlocks`),
     /// replacing the ones known.
@@ -344,8 +350,8 @@ impl TwitchServices {
         }
     }
 
-    /// `TwitchAccount::reloadEmotes`, on every account change. The first
-    /// emote with a name wins, like its `try_emplace`.
+    /// `TwitchAccount::reloadEmotes`, on every account change, with the
+    /// sub and bits set owners' names (`TwitchUsers::resolveID`).
     fn load_own_emotes(&self) {
         if self.user_id.is_empty() {
             return;
@@ -355,11 +361,36 @@ impl TwitchServices {
         self.runtime.spawn(async move {
             match helix.get_user_emotes(&for_user).await {
                 Ok(list) => {
-                    let mut emotes = std::collections::HashMap::with_capacity(list.len());
-                    for e in list {
-                        let name = chatterino_providers::twitch::clean_up_emote_code(&e.name);
-                        emotes.entry(name).or_insert(e.id);
+                    use chatterino_core::own_emotes::OwnTwitchEmotes;
+                    let mut names = std::collections::HashMap::new();
+                    // The emotes first, with "Twitch" titles until the owners'
+                    // names arrive (`resolveID` is lazy in C++ too).
+                    let _ = tx.send(Update::OwnTwitchEmotes {
+                        for_user: for_user.clone(),
+                        emotes: OwnTwitchEmotes::build(&list, &names),
+                    });
+                    ctx.request_repaint();
+                    let ids = OwnTwitchEmotes::owner_ids(&list);
+                    // Helix takes at most 100 IDs per request.
+                    for chunk in ids.chunks(100) {
+                        let chunk: Vec<&str> = chunk.iter().map(String::as_str).collect();
+                        for attempt in 0..3 {
+                            match helix.fetch_users(&chunk, &[]).await {
+                                Ok(users) => {
+                                    names.extend(users.into_iter().map(|u| (u.id, u.login)));
+                                    break;
+                                }
+                                Err(err) => {
+                                    tracing::warn!(%err, attempt, "Failed to resolve emote owners");
+                                    tokio::time::sleep(Duration::from_secs(2 << attempt)).await;
+                                }
+                            }
+                        }
                     }
+                    if names.is_empty() {
+                        return;
+                    }
+                    let emotes = OwnTwitchEmotes::build(&list, &names);
                     let _ = tx.send(Update::OwnTwitchEmotes { for_user, emotes });
                     ctx.request_repaint();
                 }
@@ -755,6 +786,30 @@ impl TwitchServices {
         });
     }
 
+    /// Like [`Self::spawn_command`], for commands that list users
+    /// (`makeListOfUsersMessage`): `Ok((prefix, users))` becomes a line of
+    /// clickable names, `Err(text)` a system message.
+    pub fn spawn_user_list<F>(&self, channel: String, work: F)
+    where
+        F: std::future::Future<Output = Result<(String, Vec<(String, String)>), String>>
+            + Send
+            + 'static,
+    {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        self.runtime.spawn(async move {
+            let update = match work.await {
+                Ok((prefix, users)) => Update::UserList {
+                    channel,
+                    prefix,
+                    users,
+                },
+                Err(text) => Update::SystemMessage { channel, text },
+            };
+            let _ = tx.send(update);
+            ctx.request_repaint();
+        });
+    }
+
     /// Runs timers and applies finished work. Call once per frame.
     pub fn poll(&mut self, state: &mut ChatState, moderation: &ModerationOptions) {
         self.refresh_eventsub(state);
@@ -879,6 +934,20 @@ impl TwitchServices {
                 reconnect,
                 result,
             } => self.apply_history(state, &channel, reconnect, result),
+            Update::UserList {
+                channel,
+                prefix,
+                users,
+            } => {
+                if let Some(channel) = state.channel_mut(&channel) {
+                    let msg = chatterino_core::moderation::list_of_users_message(
+                        &prefix,
+                        &users,
+                        &channel.user_colors,
+                    );
+                    channel.push(msg);
+                }
+            }
             Update::SystemMessage { channel, text } => {
                 if let Some(channel) = state.channel_mut(&channel) {
                     channel.push(chatterino_core::Message::system(&text));
@@ -891,12 +960,16 @@ impl TwitchServices {
                 text,
             } => state.add_sent_whisper(&sender, &target, &target_login, &text),
             Update::AccountChanged => {
-                state.own_twitch_emotes = std::sync::Arc::default();
+                if let Ok(mut own) = state.own_twitch_emotes.write() {
+                    *own = Default::default();
+                }
                 state.whispers.chatters = Default::default();
             }
             Update::OwnTwitchEmotes { for_user, emotes } => {
-                if for_user == self.user_id {
-                    state.own_twitch_emotes = std::sync::Arc::new(emotes);
+                if for_user == self.user_id
+                    && let Ok(mut own) = state.own_twitch_emotes.write()
+                {
+                    *own = emotes;
                 }
             }
             Update::Blocked { id, login, blocked } => {

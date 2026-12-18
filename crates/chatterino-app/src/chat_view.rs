@@ -106,6 +106,8 @@ pub enum ElementLink {
     ViewThread(String),
     /// `Link::ReplyToMessage` with the message id.
     ReplyToMessage(String),
+    /// `Link::JumpToOrCreateChannel` (Technorino's `#channel` links).
+    JumpToChannel(String),
 }
 
 /// An emote's or badge's images for "Open" and "Copy" in the context menu
@@ -163,6 +165,9 @@ pub enum ChatAction {
     Reply { message_id: String },
     /// Open a reply thread (`ChannelView::showReplyThreadPopup`).
     ViewThread { root_id: String },
+    /// `Link::JumpToOrCreateChannel`: select the split showing the
+    /// channel, or open it in a new tab.
+    JumpToChannel(String),
 }
 
 /// How a view shows replies, from the settings.
@@ -315,6 +320,17 @@ struct MenuTarget {
 struct SplitView {
     index: MessageIndex,
     memory: ViewMemory,
+    /// The reply target being brought into view, and frames left to try
+    /// (heights of messages laid out on the way can change).
+    revealing: Option<(String, u8)>,
+    /// The reply target last revealed, so it's revealed once.
+    revealed: Option<String>,
+    /// Whether the view followed new messages when reply navigation
+    /// started (`returnToLatestMessagesAfterReplyNavigation_`).
+    return_to_latest: bool,
+    /// Where this view's scroll position should be next frame; a
+    /// different one means the user scrolled.
+    expected_start: Option<f32>,
 }
 
 /// Measures with the chat font for height estimates: an average character
@@ -495,6 +511,9 @@ struct SelectState {
     /// `lastDoubleClickPosition_` and when `clickTimer_` (500 ms) started;
     /// a click there within that time selects the whole message.
     last_double_click: Option<(f64, Pos2)>,
+    /// A double click on a message happened this frame
+    /// (`mouseDoubleClickEvent`), for "Double click to open links".
+    double_clicked: bool,
 }
 
 /// Where a pointer is in a view: a message, its layout and the position
@@ -728,6 +747,7 @@ impl ChatView {
         let cache = self.splits.entry(split).or_default();
         let select = self.selections.entry(split).or_default();
         let view = self.views.entry(split).or_default();
+        let reply_target = self.reply_target.as_deref();
 
         egui::ScrollArea::vertical()
             .id_salt(("chat", split))
@@ -813,9 +833,68 @@ impl ChatView {
                         cache.get(&msg.seq).map(|l| l.height)
                     },
                 );
-                if settled.shift != 0.0 {
+                // Reply navigation: bring a newly picked target into view,
+                // and go back to the newest messages once it's cleared if
+                // the view followed them before (`setReplyNavigationTarget`).
+                let mut reveal = 0.0;
+                // `updateReplyNavigationScrollState`: scrolling by hand
+                // while a target is picked decides again whether to go
+                // back to the newest messages.
+                if reply_target.is_some()
+                    && view.revealing.is_none()
+                    && view
+                        .expected_start
+                        .is_some_and(|e| (e - viewport.min.y).abs() > 0.5)
+                {
+                    view.return_to_latest = follow;
+                }
+                if reply_target != view.revealed.as_deref() {
+                    match reply_target {
+                        Some(id) => {
+                            if view.revealed.is_none() {
+                                view.return_to_latest = follow;
+                            }
+                            view.revealing = Some((id.to_owned(), 4));
+                        }
+                        None => {
+                            view.revealing = None;
+                            if std::mem::take(&mut view.return_to_latest) {
+                                reveal = (view.index.total_height() - viewport.height()).max(0.0)
+                                    - settled.start;
+                            }
+                        }
+                    }
+                    view.revealed = reply_target.map(str::to_owned);
+                }
+                if let Some((id, tries)) = &mut view.revealing {
+                    let target = channel
+                        .messages
+                        .iter()
+                        .rev()
+                        .find(|m| m.id.as_deref() == Some(id.as_str()))
+                        .and_then(|m| view.index.find(m.seq));
+                    let goal = target.and_then(|i| {
+                        message_view::reveal_start(
+                            view.index.top(i),
+                            view.index.height(i),
+                            settled.start,
+                            viewport.height(),
+                        )
+                    });
+                    *tries = tries.saturating_sub(1);
+                    let done = goal.is_none() || *tries == 0;
+                    if let Some(goal) = goal {
+                        reveal = goal - settled.start;
+                    }
+                    if done {
+                        view.revealing = None;
+                    }
+                }
+                let delta = settled.shift + reveal;
+                view.expected_start = Some(viewport.min.y + delta);
+                if delta != 0.0 {
                     ctx.ui.scroll_with_delta_animation(
-                        vec2(0.0, -settled.shift),
+                        vec2(0.0, -delta),
                         egui::style::ScrollAnimation::none(),
                     );
                 }
@@ -841,6 +920,7 @@ impl ChatView {
                 // frame.
                 let rect = alloc.translate(vec2(0.0, viewport.min.y - settled.start));
                 let copy = handle_selection(ctx.ui, rect, &order, cache, select, split);
+                let double_clicked = std::mem::take(&mut select.double_clicked);
                 if copy {
                     let text = full_selection_text(
                         &select.selection,
@@ -1036,7 +1116,14 @@ impl ChatView {
                         .filter(|c| !c.is_empty())
                         .unwrap_or_else(|| channel.name.clone())
                 };
-                if response.clicked() || response.middle_clicked() {
+                // `linksDoubleClickOnly`: clicks don't open links, double
+                // clicks do (`mouseDoubleClickEvent`).
+                let open_link = if tip_options.double_click_only {
+                    double_clicked
+                } else {
+                    response.clicked() || response.middle_clicked()
+                };
+                if open_link {
                     match link {
                         Some(ElementLink::Url(url)) => open_url(&link_info::open_url(&url)),
                         Some(ElementLink::UserInfo(user) | ElementLink::UserWhisper(user)) => {
@@ -1054,6 +1141,9 @@ impl ChatView {
                         }
                         Some(ElementLink::ViewThread(root_id)) => {
                             actions.push(ChatAction::ViewThread { root_id });
+                        }
+                        Some(ElementLink::JumpToChannel(name)) => {
+                            actions.push(ChatAction::JumpToChannel(name));
                         }
                         Some(ElementLink::ReplyToMessage(id)) => {
                             let msg = hovered.and_then(|(seq, _)| {
@@ -1428,6 +1518,7 @@ fn press(
             return;
         };
         state.double_click = true;
+        state.double_clicked = true;
         state.left_down = false;
         state.last_double_click = Some((time, p));
         match hit.layout.word_at(hit.pos) {
@@ -1908,6 +1999,7 @@ impl LayoutCtx<'_> {
             | Word::Span { .. }
             | Word::Link(_)
             | Word::LinkSpan { .. }
+            | Word::ChannelLink { .. }
             | Word::Emote { .. }
             | Word::Cheer(_) => {}
         }
@@ -2134,6 +2226,7 @@ impl LayoutCtx<'_> {
                             self.link(&mut lines, &link, colors.system);
                         }
                     }
+                    Word::ChannelLink { .. } => self.channel_link(&mut lines, word, &msg.text),
                     Word::Emote { .. } => {}
                     other => self.special_word(&mut lines, other),
                 }
@@ -2364,6 +2457,16 @@ impl LayoutCtx<'_> {
         }
     }
 
+    /// `#name` in the link color, opening the channel
+    /// (`MessageBuilder::addWordFromUserMessage` with `channelLinks`).
+    fn channel_link(&self, lines: &mut Lines, word: &Word, text: &str) {
+        if let Some((text, name)) = word.channel_link(text) {
+            let link = Some(ElementLink::JumpToChannel(name));
+            let font = self.fonts.medium.clone();
+            self.text_with_link(lines, text, self.colors.link, true, link, &font);
+        }
+    }
+
     fn words(&mut self, lines: &mut Lines, msg: &Message, color: Color32, dim: bool) {
         for word in &msg.words {
             match word {
@@ -2377,6 +2480,7 @@ impl LayoutCtx<'_> {
                         self.link(lines, &link, color);
                     }
                 }
+                Word::ChannelLink { .. } => self.channel_link(lines, word, &msg.text),
                 Word::Mention { .. }
                 | Word::Button { .. }
                 | Word::LineBreak

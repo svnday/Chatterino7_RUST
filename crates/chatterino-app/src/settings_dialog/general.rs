@@ -1306,6 +1306,14 @@ pub fn layout() -> Vec<Item> {
         )
         .tooltip("Find mentions of users in chat without the @ prefix."),
     );
+    l.add(
+        Widget::checkbox("Convert #text to channel links", &keys::CHANNEL_LINKS)
+            .tooltip("Technorino: clicking #name in chat opens that channel."),
+    );
+    l.add(Widget::checkbox(
+        "Show placeholder in text input box",
+        &keys::SHOW_TEXT_INPUT_PLACEHOLDER,
+    ));
     l.add(Widget::checkbox(
         "Show username autocompletion popup menu",
         &keys::SHOW_USERNAME_COMPLETION_MENU,
@@ -1399,7 +1407,8 @@ pub fn layout() -> Vec<Item> {
         "Max number of history messages to load on connect",
         &keys::TWITCH_MESSAGE_HISTORY_LIMIT,
         10,
-        800,
+        // Technorino raises chatterino7's 800.
+        10_000,
         10,
         "",
     ));

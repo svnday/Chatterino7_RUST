@@ -65,6 +65,8 @@ const INPUT_HEIGHT: f32 = 30.0;
 /// Extra room for the "Replying to" bar (`scaledMaxHeight` grows from
 /// 150 to 250 while replying).
 const REPLY_BAR_HEIGHT: f32 = 48.0;
+/// The input history search line above the input box.
+const SEARCH_BAR_HEIGHT: f32 = 22.0;
 
 /// What we keep in eframe's storage. The token itself is in the keychain.
 /// `channels` and `selected` are from before splits, and only read once
@@ -387,6 +389,8 @@ pub struct ChatterinoApp {
     /// The single-key window hotkeys that switch tabs, and the settings
     /// generation they were read at.
     window_hotkeys: Vec<chatterino_settings::hotkeys::Hotkey>,
+    /// `incremental-search-history` bindings for the input boxes.
+    search_hotkeys: std::sync::Arc<[crate::split_input::SearchHotkey]>,
     applied_hotkeys_generation: Option<u64>,
     /// The last click was on the splits rather than in a popup window, so
     /// split hotkeys go to the focused split.
@@ -555,6 +559,7 @@ impl ChatterinoApp {
             tab_highlights: Default::default(),
             quick_switcher: QuickSwitcher::default(),
             window_hotkeys: Vec::new(),
+            search_hotkeys: Default::default(),
             hotkeys: Default::default(),
             splits_have_keyboard: true,
             open_windows: HashSet::new(),
@@ -1068,6 +1073,7 @@ impl ChatterinoApp {
             self.applied_hotkeys_generation = Some(generation);
             self.hotkeys = chatterino_settings::hotkeys::Hotkeys::load(&mut self.settings);
             self.window_hotkeys = window_hotkeys::load(&self.hotkeys);
+            self.search_hotkeys = crate::split_input::SearchHotkey::load(&self.hotkeys).into();
         }
         // Qt scopes split hotkeys to the focused split. Here a popup window
         // (user card, search, …) that opens or is clicked takes them away
@@ -1127,6 +1133,11 @@ impl ChatterinoApp {
                             self.change_multichannel_context(id, arg.as_deref());
                         }
                     }
+                    WindowAction::ReloadEmotes(arg) => {
+                        if let Some(id) = hotkey_split {
+                            self.reload_emotes(id, arg.as_deref());
+                        }
+                    }
                 }
             }
         }
@@ -1146,6 +1157,23 @@ impl ChatterinoApp {
                 }
             }
             None => {}
+        }
+    }
+
+    /// `ChannelView::handleLinkClick` for `Link::JumpToOrCreateChannel`:
+    /// selects the first split in the main window showing the Twitch
+    /// channel, or opens it in a new tab.
+    fn jump_to_channel(&mut self, name: &str) {
+        let found = self.main_window().tabs.iter().find_map(|tab| {
+            tab.splits
+                .splits()
+                .into_iter()
+                .find(|s| s.kind == "twitch" && s.channel.eq_ignore_ascii_case(name))
+                .map(|s| (tab.uid.0, s.id))
+        });
+        match found {
+            Some((tab, split)) => self.select_tab_uid(tab, Some(split)),
+            None => self.new_tab_with_channel(name),
         }
     }
 
@@ -1898,6 +1926,23 @@ impl ChatterinoApp {
         }
     }
 
+    /// The `reloadEmotes` split action (`Split::actions`): the channel's
+    /// third-party emotes unless the argument is `subscriber`, and the
+    /// global Twitch badges unless it is `channel` or `subscriber`. Twitch
+    /// subscriber emotes are not reloaded: the Rust app has none to reload.
+    fn reload_emotes(&mut self, split: SplitId, arg: Option<&str>) {
+        let Some(channel) = self.split_channel(split).filter(|c| !c.starts_with('/')) else {
+            return;
+        };
+        if arg != Some("subscriber") {
+            self.emotes
+                .reload_channel_emotes(&channel, std::time::Instant::now());
+        }
+        if !matches!(arg, Some("channel" | "subscriber")) {
+            self.emotes.reload_global_badges(&channel);
+        }
+    }
+
     /// `changeMultichannelContext` and "Set Context": picks the channel a
     /// multi-channel split sends to.
     fn change_multichannel_context(&mut self, split: SplitId, arg: Option<&str>) {
@@ -2080,6 +2125,7 @@ impl ChatterinoApp {
             }
             ChatAction::Reply { message_id } => self.set_input_reply(split, &message_id),
             ChatAction::ViewThread { root_id } => self.show_reply_thread_popup(split, &root_id),
+            ChatAction::JumpToChannel(name) => self.jump_to_channel(&name),
             ChatAction::Mention(user) => {
                 // formatUserMention with mentionUsersWithComma (on by
                 // default): a comma when the mention is the first word.
@@ -2657,21 +2703,27 @@ impl ChatterinoApp {
                 REPLY_BAR_HEIGHT
             } else {
                 0.0
+            }
+            + if self.inputs.get(&id).is_some_and(SplitInput::has_search_bar) {
+                SEARCH_BAR_HEIGHT
+            } else {
+                0.0
             };
         let input_rect = egui::Rect::from_min_max(
             egui::pos2(rect.min.x + 4.0, rect.max.y - input_height + 3.0),
             egui::pos2(rect.max.x - 4.0, rect.max.y - 3.0),
         );
-        let hint = if name.starts_with('/') {
-            String::new()
-        } else if split.kind == "multi" {
-            // Split::updateInputPlaceholder
-            format!("Send message in {name}...")
-        } else if self.account.is_some() {
-            format!("Send message to #{name}")
-        } else {
-            "Read-only (not logged in)".to_owned()
-        };
+        // Split::updateInputPlaceholder, with Technorino's channel name.
+        let hint =
+            if name.starts_with('/') || !self.settings.get(&keys::SHOW_TEXT_INPUT_PLACEHOLDER) {
+                String::new()
+            } else if split.kind == "multi" {
+                format!("Send message in {name}...")
+            } else if let Some(account) = &self.account {
+                format!("Send message as {} in {name}...", account.login)
+            } else {
+                "Log in to send messages...".to_owned()
+            };
         let mut input_ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(input_rect)
@@ -2680,6 +2732,7 @@ impl ChatterinoApp {
         let input_id = input_ui.make_persistent_id(("split-input-text", id));
         let input = self.inputs.entry(id).or_default();
         input.style = input_style(&self.settings, &self.theme);
+        input.search_hotkeys = self.search_hotkeys.clone();
         let completion = self.state.channel(&name).map(|channel| CompletionInput {
             channel,
             commands: &self.command_items,
@@ -2891,6 +2944,7 @@ impl ChatterinoApp {
         self.services.set_notify_options(notify_options(s));
         self.state
             .set_find_all_usernames(s.get(&keys::FIND_ALL_USERNAMES));
+        self.state.set_channel_links(s.get(&keys::CHANNEL_LINKS));
         self.state.set_stack_bits(s.get(&keys::STACK_BITS));
         self.state
             .set_scrollback_limit(s.get(&keys::SCROLLBACK_SPLIT_LIMIT).max(1) as usize);
@@ -3671,6 +3725,8 @@ fn input_style(settings: &Settings, theme: &Theme) -> crate::split_input::InputS
         show_send_button: settings.get(&keys::SHOW_SEND_BUTTON),
         overflow: settings.get(&keys::MESSAGE_OVERFLOW),
         reply_prefix: rgba(theme.messages.text_colors.chat_placeholder),
+        search_highlight: rgba(theme.splits.input.search_highlight_background),
+        search_fail: rgba(theme.splits.input.search_fail_text),
     }
 }
 

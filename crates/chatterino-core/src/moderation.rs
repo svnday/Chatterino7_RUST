@@ -167,6 +167,39 @@ pub fn notice_text(text: &str, msg_id: Option<&str>, login: Option<&str>) -> Opt
     })
 }
 
+/// `MessageBuilder::makeListOfUsersMessage` for Helix users (`/mods`,
+/// `/vips`): the prefix, then each `(display name, login)` as a clickable
+/// name in its user color, separated by commas. The text has a space
+/// after the prefix, which the C++ Helix overload leaves out (a bug that
+/// only shows in search and copied text).
+pub fn list_of_users_message(
+    prefix: &str,
+    users: &[(String, String)],
+    colors: &std::collections::HashMap<String, crate::Rgb>,
+) -> Message {
+    let names: Vec<&str> = users.iter().map(|(name, _)| name.as_str()).collect();
+    let mut msg = Message::system(&format!("{prefix} {}", names.join(", ")));
+    let mut words: Vec<crate::Word> = prefix
+        .split(' ')
+        .filter(|w| !w.is_empty())
+        .map(crate::Word::text)
+        .collect();
+    for (i, (name, login)) in users.iter().enumerate() {
+        if i > 0 {
+            words.push(crate::Word::text(","));
+        }
+        words.push(crate::Word::Mention(Box::new(crate::Mention {
+            text: name.clone(),
+            login: login.clone(),
+            color: colors.get(&login.to_lowercase()).copied(),
+            text_fallback: false,
+            trailing_space: false,
+        })));
+    }
+    msg.words = words;
+    msg
+}
+
 impl Channel {
     /// Replaces the message at `index`, with a new seq so views lay it out
     /// again (`Channel::replaceMessage`).
@@ -324,6 +357,34 @@ impl Channel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_of_users_has_clickable_colored_names() {
+        let colors = std::collections::HashMap::from([("bob".to_owned(), [1, 2, 3])]);
+        let users = vec![
+            ("Bob".to_owned(), "bob".to_owned()),
+            ("alice".to_owned(), "alice".to_owned()),
+        ];
+        let msg = list_of_users_message("The moderators of this channel are", &users, &colors);
+        assert_eq!(&*msg.text, "The moderators of this channel are Bob, alice");
+        let mentions: Vec<_> = msg
+            .words
+            .iter()
+            .filter_map(|w| match w {
+                crate::Word::Mention(m) => Some((m.text.as_str(), m.login.as_str(), m.color)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            mentions,
+            [("Bob", "bob", Some([1, 2, 3])), ("alice", "alice", None)]
+        );
+        assert!(
+            msg.words
+                .iter()
+                .any(|w| matches!(w, crate::Word::Text(t) if &**t == ","))
+        );
+    }
 
     fn chat(login: &str, id: &str, text: &str) -> Message {
         let mut m = Message::system(text);

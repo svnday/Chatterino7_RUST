@@ -27,7 +27,7 @@ use chatterino_core::completion::{
     self, CommandItem, CompletionKind, CompletionSettings, CompletionSources, PopupItem,
     TabCompletion,
 };
-use chatterino_core::input_history::InputHistory;
+use chatterino_core::input_history::{HistorySearch, InputHistory, SearchStatus};
 use chatterino_core::{Channel, Message};
 use chatterino_settings::enums::MessageOverflow;
 use eframe::egui::{self, Key, Modifiers, vec2};
@@ -47,6 +47,10 @@ pub struct InputStyle {
     pub overflow: MessageOverflow,
     /// The `@name ` of an inline reply (`messages.textColors.chatPlaceholder`).
     pub reply_prefix: egui::Color32,
+    /// `splits.input.searchHighlightBackground`.
+    pub search_highlight: egui::Color32,
+    /// `splits.input.searchFailText`.
+    pub search_fail: egui::Color32,
 }
 
 impl Default for InputStyle {
@@ -56,6 +60,8 @@ impl Default for InputStyle {
             show_send_button: false,
             overflow: MessageOverflow::Highlight,
             reply_prefix: egui::Color32::GRAY,
+            search_highlight: egui::Color32::from_rgba_unmultiplied(255, 255, 0, 60),
+            search_fail: egui::Color32::RED,
         }
     }
 }
@@ -90,6 +96,73 @@ fn color_spans(
 enum SpanKind {
     ReplyPrefix,
     Overflow,
+}
+
+/// A key bound to `incremental-search-history` and its arguments.
+#[derive(Debug, Clone)]
+pub struct SearchHotkey {
+    pub combo: chatterino_settings::hotkeys::KeyCombo,
+    pub backwards: bool,
+    pub loop_around: bool,
+}
+
+impl SearchHotkey {
+    /// The split input hotkeys bound to `incremental-search-history`
+    /// (`<forward/backward> <loop/noloop>`). C++ binds none by default.
+    pub fn load(hotkeys: &chatterino_settings::hotkeys::Hotkeys) -> Vec<Self> {
+        use chatterino_settings::hotkeys::Category;
+        hotkeys
+            .all()
+            .iter()
+            .filter(|h| h.category == Category::SplitInput)
+            .filter(|h| h.action == "incremental-search-history")
+            .filter(|h| h.key_sequence.0.len() == 1)
+            .map(|h| Self {
+                combo: h.key_sequence.0[0].clone(),
+                backwards: h.arguments.first().is_some_and(|a| a == "backward"),
+                loop_around: h.arguments.get(1).is_some_and(|a| a == "loop"),
+            })
+            .collect()
+    }
+}
+
+/// The search hotkey pressed this frame, consuming its key event.
+fn take_search_hotkey(ui: &egui::Ui, keys: &[SearchHotkey]) -> Option<(bool, bool)> {
+    if keys.is_empty() {
+        return None;
+    }
+    ui.input_mut(|i| {
+        let mut found = None;
+        i.events.retain(|event| {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+            else {
+                return true;
+            };
+            let Some(name) = crate::settings_dialog::hotkeys::qt_key_name(*key) else {
+                return true;
+            };
+            let hit = keys.iter().find(|k| {
+                k.combo.key.eq_ignore_ascii_case(name)
+                    && k.combo.ctrl == modifiers.ctrl
+                    && k.combo.alt == modifiers.alt
+                    && k.combo.shift == modifiers.shift
+                    && !k.combo.meta
+            });
+            match hit {
+                Some(k) if found.is_none() => {
+                    found = Some((k.backwards, k.loop_around));
+                    false
+                }
+                _ => true,
+            }
+        });
+        found
+    })
 }
 
 /// What the user asked the input box to do this frame.
@@ -159,6 +232,15 @@ pub struct SplitInput {
     in_thread_popup: bool,
     /// Set by the app before each frame.
     pub style: InputStyle,
+    /// The running history search (`inHistorySearch`), its status label
+    /// and whether it found nothing (`historySearchFailed`).
+    search: Option<HistorySearch>,
+    search_label: String,
+    search_failed: bool,
+    /// Ask for focus on the search box next frame.
+    search_focus: bool,
+    /// The bound `incremental-search-history` hotkeys; set by the app.
+    pub search_hotkeys: std::sync::Arc<[SearchHotkey]>,
     /// The reply was picked with Ctrl+Up/Down (`replyNavigationTarget_`),
     /// so the chat outlines it.
     navigated: bool,
@@ -171,6 +253,103 @@ impl SplitInput {
             in_thread_popup: true,
             ..Self::default()
         }
+    }
+
+    /// `startHistorySearch`: opens the search box, or cycles when it's open.
+    fn start_history_search(&mut self, backwards: bool, loop_around: bool) {
+        if let Some(search) = &mut self.search {
+            let status = search.cycle(&mut self.history, backwards, loop_around);
+            self.apply_search_status(status);
+            return;
+        }
+        let mut search = HistorySearch::start(&self.history, backwards, loop_around);
+        let status = search.refresh(&mut self.history);
+        self.search = Some(search);
+        self.search_focus = true;
+        self.apply_search_status(status);
+    }
+
+    /// `updateSelectedHistorySearchMatch` / `updateHistorySearchStatus`.
+    fn apply_search_status(&mut self, status: SearchStatus) {
+        match status {
+            SearchStatus::Empty => {
+                self.search_label.clear();
+                self.search_failed = false;
+            }
+            SearchStatus::NoMatch => {
+                self.search_label = "no match".to_owned();
+                self.search_failed = true;
+            }
+            SearchStatus::Match { text, label } => {
+                self.text = text;
+                self.tab = None;
+                self.search_label = label;
+                self.search_failed = false;
+            }
+        }
+    }
+
+    /// The search line above the box (`historySearchWrap`); Escape, Enter
+    /// or leaving it ends the search (`stopHistorySearchIfNecessary`).
+    fn history_search_bar(&mut self, ui: &mut egui::Ui, id: egui::Id, search_id: egui::Id) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        let style = self.style;
+        let (failed, label) = (self.search_failed, self.search_label.clone());
+        let mut changed = false;
+        let mut stop = false;
+        ui.horizontal(|ui| {
+            let mut query = egui::RichText::new(&label).small();
+            if failed {
+                query = query.color(style.search_fail);
+            }
+            let label_width = if label.is_empty() { 0.0 } else { 60.0 };
+            let mut edit = egui::TextEdit::singleline(&mut search.query)
+                .id(search_id)
+                .hint_text("Search input history...")
+                .frame(egui::Frame::NONE)
+                .desired_width(ui.available_width() - label_width);
+            if failed {
+                edit = edit.text_color(style.search_fail);
+            }
+            let response = ui.add(edit);
+            changed = response.changed();
+            if self.search_focus {
+                response.request_focus();
+                self.search_focus = false;
+            } else if response.lost_focus() || !response.has_focus() {
+                stop = true;
+            }
+            if !label.is_empty() {
+                ui.label(query);
+            }
+        });
+        let ended_by_key = ui.input_mut(|i| {
+            i.consume_key(Modifiers::NONE, Key::Escape)
+                || i.consume_key(Modifiers::NONE, Key::Enter)
+        });
+        stop |= ended_by_key;
+        if changed && !stop {
+            let status = search.refresh(&mut self.history);
+            self.apply_search_status(status);
+        }
+        if stop {
+            self.search = None;
+            self.search_label.clear();
+            self.search_failed = false;
+            // Back to the box, unless the user clicked somewhere else.
+            if ended_by_key || ui.ctx().memory(|m| m.focused().is_none()) {
+                ui.ctx().memory_mut(|m| m.request_focus(id));
+                let end = self.text.chars().count();
+                self.set_text_cursor(ui.ctx(), id, end);
+            }
+        }
+    }
+
+    /// Whether the history search line shows above the box.
+    pub fn has_search_bar(&self) -> bool {
+        self.search.is_some()
     }
 
     /// Puts the keyboard focus in the box.
@@ -191,12 +370,22 @@ impl SplitInput {
         let ctx = ui.ctx().clone();
         self.id = Some(id);
         let focused = ctx.memory(|m| m.has_focus(id));
+        let search_id = id.with("history-search");
+        let search_focused = ctx.memory(|m| m.has_focus(search_id));
+        // `incremental-search-history`: starts the search, or moves to the
+        // next match while searching.
+        if (focused || search_focused)
+            && let Some((backwards, loop_around)) = take_search_hotkey(ui, &self.search_hotkeys)
+        {
+            self.start_history_search(backwards, loop_around);
+        }
         let mut action = None;
         if focused {
             action = self.handle_keys(ui, id, completion.as_mut());
         } else {
             self.popup = None;
         }
+        self.history_search_bar(ui, id, search_id);
         if self.reply_bar(ui) {
             self.set_reply(&ctx, None);
         }
@@ -209,40 +398,57 @@ impl SplitInput {
             .filter(|_| !self.in_thread_popup)
             .map(ReplyTarget::prefix);
         let mut send_clicked = false;
+        let search_match = self
+            .search
+            .as_ref()
+            .filter(|s| !s.query.is_empty() && !self.search_failed)
+            .and_then(|s| {
+                let at = chatterino_core::input_history::find_ignoring_case(&self.text, &s.query)?;
+                Some(at..at + s.query.chars().count())
+            });
         let response = ui
             .horizontal(|ui| {
                 let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
                     let text = text.as_str();
                     let font = egui::TextStyle::Body.resolve(ui.style());
                     let normal = ui.visuals().text_color();
+                    let spans = color_spans(text, reply_prefix.as_deref(), style.overflow);
                     let mut job = egui::text::LayoutJob::default();
                     job.wrap.max_width = wrap;
-                    let byte = |char_index: usize| {
-                        text.char_indices()
-                            .nth(char_index)
-                            .map_or(text.len(), |(b, _)| b)
-                    };
-                    let mut at = 0;
-                    let mut push = |job: &mut egui::text::LayoutJob, to: usize, color| {
-                        if to > at {
-                            job.append(
-                                &text[at..to],
-                                0.0,
-                                egui::TextFormat::simple(font.clone(), color),
-                            );
-                            at = to;
+                    let format = |(color, found): (egui::Color32, bool)| {
+                        let mut f = egui::TextFormat::simple(font.clone(), color);
+                        if found {
+                            // The history search's match (`searchHighlightBackground`,
+                            // underlined).
+                            f.background = style.search_highlight;
+                            f.underline = egui::Stroke::new(1.0, color);
                         }
+                        f
                     };
-                    for (range, kind) in color_spans(text, reply_prefix.as_deref(), style.overflow)
-                    {
-                        push(&mut job, byte(range.start), normal);
-                        let color = match kind {
-                            SpanKind::ReplyPrefix => style.reply_prefix,
-                            SpanKind::Overflow => egui::Color32::RED,
-                        };
-                        push(&mut job, byte(range.end), color);
+                    // Runs of characters that look the same.
+                    let mut run: Option<(usize, (egui::Color32, bool))> = None;
+                    for (ci, (b, _)) in text.char_indices().enumerate() {
+                        let color = spans.iter().find(|(r, _)| r.contains(&ci)).map_or(
+                            normal,
+                            |(_, kind)| match kind {
+                                SpanKind::ReplyPrefix => style.reply_prefix,
+                                SpanKind::Overflow => egui::Color32::RED,
+                            },
+                        );
+                        let found = search_match.as_ref().is_some_and(|r| r.contains(&ci));
+                        let look = (color, found);
+                        match run {
+                            Some((_, prev)) if prev == look => {}
+                            Some((start, prev)) => {
+                                job.append(&text[start..b], 0.0, format(prev));
+                                run = Some((b, look));
+                            }
+                            None => run = Some((b, look)),
+                        }
                     }
-                    push(&mut job, text.len(), normal);
+                    if let Some((start, look)) = run {
+                        job.append(&text[start..], 0.0, format(look));
+                    }
                     ui.fonts_mut(|f| f.layout_job(job))
                 };
                 let reserved = 28.0

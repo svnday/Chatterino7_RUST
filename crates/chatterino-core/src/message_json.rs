@@ -243,6 +243,11 @@ fn word_json(word: &Word, text: &str) -> Value {
             };
             ("TextElement", true, Some(link))
         }
+        Word::ChannelLink { .. } => {
+            let (text, name) = word.channel_link(text).unwrap_or_default();
+            out.insert("words".into(), json!([text]));
+            ("TextElement", true, Some(("JumpToOrCreateChannel", name)))
+        }
         Word::LineBreak => ("LinebreakElement", false, None),
         Word::ChannelName(name) => {
             out.insert("words".into(), json!([format!("#{name}")]));
