@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use chatterino_twitch::{
-    ClientConfig, ClientError, ClientEvent, Credentials, TwitchClient, TwitchEvent,
+    CHANNELS_PER_CONNECTION, ClientConfig, ClientError, ClientEvent, Credentials, ReadMode,
+    TwitchClient, TwitchEvent,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -153,7 +154,10 @@ async fn oauth_login_sends_messages_and_replies() {
     // Only the read connection reports its status.
     assert_eq!(
         next_event(&mut events).await,
-        ClientEvent::Connected { login: "me".into() }
+        ClientEvent::Connected {
+            login: "me".into(),
+            channels: None
+        }
     );
     assert!(
         timeout(Duration::from_millis(200), events.recv())
@@ -226,6 +230,106 @@ async fn dropped_connection_retries_with_backoff() {
     ));
     assert_eq!(expect_line(&mut ws, "JOIN").await, "JOIN #chan");
     assert_eq!(expect_line(&mut ws, "JOIN").await, "JOIN #other");
+}
+
+/// chatterino7's anonymous read mode: logged in, but the read connection
+/// joins as `justinfan64537`. `Connected` still reports the account.
+#[tokio::test]
+async fn anonymous_read_mode_reads_as_justinfan() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (client, mut events) = TwitchClient::connect(ClientConfig {
+        read_mode: ReadMode::Anonymous,
+        ..config(&listener, oauth("Me", "abc123"))
+    });
+    client.join("chan").unwrap();
+
+    let (mut read, mut write) = accept_read_and_write(&listener).await;
+    assert_eq!(expect_line(&mut read, "NICK").await, "NICK justinfan64537");
+    assert_eq!(expect_line(&mut write, "PASS").await, "PASS oauth:abc123");
+    send(&mut read, ":tmi.twitch.tv 001 justinfan64537 :Welcome").await;
+    assert_eq!(
+        next_event(&mut events).await,
+        ClientEvent::Connected {
+            login: "me".into(),
+            channels: None
+        }
+    );
+    assert_eq!(expect_line(&mut read, "JOIN").await, "JOIN #chan");
+    assert!(!client.is_anonymous(), "can still send");
+}
+
+/// `TwitchReadConnectionPoolMulti`: channels are spread over anonymous
+/// connections of up to 18 channels that join without waiting, and a
+/// connection closes when its last channel is parted.
+#[tokio::test]
+async fn parallel_read_mode_spreads_channels() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (client, mut events) = TwitchClient::connect(ClientConfig {
+        read_mode: ReadMode::AnonymousParallel,
+        // A tiny budget proves the parallel connections ignore it.
+        join_budget: 1,
+        join_cooldown: Duration::from_secs(60),
+        ..config(&listener, Credentials::Anonymous)
+    });
+    let names: Vec<String> = (0..20).map(|i| format!("c{i:02}")).collect();
+    for name in &names {
+        client.join(name).unwrap();
+    }
+
+    let mut first = accept(&listener).await;
+    let mut second = accept(&listener).await;
+    for ws in [&mut first, &mut second] {
+        assert_eq!(expect_line(ws, "NICK").await, "NICK justinfan64537");
+        send(ws, ":tmi.twitch.tv 001 justinfan64537 :Welcome").await;
+    }
+    let mut sizes = Vec::new();
+    for _ in 0..2 {
+        match next_event(&mut events).await {
+            ClientEvent::Connected {
+                channels: Some(list),
+                ..
+            } => sizes.push(list.len()),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    sizes.sort_unstable();
+    assert_eq!(sizes, [2, CHANNELS_PER_CONNECTION]);
+
+    // Every channel is joined right away, in well under the cooldown.
+    let a = count_joins(&mut first, CHANNELS_PER_CONNECTION).await;
+    let b = count_joins(&mut second, CHANNELS_PER_CONNECTION).await;
+    assert_eq!(a + b, names.len(), "{a} + {b}");
+    let mut small = if a == 2 { first } else { second };
+
+    // c18 and c19 live on the small connection; parting both closes it.
+    client.part("c18").unwrap();
+    client.part("c19").unwrap();
+    assert_eq!(expect_line(&mut small, "PART").await, "PART #c18");
+    assert_eq!(expect_line(&mut small, "PART").await, "PART #c19");
+    let closed = timeout(WAIT, async {
+        loop {
+            match small.next().await {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                Some(Ok(_)) => {}
+            }
+        }
+    })
+    .await;
+    assert!(closed.is_ok(), "empty connection should close");
+}
+
+/// Reads `JOIN`s until `n` arrived or a short pause. Returns how many.
+async fn count_joins(ws: &mut Ws, n: usize) -> usize {
+    let mut joins = 0;
+    while joins < n {
+        let Ok(Some(Ok(frame))) = timeout(Duration::from_millis(500), ws.next()).await else {
+            break;
+        };
+        if let Message::Text(text) = frame {
+            joins += text.split("\r\n").filter(|l| l.starts_with("JOIN")).count();
+        }
+    }
+    joins
 }
 
 /// Regression test: a `wss://` URL must reach the TLS handshake instead of

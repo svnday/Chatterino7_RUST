@@ -9,8 +9,14 @@
 //! a write connection that only sends. Twitch delivers our own messages to
 //! the read connection like anyone else's, with our real badges, color and
 //! emotes, so the UI never has to fake them.
+//!
+//! Like chatterino7's `TwitchReadConnectionPool`, the read side can also
+//! join anonymously ([`ReadMode::Anonymous`]), or spread channels over
+//! several anonymous connections that join without the per-user rate limit
+//! ([`ReadMode::AnonymousParallel`]), which makes starting with many
+//! channels much faster.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::Duration;
 
 use chatterino_irc::IrcMessage;
@@ -23,6 +29,32 @@ use crate::events::TwitchEvent;
 
 /// Twitch's WebSocket IRC endpoint.
 pub const TWITCH_IRC_URL: &str = "wss://irc-ws.chat.twitch.tv:443";
+
+/// The nick of anonymous connections (`ANONYMOUS_USERNAME` in
+/// `TwitchCommon.hpp`).
+pub const ANONYMOUS_USERNAME: &str = "justinfan64537";
+
+/// How many channels one parallel read connection holds
+/// (`CHANNELS_PER_CONNECTION` in `TwitchReadConnectionPool.cpp`).
+pub const CHANNELS_PER_CONNECTION: usize = 18;
+
+/// How the read connection joins channels (chatterino7's
+/// `TwitchReadConnectionMode`). Only matters when logged in: an anonymous
+/// client always reads anonymously, on one connection unless
+/// `AnonymousParallel` is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReadMode {
+    /// Join as the logged-in user, on one connection.
+    #[default]
+    Authenticated,
+    /// Join as an anonymous user, on one connection. You don't show up in
+    /// the viewer list.
+    Anonymous,
+    /// Join as an anonymous user on several connections of up to
+    /// [`CHANNELS_PER_CONNECTION`] channels each. Twitch's join limit is per
+    /// user or per anonymous connection, so these join without waiting.
+    AnonymousParallel,
+}
 
 /// How the client logs in.
 #[derive(Clone, PartialEq, Eq)]
@@ -51,6 +83,8 @@ impl std::fmt::Debug for Credentials {
 pub struct ClientConfig {
     pub url: String,
     pub credentials: Credentials,
+    /// How channels are read. See [`ReadMode`].
+    pub read_mode: ReadMode,
     /// At most `join_budget` JOINs are sent in any `join_cooldown` window,
     /// like Chatterino's join `RatelimitBucket` (18 per 12.5 s; Twitch allows
     /// 20 per 10 s).
@@ -69,6 +103,7 @@ impl Default for ClientConfig {
         Self {
             url: TWITCH_IRC_URL.to_owned(),
             credentials: Credentials::Anonymous,
+            read_mode: ReadMode::Authenticated,
             join_budget: 18,
             join_cooldown: Duration::from_millis(12_500),
             ping_interval: Duration::from_secs(60),
@@ -82,14 +117,41 @@ impl Default for ClientConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)] // Moved through a channel once; boxing buys nothing.
 pub enum ClientEvent {
-    /// Logged in and ready (Twitch sent the `001` welcome).
-    Connected { login: String },
+    /// Logged in and ready (Twitch sent the `001` welcome). `login` is the
+    /// account's login, or the anonymous nick when not logged in.
+    ///
+    /// `channels` is `None` when this is the only read connection, so every
+    /// channel is affected. With [`ReadMode::AnonymousParallel`] it lists the
+    /// channels on the connection that changed.
+    Connected {
+        login: String,
+        channels: Option<Vec<String>>,
+    },
     /// The connection dropped; the client will retry after `retry_in`.
-    Disconnected { reason: String, retry_in: Duration },
+    /// `channels` works like in `Connected`; a parallel connection that
+    /// never got welcomed lists no channels.
+    Disconnected {
+        reason: String,
+        retry_in: Duration,
+        channels: Option<Vec<String>>,
+    },
     /// Twitch rejected the credentials. The client stops.
     AuthFailed { reason: String },
     /// A chat event.
     Event(TwitchEvent),
+}
+
+impl ClientEvent {
+    /// Whether a `Connected` or `Disconnected` event is about `channel`.
+    /// Other events are always `true`; they carry their own channel.
+    pub fn affects_channel(&self, channel: &str) -> bool {
+        match self {
+            Self::Connected { channels, .. } | Self::Disconnected { channels, .. } => channels
+                .as_ref()
+                .is_none_or(|list| list.iter().any(|c| c == channel)),
+            _ => true,
+        }
+    }
 }
 
 /// Errors from [`TwitchClient`] methods.
@@ -137,11 +199,35 @@ impl TwitchClient {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let write = (config.credentials != Credentials::Anonymous).then(|| {
             let (tx, rx) = mpsc::unbounded_channel();
-            tokio::spawn(run(config.clone(), Role::Write, rx, event_tx.clone()));
+            let task = ReadTask {
+                config: config.clone(),
+                account: None,
+                scoped: false,
+            };
+            tokio::spawn(run(task, Role::Write, rx, event_tx.clone()));
             tx
         });
         let (read, read_rx) = mpsc::unbounded_channel();
-        tokio::spawn(run(config, Role::Read, read_rx, event_tx));
+        let parallel = config.read_mode == ReadMode::AnonymousParallel;
+        // The account's login is reported even when reading anonymously.
+        let account = match &config.credentials {
+            Credentials::OAuth { login, .. } => Some(login.to_lowercase()),
+            Credentials::Anonymous => None,
+        };
+        let mut read_config = config;
+        if read_config.read_mode != ReadMode::Authenticated {
+            read_config.credentials = Credentials::Anonymous;
+        }
+        let read_task = ReadTask {
+            config: read_config,
+            account,
+            scoped: false,
+        };
+        if parallel {
+            tokio::spawn(run_pool(read_task, read_rx, event_tx));
+        } else {
+            tokio::spawn(run(read_task, Role::Read, read_rx, event_tx));
+        }
         (Self { read, write }, event_rx)
     }
 
@@ -250,8 +336,88 @@ struct State {
     join_times: VecDeque<Instant>,
 }
 
-async fn run(
+/// What one connection task needs besides its commands.
+#[derive(Clone)]
+struct ReadTask {
     config: ClientConfig,
+    /// The logged-in account, reported in `Connected` instead of the
+    /// anonymous nick when reading anonymously.
+    account: Option<String>,
+    /// One of several parallel read connections: status events list its
+    /// channels.
+    scoped: bool,
+}
+
+/// `TwitchReadConnectionPoolMulti`: routes channels to anonymous
+/// connections of up to [`CHANNELS_PER_CONNECTION`] channels, opening one
+/// when all are full and closing one when its last channel is parted.
+async fn run_pool(
+    task: ReadTask,
+    mut commands: mpsc::UnboundedReceiver<Command>,
+    events: mpsc::UnboundedSender<ClientEvent>,
+) {
+    struct Conn {
+        tx: mpsc::UnboundedSender<Command>,
+        channels: usize,
+    }
+    let mut task = task;
+    task.scoped = true;
+    // Twitch limits joins per user, and each anonymous connection counts as
+    // its own user, so a connection can join its few channels at once.
+    task.config.join_budget = CHANNELS_PER_CONNECTION;
+    let mut conns: Vec<Conn> = Vec::new();
+    let mut channels: HashMap<String, usize> = HashMap::new();
+    while let Some(cmd) = commands.recv().await {
+        match cmd {
+            Command::Join(channel) => {
+                if channels.contains_key(&channel) {
+                    continue;
+                }
+                let index = match conns
+                    .iter()
+                    .position(|c| c.channels < CHANNELS_PER_CONNECTION)
+                {
+                    Some(i) => i,
+                    None => {
+                        let (tx, rx) = mpsc::unbounded_channel();
+                        tracing::debug!(id = conns.len(), "opening read connection");
+                        tokio::spawn(run(task.clone(), Role::Read, rx, events.clone()));
+                        conns.push(Conn { tx, channels: 0 });
+                        conns.len() - 1
+                    }
+                };
+                conns[index].channels += 1;
+                let _ = conns[index].tx.send(Command::Join(channel.clone()));
+                channels.insert(channel, index);
+            }
+            Command::Part(channel) => {
+                let Some(index) = channels.remove(&channel) else {
+                    continue;
+                };
+                let _ = conns[index].tx.send(Command::Part(channel));
+                conns[index].channels -= 1;
+                if conns[index].channels == 0 {
+                    tracing::debug!(id = index, "read connection has no more channels, closing");
+                    let _ = conns[index].tx.send(Command::Shutdown);
+                    conns.remove(index);
+                    for i in channels.values_mut() {
+                        if *i > index {
+                            *i -= 1;
+                        }
+                    }
+                }
+            }
+            Command::Send(_) => tracing::warn!("read connections don't send messages"),
+            Command::Shutdown => break,
+        }
+    }
+    for conn in conns {
+        let _ = conn.tx.send(Command::Shutdown);
+    }
+}
+
+async fn run(
+    task: ReadTask,
     role: Role,
     mut commands: mpsc::UnboundedReceiver<Command>,
     events: mpsc::UnboundedSender<ClientEvent>,
@@ -260,9 +426,10 @@ async fn run(
         channels: BTreeSet::new(),
         join_times: VecDeque::new(),
     };
+    let config = &task.config;
     let mut failures: u32 = 0;
     loop {
-        let (end, welcomed) = session(&config, role, &mut state, &mut commands, &events).await;
+        let (end, welcomed) = session(&task, role, &mut state, &mut commands, &events).await;
         if welcomed {
             failures = 0;
         }
@@ -286,9 +453,22 @@ async fn run(
         failures = failures.saturating_add(1);
         tracing::warn!(?role, %reason, ?retry_in, "disconnected");
         // The UI shows the read connection's status, like Chatterino.
+        // A parallel connection only marks its own channels, and only once
+        // it had joined them.
+        let channels = task.scoped.then(|| {
+            if welcomed {
+                state.channels.iter().cloned().collect()
+            } else {
+                Vec::new()
+            }
+        });
         if role == Role::Read
             && events
-                .send(ClientEvent::Disconnected { reason, retry_in })
+                .send(ClientEvent::Disconnected {
+                    reason,
+                    retry_in,
+                    channels,
+                })
                 .is_err()
         {
             return;
@@ -322,25 +502,26 @@ fn backoff(failures: u32, max: Duration) -> Duration {
 /// Runs one connection until it ends. Returns how it ended and whether we
 /// got as far as the welcome message.
 async fn session(
-    config: &ClientConfig,
+    task: &ReadTask,
     role: Role,
     state: &mut State,
     commands: &mut mpsc::UnboundedReceiver<Command>,
     events: &mpsc::UnboundedSender<ClientEvent>,
 ) -> (SessionEnd, bool) {
     let mut welcomed = false;
-    let end = session_inner(config, role, state, commands, events, &mut welcomed).await;
+    let end = session_inner(task, role, state, commands, events, &mut welcomed).await;
     (end, welcomed)
 }
 
 async fn session_inner(
-    config: &ClientConfig,
+    task: &ReadTask,
     role: Role,
     state: &mut State,
     commands: &mut mpsc::UnboundedReceiver<Command>,
     events: &mpsc::UnboundedSender<ClientEvent>,
     welcomed: &mut bool,
 ) -> SessionEnd {
+    let config = &task.config;
     let ws = match tokio_tungstenite::connect_async(config.url.as_str()).await {
         Ok((ws, _)) => ws,
         Err(err) => return SessionEnd::Dropped(format!("connect failed: {err}")),
@@ -348,7 +529,7 @@ async fn session_inner(
     let (mut sink, mut stream) = ws.split();
 
     let (login, pass) = match &config.credentials {
-        Credentials::Anonymous => (format!("justinfan{}", fastrand::u32(10_000..100_000)), None),
+        Credentials::Anonymous => (ANONYMOUS_USERNAME.to_owned(), None),
         Credentials::OAuth { login, token } => (
             login.to_lowercase(),
             Some(format!("oauth:{}", token.trim_start_matches("oauth:"))),
@@ -433,7 +614,11 @@ async fn session_inner(
                                 continue;
                             }
                             pending_joins = state.channels.iter().cloned().collect();
-                            if events.send(ClientEvent::Connected { login: login.clone() }).is_err() {
+                            let connected = ClientEvent::Connected {
+                                login: task.account.clone().unwrap_or_else(|| login.clone()),
+                                channels: task.scoped.then(|| state.channels.iter().cloned().collect()),
+                            };
+                            if events.send(connected).is_err() {
                                 return SessionEnd::Shutdown;
                             }
                             continue;

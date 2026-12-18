@@ -20,7 +20,7 @@ use chatterino_providers::twitch::HelixAuth;
 use chatterino_settings::enums::StreamerModeSetting;
 use chatterino_settings::{Settings, keys};
 use chatterino_twitch::{
-    ClientConfig, ClientEvent, Credentials, RoomState, TwitchClient, TwitchEvent,
+    ClientConfig, ClientEvent, Credentials, ReadMode, RoomState, TwitchClient, TwitchEvent,
 };
 use eframe::egui::{self, Align2, FontId, Sense, vec2};
 use tokio::runtime::Handle;
@@ -403,7 +403,8 @@ impl ChatterinoApp {
         let current_username = accounts::current_username(&settings);
         let account = accounts::from_env().or_else(|| accounts::load_current(&settings));
 
-        let (client, events) = start_client(&runtime, &cc.egui_ctx, account.as_ref());
+        let read_mode = read_mode(&settings);
+        let (client, events) = start_client(&runtime, &cc.egui_ctx, account.as_ref(), read_mode);
         let http = chatterino_providers::http_client();
         let helix = chatterino_helix::Helix::new(http.clone());
         update_helix(&helix, account.as_ref());
@@ -621,7 +622,8 @@ impl ChatterinoApp {
 
     fn switch_account(&mut self, account: Option<Account>) {
         self.client.shutdown();
-        let (client, events) = start_client(&self.runtime, &self.ctx, account.as_ref());
+        let read_mode = read_mode(&self.settings);
+        let (client, events) = start_client(&self.runtime, &self.ctx, account.as_ref(), read_mode);
         self.client = client;
         self.events = events;
         self.emotes.set_auth(account.as_ref().and_then(helix_auth));
@@ -3025,11 +3027,22 @@ fn helix_auth(account: &Account) -> Option<HelixAuth> {
     })
 }
 
+/// chatterino7's `twitchReadConnectionMode`, read when a client starts.
+fn read_mode(settings: &Settings) -> ReadMode {
+    use chatterino_settings::enums::TwitchReadConnectionMode as Mode;
+    match settings.get(&keys::TWITCH_READ_CONNECTION_MODE) {
+        Mode::Authenticated => ReadMode::Authenticated,
+        Mode::Anonymous => ReadMode::Anonymous,
+        Mode::AnonymousParallel => ReadMode::AnonymousParallel,
+    }
+}
+
 /// Connects a new client and forwards its events to the UI thread.
 fn start_client(
     runtime: &Handle,
     ctx: &egui::Context,
     account: Option<&Account>,
+    read_mode: ReadMode,
 ) -> (TwitchClient, Receiver<ClientEvent>) {
     let credentials = match account {
         Some(a) => Credentials::OAuth {
@@ -3040,6 +3053,7 @@ fn start_client(
     };
     let mut config = ClientConfig {
         credentials,
+        read_mode,
         ..ClientConfig::default()
     };
     if let Ok(url) = std::env::var("CHATTERINO_IRC_URL") {

@@ -929,13 +929,18 @@ impl ChatState {
     /// Applies a client event to the matching channels.
     pub fn apply(&mut self, event: &ClientEvent) {
         match event {
-            ClientEvent::Connected { login } => {
+            ClientEvent::Connected { login, .. } => {
                 self.connected = true;
                 self.set_login(Some(login));
                 self.status = format!("Connected as {login}");
                 // TwitchIrcServer::onReadConnected: "reconnected" replaces
-                // a trailing "disconnected", otherwise add "connected".
-                for channel in self.channels.iter_mut().filter(|c| !c.is_special()) {
+                // a trailing "disconnected", otherwise add "connected". A
+                // parallel read connection only touches its own channels.
+                for channel in self
+                    .channels
+                    .iter_mut()
+                    .filter(|c| !c.is_special() && event.affects_channel(&c.name))
+                {
                     match channel.messages.back() {
                         Some(last) if last.disconnected_marker => {
                             let last = channel.messages.len() - 1;
@@ -945,7 +950,39 @@ impl ChatState {
                     }
                 }
             }
-            ClientEvent::Disconnected { reason, retry_in } => {
+            ClientEvent::Disconnected {
+                reason,
+                retry_in,
+                channels: Some(list),
+            } => {
+                // TwitchReadConnectionPoolMulti::Connection::onDisconnected:
+                // only that connection's channels, once per outage.
+                for channel in self
+                    .channels
+                    .iter_mut()
+                    .filter(|c| !c.is_special() && list.contains(&c.name))
+                {
+                    if channel
+                        .messages
+                        .back()
+                        .is_some_and(|m| m.disconnected_marker)
+                    {
+                        continue;
+                    }
+                    let mut msg = Message::system("disconnected");
+                    msg.disconnected_marker = true;
+                    channel.push(msg);
+                }
+                self.status = format!(
+                    "Disconnected ({reason}), retrying in {}s",
+                    retry_in.as_secs().max(1)
+                );
+            }
+            ClientEvent::Disconnected {
+                reason,
+                retry_in,
+                channels: None,
+            } => {
                 // TwitchIrcServer::onDisconnected, once per outage.
                 if self.connected {
                     for channel in self.channels.iter_mut().filter(|c| !c.is_special()) {
@@ -1229,7 +1266,10 @@ mod tests {
         let mut state = ChatState::default();
         state.open("a");
         state.open("b");
-        state.apply(&ClientEvent::Connected { login: "Me".into() });
+        state.apply(&ClientEvent::Connected {
+            login: "Me".into(),
+            channels: None,
+        });
         state.apply(&ClientEvent::Event(event(
             "@id=1 :x!x@x PRIVMSG #a :hey @me",
         )));
@@ -1253,6 +1293,7 @@ mod tests {
         state.open("a");
         state.apply(&ClientEvent::Connected {
             login: "justinfan123".into(),
+            channels: None,
         });
         state.apply(&ClientEvent::Event(event(
             ":x!x@x PRIVMSG #a :justinfan123",
@@ -1265,7 +1306,10 @@ mod tests {
         let mut state = ChatState::default();
         state.open("a");
         state.open(WHISPERS_CHANNEL);
-        state.apply(&ClientEvent::Connected { login: "me".into() });
+        state.apply(&ClientEvent::Connected {
+            login: "me".into(),
+            channels: None,
+        });
         state.apply(&ClientEvent::Event(event(
             "@display-name=Bob :bob!bob@bob WHISPER me :psst",
         )));
@@ -1328,11 +1372,15 @@ mod tests {
     fn connection_events_update_status() {
         let mut state = ChatState::default();
         state.open("chan");
-        state.apply(&ClientEvent::Connected { login: "me".into() });
+        state.apply(&ClientEvent::Connected {
+            login: "me".into(),
+            channels: None,
+        });
         assert!(state.connected);
         state.apply(&ClientEvent::Disconnected {
             reason: "boom".into(),
             retry_in: Duration::from_secs(2),
+            channels: None,
         });
         assert!(!state.connected);
         assert!(state.status.contains("retrying in 2s"));
@@ -1344,8 +1392,50 @@ mod tests {
                 .collect()
         };
         assert_eq!(texts(&state), ["connected", "disconnected"]);
-        state.apply(&ClientEvent::Connected { login: "me".into() });
+        state.apply(&ClientEvent::Connected {
+            login: "me".into(),
+            channels: None,
+        });
         assert_eq!(texts(&state), ["connected", "reconnected"]);
+    }
+
+    /// A parallel read connection only marks its own channels
+    /// (`TwitchReadConnectionPoolMulti::Connection`).
+    #[test]
+    fn scoped_connection_events_touch_their_channels() {
+        let mut state = ChatState::default();
+        state.open("a");
+        state.open("b");
+        let texts = |state: &ChatState, i: usize| -> Vec<String> {
+            state.channels[i]
+                .messages
+                .iter()
+                .map(|m| m.text.to_string())
+                .collect()
+        };
+        state.apply(&ClientEvent::Connected {
+            login: "me".into(),
+            channels: Some(vec!["a".into()]),
+        });
+        assert!(texts(&state, 1).is_empty());
+        state.apply(&ClientEvent::Connected {
+            login: "me".into(),
+            channels: Some(vec!["b".into()]),
+        });
+        let drop_b = ClientEvent::Disconnected {
+            reason: "boom".into(),
+            retry_in: Duration::from_secs(1),
+            channels: Some(vec!["b".into()]),
+        };
+        state.apply(&drop_b);
+        state.apply(&drop_b);
+        assert_eq!(texts(&state, 0), ["connected"]);
+        assert_eq!(texts(&state, 1), ["connected", "disconnected"]);
+        state.apply(&ClientEvent::Connected {
+            login: "me".into(),
+            channels: Some(vec!["b".into()]),
+        });
+        assert_eq!(texts(&state, 1), ["connected", "reconnected"]);
     }
 
     #[test]
