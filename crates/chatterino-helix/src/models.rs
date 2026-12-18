@@ -249,3 +249,33 @@ pub struct ShieldModeStatus {
     #[serde(default)]
     pub is_active: bool,
 }
+
+/// `HelixClip`: a created clip.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default)]
+pub struct Clip {
+    /// The clip slug.
+    pub id: String,
+    pub edit_url: String,
+}
+
+/// `HelixStreamMarker`.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default)]
+pub struct StreamMarker {
+    pub created_at: String,
+    pub description: String,
+    pub id: String,
+    pub position_seconds: i64,
+}
+
+/// `HelixStartCommercialResponse`.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default)]
+pub struct CommercialResponse {
+    /// Length of the commercial, in seconds.
+    pub length: i64,
+    pub message: String,
+    /// Seconds until the next commercial can run.
+    pub retry_after: i64,
+}

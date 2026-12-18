@@ -78,6 +78,11 @@ pub enum CommandOutput {
 }
 
 enum Update {
+    /// A finished command's message, e.g. "Clip created!" with links.
+    Message {
+        channel: String,
+        message: Box<chatterino_core::Message>,
+    },
     /// A `/mods` or `/vips` result: `(display name, login)` pairs.
     UserList {
         channel: String,
@@ -842,6 +847,23 @@ impl TwitchServices {
         });
     }
 
+    /// Like [`Self::spawn_command`], for a result that is a whole message.
+    pub fn spawn_command_message<F>(&self, channel: String, work: F)
+    where
+        F: std::future::Future<Output = Option<chatterino_core::Message>> + Send + 'static,
+    {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        self.runtime.spawn(async move {
+            if let Some(message) = work.await {
+                let _ = tx.send(Update::Message {
+                    channel,
+                    message: Box::new(message),
+                });
+                ctx.request_repaint();
+            }
+        });
+    }
+
     /// Like [`Self::spawn_command`], for commands that list users
     /// (`makeListOfUsersMessage`): `Ok((prefix, users))` becomes a line of
     /// clickable names, `Err(text)` a system message.
@@ -1013,6 +1035,11 @@ impl TwitchServices {
                 reconnect,
                 result,
             } => self.apply_history(state, &channel, reconnect, result),
+            Update::Message { channel, message } => {
+                if let Some(channel) = state.channel_mut(&channel) {
+                    channel.push(*message);
+                }
+            }
             Update::UserList {
                 channel,
                 prefix,

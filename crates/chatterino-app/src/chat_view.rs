@@ -107,6 +107,8 @@ pub enum ElementLink {
     ViewThread(String),
     /// `Link::ReplyToMessage` with the message id.
     ReplyToMessage(String),
+    /// `Link::CopyToClipboard` with the text to copy.
+    CopyToClipboard(String),
     /// `Link::JumpToOrCreateChannel` (Technorino's `#channel` links).
     JumpToChannel(String),
 }
@@ -1240,6 +1242,9 @@ impl ChatView {
                         Some(ElementLink::ViewThread(root_id)) => {
                             actions.push(ChatAction::ViewThread { root_id });
                         }
+                        Some(ElementLink::CopyToClipboard(text)) => {
+                            ctx.ui.ctx().copy_text(text);
+                        }
                         Some(ElementLink::JumpToChannel(name)) => {
                             actions.push(ChatAction::JumpToChannel(name));
                         }
@@ -2074,6 +2079,19 @@ impl LayoutCtx<'_> {
                         allow: false,
                         id: id.clone(),
                     },
+                    // Link-colored text (`MessageColor::Link`), not bold.
+                    WordAction::CopyToClipboard(text) => {
+                        let link = Some(ElementLink::CopyToClipboard(text.clone()));
+                        let font = self.fonts.medium.clone();
+                        self.text_with_link(lines, &b.text, self.colors.link, true, link, &font);
+                        return;
+                    }
+                    WordAction::Url(url) => {
+                        let link = Some(ElementLink::Url(url.clone()));
+                        let font = self.fonts.medium.clone();
+                        self.text_with_link(lines, &b.text, self.colors.link, true, link, &font);
+                        return;
+                    }
                 };
                 let bold = self.fonts.bold.clone();
                 self.text_with_link(lines, &b.text, rgb(b.color), true, Some(link), &bold);

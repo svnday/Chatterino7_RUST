@@ -177,6 +177,10 @@ impl FromIterator<Arc<Emote>> for Layers {
 pub enum WordAction {
     AutoModAllow(String),
     AutoModDeny(String),
+    /// `Link::CopyToClipboard`: drawn as a link; copies the value.
+    CopyToClipboard(String),
+    /// `Link::Url` on plain text: drawn as a link; opens the URL.
+    Url(String),
 }
 
 /// FrankerFaceZ, BetterTTV and 7TV emotes of one scope (a channel, or
