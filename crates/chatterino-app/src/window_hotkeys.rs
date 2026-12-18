@@ -1,5 +1,6 @@
 //! The window hotkeys that switch tabs: `openTab`, `openQuickSwitcher`
-//! and `selectTabHistoryBack`/`Forward` (`Window::addShortcuts`), plus the
+//! and `selectTabHistoryBack`/`Forward` (`Window::addShortcuts`), `popup`,
+//! plus the
 //! split hotkeys `changeMultichannelContext` and `reloadEmotes` for the
 //! focused split, read
 //! from the stored hotkeys so rebinding them in Settings works.
@@ -30,6 +31,8 @@ pub enum WindowAction {
     SetTabVisibility(Option<String>),
     /// `toggleLocalR9K`: show or hide similar messages.
     ToggleLocalR9K,
+    /// `popup`: `split` or `window` (`None` without an argument).
+    Popup(Option<String>),
     /// `changeMultichannelContext`: `next`, `prev` or an index; `None`
     /// when the hotkey has no argument.
     ChangeMultichannelContext(Option<String>),
@@ -54,6 +57,9 @@ pub const SPLIT_ACTIONS: &[&str] = &[
     "setChannelNotification",
     "setHighlightSounds",
     "openSubscriptionPage",
+    "openModView",
+    "createClip",
+    "setModerationMode",
 ];
 
 /// The window hotkeys that are bound to one key press.
@@ -76,6 +82,7 @@ pub fn load(hotkeys: &Hotkeys) -> Vec<Hotkey> {
                     | "newSplit"
                     | "moveTab"
                     | "setTabVisibility"
+                    | "popup"
             ),
             Category::Split => {
                 matches!(
@@ -100,6 +107,7 @@ fn action_of(hotkey: &Hotkey) -> Option<WindowAction> {
         "selectTabHistoryBack" => Some(WindowAction::HistoryBack),
         "selectTabHistoryForward" => Some(WindowAction::HistoryForward),
         "toggleLocalR9K" => Some(WindowAction::ToggleLocalR9K),
+        "popup" => Some(WindowAction::Popup(hotkey.arguments.first().cloned())),
         "newTab" => Some(WindowAction::NewTab),
         "setTabVisibility" => Some(WindowAction::SetTabVisibility(
             hotkey.arguments.first().cloned(),

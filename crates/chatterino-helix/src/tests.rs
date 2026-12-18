@@ -939,3 +939,67 @@ async fn followed_channel_and_channel_emotes() {
         "/chat/emotes?broadcaster_id=1"
     );
 }
+
+#[tokio::test]
+async fn pins_send_the_cpp_requests() {
+    let (helix, seen) = helix(Box::new(|req| {
+        match (req.method.as_str(), req.target.split('?').next().unwrap()) {
+            ("POST", "/chat/messages") => (
+                200,
+                r#"{"data":[{"message_id":"m1","is_sent":true}]}"#.to_owned(),
+            ),
+            ("PUT", "/chat/pins") => error(409, "already"),
+            ("PATCH", "/chat/pins") => (204, String::new()),
+            ("GET", "/chat/pins") => (
+                200,
+                r#"{"data":[{"message_id":"m1","pinned_by_user_login":"mod","message":{"text":"hi"},"starts_at":"2026-01-01T00:00:00Z","ends_at":null}]}"#.to_owned(),
+            ),
+            ("DELETE", "/chat/pins") => (404, String::new()),
+            _ => error(500, "?"),
+        }
+    }))
+    .await;
+
+    let sent = helix
+        .send_chat_message("1", "2", "hello", true)
+        .await
+        .unwrap();
+    assert!(sent.is_sent);
+    assert_eq!(sent.id, "m1");
+    let body: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[0].body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"broadcaster_id": "1", "sender_id": "2", "message": "hello", "pin": true})
+    );
+
+    let err = helix
+        .pin_chat_message("1", "2", "m1", Some(60), false)
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::AlreadyPinned);
+    let body: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[1].body).unwrap();
+    assert_eq!(body["duration_seconds"], 60);
+    helix
+        .pin_chat_message("1", "2", "m1", None, true)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[2].body).unwrap();
+    assert!(body.get("duration_seconds").is_none());
+
+    let pin = helix
+        .get_pinned_chat_message("1", "2")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((pin.message.text.as_str(), pin.ends_at), ("hi", None));
+    assert_eq!(
+        seen.lock().unwrap()[3].target,
+        "/chat/pins?broadcaster_id=1&moderator_id=2"
+    );
+
+    let err = helix.unpin_chat_message("1", "2", "m1").await.unwrap_err();
+    assert_eq!(
+        (err.kind, err.message.as_str()),
+        (ErrorKind::MessageNotFound, "404")
+    );
+}

@@ -54,6 +54,10 @@ pub enum ErrorKind {
     TargetNotModded,
     // Messages
     MessageUnavailable,
+    /// Send Chat Message: 422.
+    MessageTooLarge,
+    // Pins
+    AlreadyPinned,
     // AutoMod
     MessageAlreadyProcessed,
     MessageNotFound,
