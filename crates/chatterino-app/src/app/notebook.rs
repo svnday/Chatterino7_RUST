@@ -293,7 +293,7 @@ impl ChatterinoApp {
                     .to_string()
             }),
             vertical: location.is_vertical(),
-            groups: tab_groups::group_names(&self.main_window().tabs),
+            groups: tab_groups::group_names(&self.window().tabs),
         };
         let style = TabStyleInfo {
             location,
@@ -705,7 +705,7 @@ impl ChatterinoApp {
             }
             Event::SetGroup(uid, group) => self.set_tab_group(uid, group),
             Event::NewGroup(uid) => {
-                let name = tab_groups::new_group_name(&self.main_window().tabs);
+                let name = tab_groups::new_group_name(&self.window().tabs);
                 self.notebook.rename = Some(Rename {
                     target: RenameTarget::NewGroup(uid),
                     text: name.clone(),
@@ -722,7 +722,7 @@ impl ChatterinoApp {
                 });
             }
             Event::Ungroup(name) => {
-                tab_groups::ungroup(&mut self.layout.main_window_mut().tabs, &name);
+                tab_groups::ungroup(&mut self.window_mut().tabs, &name);
             }
             Event::CloseGroup(name) => {
                 self.notebook.confirm = Some(Confirm {
@@ -934,7 +934,7 @@ impl ChatterinoApp {
                         }
                         RenameTarget::Group(from) => {
                             tab_groups::rename_group(
-                                &mut self.layout.main_window_mut().tabs,
+                                &mut self.window_mut().tabs,
                                 &from,
                                 &rename.text,
                             );
@@ -987,8 +987,7 @@ impl ChatterinoApp {
                             // Multiple Tabs". Highest index first, so the
                             // others keep their places.
                             let visible = self.visible_tabs();
-                            for i in tab_groups::members_descending(&self.main_window().tabs, &name)
-                            {
+                            for i in tab_groups::members_descending(&self.window().tabs, &name) {
                                 if visible[i] {
                                     self.close_tab(i);
                                 }
@@ -1375,10 +1374,10 @@ impl ChatterinoApp {
         };
         // A locked layout keeps the tab where it is.
         if self.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
-            self.layout.main_window_mut().tabs[index].group = group;
+            self.window_mut().tabs[index].group = group;
             return;
         }
-        tab_groups::set_group(&mut self.layout.main_window_mut().tabs, index, group);
+        tab_groups::set_group(&mut self.window_mut().tabs, index, group);
     }
 }
 
