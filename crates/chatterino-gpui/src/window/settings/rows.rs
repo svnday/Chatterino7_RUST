@@ -178,6 +178,12 @@ impl SettingsWindow {
         let Some(Item::Widget(widget)) = items.get(n) else {
             return;
         };
+        let enabled = self
+            .settings(cx)
+            .is_some_and(|s| widget.enabled_if.as_ref().is_none_or(|c| c(s)));
+        if !enabled {
+            return;
+        }
         match &widget.kind {
             Kind::IntInput {
                 setting, min, max, ..
@@ -433,9 +439,19 @@ impl SettingsWindow {
                     _ => (px(140.0), "", String::new(), None),
                 };
                 let empty = input.read(cx).text().is_empty();
+                // A disabled field shows its text but can't be typed in.
+                let shown: AnyElement = if enabled {
+                    input.into_any_element()
+                } else {
+                    div()
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .child(input.read(cx).text().to_owned())
+                        .into_any_element()
+                };
                 let field = field_frame(id("field"), enabled)
                     .w(width)
-                    .child(input)
+                    .child(shown)
                     .when(empty && !placeholder.is_empty(), |f| {
                         f.child(
                             div()
@@ -576,7 +592,12 @@ impl SettingsWindow {
             .when(!text.is_empty(), |b| b.min_w(px(120.0)));
         if enabled {
             b = b.on_click(cx.listener(move |this, _, _, cx| {
-                let was_open = this.pages.get(&tab).and_then(|p| p.menu) == Some(n);
+                let was_open = this.pages.get(&tab).and_then(|p| p.menu) == Some(n)
+                    // This click's mouse-down already closed it.
+                    || this.menu_closed.is_some_and(|(t, i, at)| {
+                        t == tab && i == n && at.elapsed() < std::time::Duration::from_millis(500)
+                    });
+                this.menu_closed = None;
                 this.close_menus();
                 if !was_open {
                     this.pages.entry(tab).or_default().menu = Some(n);
@@ -638,8 +659,11 @@ impl SettingsWindow {
             .border_color(color(BORDER))
             .bg(color(0x2b2b2b))
             .shadow_md()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            // Clicks on the list don't reach the rows under it.
+            .occlude()
+            .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
                 this.close_menus();
+                this.menu_closed = Some((tab, n, std::time::Instant::now()));
                 cx.notify();
             }))
             .child(list)

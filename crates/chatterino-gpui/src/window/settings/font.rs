@@ -3,11 +3,11 @@
 
 use chatterino_session::settings_pages::general;
 use chatterino_settings::keys;
-use gpui::{Context, Div, Entity, Focusable, Window, div, prelude::*, px, rgba};
+use gpui::{Context, Div, Entity, Focusable, Subscription, Window, div, prelude::*, px, rgba};
 
 use super::SettingsWindow;
 use super::widgets::{color, *};
-use crate::input::{ChatInput, InputColors};
+use crate::input::{ChatInput, InputColors, Submit};
 
 /// `QFont::Weight` names, as the font dialog lists them.
 const WEIGHTS: [(i32, &str); 9] = [
@@ -26,6 +26,7 @@ pub(super) struct FontDialog {
     family: Entity<ChatInput>,
     size: Entity<ChatInput>,
     weight: i32,
+    _events: Vec<Subscription>,
 }
 
 impl SettingsWindow {
@@ -53,11 +54,24 @@ impl SettingsWindow {
         };
         let family = field(family, cx);
         let size = field(size.to_string(), cx);
+        // Enter: the input clears itself; keep the text and apply.
+        let events = [&family, &size]
+            .into_iter()
+            .map(|input| {
+                cx.subscribe(input, |this, input, Submit(text), cx| {
+                    input.update(cx, |input, cx| {
+                        input.set_text_and_cursor(text, usize::MAX, cx)
+                    });
+                    this.apply_font(cx);
+                })
+            })
+            .collect();
         window.focus(&family.focus_handle(cx), cx);
         self.font = Some(FontDialog {
             family,
             size,
             weight,
+            _events: events,
         });
         cx.notify();
     }

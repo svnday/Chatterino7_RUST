@@ -75,6 +75,14 @@ impl SettingsWindow {
                             if let Some(chat) = this.chat.upgrade() {
                                 chat.update(cx, |chat, cx| chat.open_login(None, cx));
                             }
+                            // The dialog is in the main window: bring it up.
+                            let main = cx
+                                .windows()
+                                .into_iter()
+                                .find_map(|w| w.downcast::<super::ChatWindow>());
+                            if let Some(main) = main {
+                                let _ = main.update(cx, |_, window, _| window.activate_window());
+                            }
                         },
                     )))
                     .child(

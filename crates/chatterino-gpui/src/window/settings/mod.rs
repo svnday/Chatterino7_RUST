@@ -54,6 +54,8 @@ pub(super) struct SettingsWindow {
     /// Per page: its text fields, scroll position and open dropdown.
     pages: HashMap<Tab, rows::PageState>,
     accounts: accounts::AccountsPage,
+    /// Which dropdown a click outside last closed, and when.
+    menu_closed: Option<(Tab, usize, std::time::Instant)>,
     /// The open font picker.
     font: Option<font::FontDialog>,
     /// The renderer as last seen, to ask when it changes to egui.
@@ -62,6 +64,8 @@ pub(super) struct SettingsWindow {
     ask_egui: bool,
     /// Ok, Cancel or the close button was handled.
     closed: bool,
+    /// Takes the keys (Escape, Ctrl+F) when no field has them.
+    focus: gpui::FocusHandle,
     _events: Vec<Subscription>,
 }
 
@@ -97,10 +101,12 @@ impl ChatWindow {
         if std::mem::replace(&mut self.settings_opening, true) {
             return;
         }
+        let chat_entity = cx.entity();
         let opened = cx.open_window(options, move |window, cx| {
             window.activate_window();
             cx.new(|cx| {
-                let mut settings = SettingsWindow::new(chat, colors, renderer, cx);
+                let mut settings =
+                    SettingsWindow::new(chat, &chat_entity, colors, renderer, window, cx);
                 settings.prefer(preference, cx);
                 settings
             })
@@ -154,12 +160,25 @@ impl ChatWindow {
 impl SettingsWindow {
     fn new(
         chat: WeakEntity<ChatWindow>,
+        chat_entity: &Entity<ChatWindow>,
         colors: InputColors,
         renderer: Renderer,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let search = cx.new(|cx| ChatInput::new(colors, cx));
         let events = vec![
+            // Nothing is left to set once the main window is gone.
+            cx.observe_release_in(chat_entity, window, |this, _, window, _| {
+                this.closed = true;
+                window.remove_window();
+            }),
+            // The account list changes from the main window too.
+            cx.observe(chat_entity, |this, _, cx| {
+                if this.selected == Tab::Accounts {
+                    cx.notify();
+                }
+            }),
             cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
                 if *event == InputEvent::Edited {
                     this.query = search.read(cx).text().to_owned();
@@ -198,9 +217,11 @@ impl SettingsWindow {
             pages: HashMap::new(),
             accounts: accounts::AccountsPage::default(),
             font: None,
+            menu_closed: None,
             renderer,
             ask_egui: false,
             closed: false,
+            focus: cx.focus_handle(),
             _events: events,
         }
     }
@@ -379,6 +400,9 @@ impl Render for SettingsWindow {
         if std::mem::take(&mut self.focus_search) {
             window.focus(&self.search.focus_handle(cx), cx);
         }
+        if window.focused(cx).is_none() {
+            window.focus(&self.focus, cx);
+        }
         if std::mem::take(&mut self.ask_egui) {
             self.ask_switch_to_egui(window, cx);
         }
@@ -405,6 +429,7 @@ impl Render for SettingsWindow {
         div()
             .size_full()
             .relative()
+            .track_focus(&self.focus)
             .flex()
             .flex_col()
             .bg(color(WINDOW_BG))
