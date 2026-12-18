@@ -219,6 +219,11 @@ struct Decoded {
 /// Images that ship with the app, by `resource:` URL (Qt's `:/` paths).
 pub const PLATFORM_TWITCH_18: &str = "resource:badges/platform-twitch-18.webp";
 pub const PLATFORM_TWITCH_36: &str = "resource:badges/platform-twitch-36.webp";
+/// Technorino's client detection icons.
+pub const CLIENT_WEBCHAT: &str = "resource:chat/twitch.png";
+pub const CLIENT_ANDROID: &str = "resource:chat/android.png";
+pub const CLIENT_IOS: &str = "resource:chat/ios.png";
+pub const CLIENT_MOBILE: &str = "resource:chat/mobile.png";
 
 fn builtin(url: &str) -> Option<&'static [u8]> {
     match url {
@@ -228,6 +233,10 @@ fn builtin(url: &str) -> Option<&'static [u8]> {
         PLATFORM_TWITCH_36 => Some(include_bytes!(
             "../../../resources/badges/platform-twitch-36.webp"
         )),
+        CLIENT_WEBCHAT => Some(include_bytes!("../../../resources/chat/twitch.png")),
+        CLIENT_ANDROID => Some(include_bytes!("../../../resources/chat/android.png")),
+        CLIENT_IOS => Some(include_bytes!("../../../resources/chat/ios.png")),
+        CLIENT_MOBILE => Some(include_bytes!("../../../resources/chat/mobile.png")),
         _ => None,
     }
 }
