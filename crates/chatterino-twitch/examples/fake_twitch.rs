@@ -676,8 +676,9 @@ mod mirror {
             let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
             let reply = match json["type"].as_str() {
                 Some("PING") => serde_json::json!({"type": "PONG"}),
-                Some("LISTEN" | "UNLISTEN") => {
-                    if let Some(t) = json["data"]["topics"][0].as_str()
+                Some(kind @ ("LISTEN" | "UNLISTEN")) => {
+                    if kind == "LISTEN"
+                        && let Some(t) = json["data"]["topics"][0].as_str()
                         && t.starts_with("pinned-chat-updates-v1.")
                         && topic.is_none()
                     {

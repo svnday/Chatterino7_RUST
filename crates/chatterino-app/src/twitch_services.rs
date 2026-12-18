@@ -187,8 +187,8 @@ enum Update {
         request: u64,
         pin: Option<PinnedChatMessage>,
     },
-    /// `refreshPinnedMessage`, after we pinned or unpinned a message
-    /// (Twitch's PubSub tells Qt Chatterino; we have no PubSub).
+    /// `refreshPinnedMessage`, after we pinned or unpinned a message, so
+    /// the banner doesn't wait for PubSub.
     RefreshPinned {
         channel: String,
     },
