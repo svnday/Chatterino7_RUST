@@ -246,7 +246,7 @@ impl TwitchClient {
         self.write_command(Command::Send(privmsg(channel, text)))
     }
 
-    /// [`Client::send_message`] with a random `client-nonce` tag, so the
+    /// [`TwitchClient::send_message`] with a random `client-nonce` tag, so the
     /// message looks like it came from the Twitch website (Technorino's
     /// `fakeWebChat`, `TwitchIrcServer::sendMessage`).
     pub fn send_message_as_webchat(&self, channel: &str, text: &str) -> Result<(), ClientError> {
