@@ -57,6 +57,9 @@ pub const SPLIT_ACTIONS: &[&str] = &[
     "setChannelNotification",
     "setHighlightSounds",
     "openSubscriptionPage",
+    "openModView",
+    "createClip",
+    "setModerationMode",
 ];
 
 /// The window hotkeys that are bound to one key press.
