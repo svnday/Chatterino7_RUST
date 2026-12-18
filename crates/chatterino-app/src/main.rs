@@ -18,6 +18,7 @@ mod accounts;
 mod app;
 mod chat_view;
 mod chatter_list;
+mod clipboard_keys;
 mod crash;
 mod emote_popup;
 mod emotes;
@@ -108,6 +109,8 @@ fn main() -> eframe::Result {
             .with_min_inner_size([240.0, 200.0])
             .with_app_id("chatterino")
             .with_icon(window_icon()),
+        // `clipboard_keys::ClipboardKeys` handles Ctrl+X/C/V instead.
+        clipboard_shortcuts: false,
         ..Default::default()
     };
     eframe::run_native(

@@ -125,6 +125,8 @@ impl ImageUploader {
         });
         let (http, busy) = (self.http.clone(), self.busy.clone());
         self.runtime.spawn(async move {
+            // Cleared however the task ends.
+            let _busy = BusyGuard(busy);
             let total = files.len();
             for (i, file) in files.into_iter().enumerate() {
                 if i > 0 {
@@ -159,10 +161,21 @@ impl ImageUploader {
                     }
                 }
             }
-            busy.store(false, Ordering::Release);
         });
     }
 }
+
+/// Clears the uploader's busy flag when dropped.
+struct BusyGuard(Arc<AtomicBool>);
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// How long one upload may take before it counts as failed.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// `sendImageUploadRequest`, then the link and deletion link from the
 /// response (`handleSuccessfulUpload`) or the error (`handleFailedUpload`).
@@ -176,7 +189,10 @@ async fn upload_one(
         .mime_str(&file.mime)
         .map_err(|e| format!("An error happened while uploading your image: {e}"))?;
     let form = reqwest::multipart::Form::new().part(settings.form_field.clone(), part);
-    let mut request = http.post(&settings.url).multipart(form);
+    let mut request = http
+        .post(&settings.url)
+        .timeout(UPLOAD_TIMEOUT)
+        .multipart(form);
     for (name, value) in parse_header_list(&settings.headers) {
         request = request.header(name, value);
     }
@@ -289,7 +305,10 @@ pub fn link_from_response(body: &str, pattern: &str) -> String {
     let mut rest = pattern;
     while let Some(open) = rest.find('{') {
         // `{(.+)}` with inverted greediness: the shortest non-empty match.
-        let from = open + 2;
+        let Some(first) = rest[open + 1..].chars().next() else {
+            break;
+        };
+        let from = open + 1 + first.len_utf8();
         let Some(close) = rest.get(from..).and_then(|r| r.find('}')).map(|c| c + from) else {
             break;
         };
@@ -437,43 +456,57 @@ pub fn read_clipboard() -> Clipboard {
     }
 }
 
-/// Whether Ctrl+V was pressed this frame.
+/// Whether a paste shortcut was pressed this frame (`Paste`/`PasteImage`
+/// from [`crate::clipboard_keys`], or the bare key when the clipboard holds
+/// files).
 pub fn paste_pressed(ctx: &eframe::egui::Context) -> bool {
-    use eframe::egui::{Event, Key};
+    use eframe::egui::Event;
     ctx.input(|i| {
         i.events.iter().any(|e| match e {
             Event::Paste(_) | Event::PasteImage(_) => true,
             Event::Key {
-                key: Key::V,
+                key,
                 pressed: true,
                 modifiers,
                 ..
-            } => modifiers.command,
+            } => crate::clipboard_keys::is_paste_key(*modifiers, *key),
             _ => false,
         })
     })
 }
 
-/// Drops this frame's text paste, since the clipboard is being uploaded.
+/// Takes the paste out of this frame's events so the text box doesn't also
+/// paste it.
 pub fn take_paste(ctx: &eframe::egui::Context) {
+    use eframe::egui::Event;
     ctx.input_mut(|i| {
-        i.events.retain(|e| {
-            !matches!(
-                e,
-                eframe::egui::Event::Paste(_) | eframe::egui::Event::PasteImage(_)
-            )
+        i.events.retain(|e| match e {
+            Event::Paste(_) | Event::PasteImage(_) => false,
+            Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } => !crate::clipboard_keys::is_paste_key(*modifiers, *key),
+            _ => true,
         });
     });
 }
 
 /// `Split::dropEvent`: files dropped on `rect` this frame, taken so no
 /// other split gets them. `None` when nothing uploadable was dropped there.
+/// Without a known pointer position (the drag came from outside the
+/// window), the drop goes to the split for which `fallback` is set.
 pub fn take_dropped(
     ctx: &eframe::egui::Context,
     rect: eframe::egui::Rect,
+    fallback: bool,
 ) -> Option<Result<Vec<UploadFile>, String>> {
     ctx.input_mut(|i| {
-        let over = i.pointer.latest_pos().is_none_or(|pos| rect.contains(pos));
+        let over = match i.pointer.latest_pos() {
+            Some(pos) => rect.contains(pos),
+            None => fallback,
+        };
         let paths: Vec<PathBuf> = i
             .raw
             .dropped_files
@@ -523,6 +556,9 @@ mod tests {
         assert_eq!(link_from_response(body, "{missing.key}"), "");
         assert_eq!(link_from_response("not json", "x{a}y"), "xy");
         assert_eq!(link_from_response(body, "no braces"), "no braces");
+        // A multi-byte character right after `{`.
+        assert_eq!(link_from_response(r#"{"é": "x"}"#, "a{é}b"), "axb");
+        assert_eq!(link_from_response(body, "trailing {"), "trailing {");
     }
 
     #[test]

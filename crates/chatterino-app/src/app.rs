@@ -439,6 +439,7 @@ impl ChatterinoApp {
         runtime: Handle,
         extra_channels: &[String],
     ) -> Self {
+        cc.egui_ctx.add_plugin(crate::clipboard_keys::ClipboardKeys);
         let saved: SavedTabs = cc
             .storage
             .and_then(|s| eframe::get_value(s, TABS_KEY))
@@ -2973,7 +2974,9 @@ impl ChatterinoApp {
         });
         // `ResizingTextEdit::insertFromMimeData` and `Split::dropEvent`:
         // with the uploader on, a pasted or dropped image is uploaded.
-        let pasted = self.settings.get(&keys::IMAGE_UPLOADER_ENABLED)
+        let uploads =
+            self.settings.get(&keys::IMAGE_UPLOADER_ENABLED) && self.upload_prompt.is_none();
+        let pasted = uploads
             && input_ui.ctx().memory(|m| m.has_focus(input_id))
             && crate::image_uploader::paste_pressed(input_ui.ctx());
         let pasted = pasted
@@ -2985,10 +2988,9 @@ impl ChatterinoApp {
         if pasted.is_some() {
             crate::image_uploader::take_paste(input_ui.ctx());
         }
-        let dropped = self
-            .settings
-            .get(&keys::IMAGE_UPLOADER_ENABLED)
-            .then(|| crate::image_uploader::take_dropped(input_ui.ctx(), rect))
+        let drop_fallback = self.focused == Some(id);
+        let dropped = uploads
+            .then(|| crate::image_uploader::take_dropped(input_ui.ctx(), rect, drop_fallback))
             .flatten();
         let send = input.show(&mut input_ui, input_id, &hint, completion);
         if let Some(files) = pasted.or(dropped) {
@@ -3389,6 +3391,13 @@ impl ChatterinoApp {
         if self.upload_prompt.is_none() {
             return;
         }
+        // Like the C++ message box, the prompt takes the keyboard: the split
+        // input must not see the Enter that confirms it.
+        self.ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
         let mut choice = None;
         egui::Modal::new(egui::Id::unique("image-upload-prompt")).show(&self.ctx, |ui| {
             ui.set_max_width(360.0);
@@ -3396,10 +3405,14 @@ impl ChatterinoApp {
             ui.label(crate::image_uploader::CONFIRM_TEXT);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if ui.button("Cancel").clicked()
+                    || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+                {
                     choice = Some(None);
                 }
-                if ui.button("Yes").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if ui.button("Yes").clicked()
+                    || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+                {
                     choice = Some(Some(false));
                 }
                 if ui.button("Yes, don't ask again").clicked() {
@@ -3411,6 +3424,9 @@ impl ChatterinoApp {
             return;
         };
         let pending = self.upload_prompt.take();
+        if let Some(input) = pending.as_ref().and_then(|p| self.inputs.get(&p.split)) {
+            input.focus(&self.ctx);
+        }
         if let (Some(dont_ask), Some(pending)) = (choice, pending) {
             if dont_ask {
                 self.settings.set(&keys::ASK_ON_IMAGE_UPLOAD, false);
@@ -3434,8 +3450,7 @@ impl ChatterinoApp {
                 } => {
                     // `textEdit->insertPlainText(link + " ")`.
                     if let Some(input) = self.inputs.get_mut(&split) {
-                        input.text.push_str(&link);
-                        input.text.push(' ');
+                        input.insert_text(&self.ctx, &format!("{link} "));
                     }
                     if let Some(channel) = self.state.channel_mut(&channel) {
                         let mut message = chatterino_core::Message::system(&text);
