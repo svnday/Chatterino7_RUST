@@ -13,7 +13,7 @@ use chatterino_core::paths::Paths;
 use chatterino_core::send::{SendLimiter, SendRefused, prepare_message};
 use chatterino_core::theme::{self, AutoReload, Theme, ThemeDescriptor, available_themes};
 use chatterino_core::{
-    AUTOMOD_CHANNEL, Channel, ChatState, MENTIONS_CHANNEL, Message, WHISPERS_CHANNEL,
+    AUTOMOD_CHANNEL, Channel, ChatState, LIVE_CHANNEL, MENTIONS_CHANNEL, Message, WHISPERS_CHANNEL,
 };
 use chatterino_providers::cache::DiskCache;
 use chatterino_providers::twitch::HelixAuth;
@@ -983,6 +983,7 @@ impl ChatterinoApp {
             Some("whispers") => "whispers",
             Some("mentions") => "mentions",
             Some("automod") => "automod",
+            Some("live") => "live",
             _ => "twitch",
         };
         self.channel_dialog = Some(ChannelDialog {
@@ -1114,6 +1115,8 @@ impl ChatterinoApp {
                     );
                 ui.radio_value(&mut dialog.kind, "mentions", "Mentions")
                     .on_hover_text("Shows all the messages that highlight you from any channel.");
+                ui.radio_value(&mut dialog.kind, "live", "Live")
+                    .on_hover_text("Shows when channels go live");
                 ui.radio_value(&mut dialog.kind, "automod", "AutoMod")
                     .on_hover_text(
                         "Shows when AutoMod catches a message in any channel you moderate.",
@@ -2273,6 +2276,38 @@ impl ChatterinoApp {
             .show_dialog(&mut self.settings, preference);
     }
 
+    /// `NotificationController::notifyTwitchChannelLive`'s effects: a
+    /// toast, the notification sound and a flashing taskbar button.
+    fn send_live_notifications(&mut self) {
+        for alert in self.services.take_alerts() {
+            let s = &self.settings;
+            if alert.outcome.toast {
+                crate::toasts::send(
+                    &self.runtime,
+                    chatterino_providers::http_client(),
+                    self.helix.clone(),
+                    crate::toasts::Toast {
+                        channel: alert.channel.clone(),
+                        title: alert.title.clone(),
+                        reaction: s.get(&keys::OPEN_FROM_TOAST),
+                        custom_scheme: s.get(&keys::CUSTOM_URI_SCHEME),
+                        silent: s.get(&keys::NOTIFICATION_PLAY_SOUND),
+                    },
+                );
+            }
+            if alert.outcome.sound {
+                crate::sound::play(&notification_sound(s));
+            }
+            if alert.outcome.flash {
+                // WindowManager::sendAlert
+                self.ctx
+                    .send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                        egui::UserAttentionType::Informational,
+                    ));
+            }
+        }
+    }
+
     /// `WindowManager::save`, whenever the layout changed.
     fn save_layout(&mut self) {
         let Some(path) = &self.layout_path else {
@@ -2321,6 +2356,7 @@ impl ChatterinoApp {
             blocked_user_logins: old.blocked_user_logins.clone(),
         });
         self.state.inline_whispers = s.get(&keys::INLINE_WHISPERS);
+        self.services.set_notify_options(notify_options(s));
         self.state
             .set_find_all_usernames(s.get(&keys::FIND_ALL_USERNAMES));
         self.state.set_stack_bits(s.get(&keys::STACK_BITS));
@@ -2380,6 +2416,35 @@ fn migrate_highlight_settings(settings: &mut Settings, storage: Option<&dyn efra
 }
 
 /// The font, zoom and always-on-top values last applied.
+/// `NotificationController::playSound`: the custom file, else the
+/// default ping.
+fn notification_sound(settings: &Settings) -> chatterino_core::highlights::Sound {
+    use chatterino_core::highlights::{DEFAULT_SOUNDS, Sound};
+    if settings.get(&keys::NOTIFICATION_CUSTOM_SOUND) {
+        Sound::Custom(settings.get(&keys::NOTIFICATION_PATH_SOUND))
+    } else {
+        Sound::Default(&DEFAULT_SOUNDS[0])
+    }
+}
+
+/// What `notifyTwitchChannelLive` looks at.
+fn notify_options(settings: &Settings) -> chatterino_core::notifications::NotifyOptions {
+    // Detecting streaming software isn't ported: only "Enabled" counts.
+    let streamer_mode = settings.get(&keys::ENABLE_STREAMER_MODE) == StreamerModeSetting::Enabled;
+    chatterino_core::notifications::NotifyOptions {
+        channels: settings
+            .get_serde::<Vec<String>>(crate::settings_dialog::notifications::TWITCH_CHANNELS),
+        suppress_initial: settings.get(&keys::SUPPRESS_INITIAL_LIVE_NOTIFICATION),
+        suppress_all: streamer_mode
+            && settings.get(&keys::STREAMER_MODE_SUPPRESS_LIVE_NOTIFICATIONS),
+        // Toasts are for Windows (`Toasts::isEnabled`).
+        toast: cfg!(windows) && settings.get(&keys::NOTIFICATION_TOAST),
+        play_sound: settings.get(&keys::NOTIFICATION_PLAY_SOUND),
+        flash_taskbar: settings.get(&keys::NOTIFICATION_FLASH_TASKBAR),
+        on_any_channel: settings.get(&keys::NOTIFICATION_ON_ANY_CHANNEL),
+    }
+}
+
 /// "Visible badges" (`WindowManager::updateWordTypeMask`).
 fn badge_options(settings: &Settings) -> BadgeOptions {
     BadgeOptions {
@@ -2459,6 +2524,7 @@ impl eframe::App for ChatterinoApp {
         self.services
             .poll(&mut self.state, &moderation_options(&self.settings));
         self.trigger_highlights();
+        self.send_live_notifications();
         self.images.poll();
         let title = window_title(self.account.as_ref().map(|a| a.login.as_str()));
         if title != self.title {
@@ -2908,6 +2974,7 @@ fn split_channel_name(split: &Split) -> Option<String> {
     match split.kind.as_str() {
         "mentions" => Some(MENTIONS_CHANNEL.to_owned()),
         "automod" => Some(AUTOMOD_CHANNEL.to_owned()),
+        "live" => Some(LIVE_CHANNEL.to_owned()),
         "whispers" => Some(WHISPERS_CHANNEL.to_owned()),
         _ => split.twitch_channel().map(|c| Channel::new(c).name),
     }

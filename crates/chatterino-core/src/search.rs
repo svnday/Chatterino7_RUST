@@ -241,6 +241,7 @@ pub fn window_title(channels: &[String]) -> String {
         [] => "<empty>'s".to_owned(),
         [c] => match c.as_str() {
             "/automod" => "automod".to_owned(),
+            "/live" => "live".to_owned(),
             "/mentions" => "mentions".to_owned(),
             "/whispers" => "whispers".to_owned(),
             "" => "<empty>'s".to_owned(),

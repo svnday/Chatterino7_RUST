@@ -29,6 +29,16 @@ pub struct StreamStatus {
     pub stream_id: String,
 }
 
+/// What [`Channel::update_stream_status_with`] changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatusUpdate {
+    /// The header should redraw.
+    pub changed: bool,
+    /// `Some(true)` when the channel just went live, `Some(false)` when
+    /// it just went offline.
+    pub went_live: Option<bool>,
+}
+
 /// A channel's live state and the display name Twitch reports for it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LiveState {
@@ -48,7 +58,18 @@ impl Channel {
     /// Adds the "is live" / "is now offline" line when the state changes.
     /// Returns whether anything changed (the header should redraw).
     pub fn update_stream_status(&mut self, stream: Option<&Stream>, now: DateTime<Utc>) -> bool {
-        match stream {
+        self.update_stream_status_with(stream, now).changed
+    }
+
+    /// [`Self::update_stream_status`], also telling whether the channel
+    /// went live or offline (`onLiveStatusChanged`), for notifications.
+    pub fn update_stream_status_with(
+        &mut self,
+        stream: Option<&Stream>,
+        now: DateTime<Utc>,
+    ) -> StatusUpdate {
+        let mut went_live = None;
+        let changed = match stream {
             Some(stream) => {
                 if !stream.user_name.is_empty() {
                     self.update_display_name(&stream.user_name);
@@ -72,17 +93,21 @@ impl Channel {
                 }
                 if self.set_live(true) {
                     self.on_live_status_changed(true);
+                    went_live = Some(true);
                 }
                 true
             }
             None => {
                 if self.set_live(false) {
                     self.on_live_status_changed(false);
-                    return true;
+                    went_live = Some(false);
+                    true
+                } else {
+                    false
                 }
-                false
             }
-        }
+        };
+        StatusUpdate { changed, went_live }
     }
 
     /// `TwitchChannel::setLive`: returns whether the state changed.
