@@ -228,6 +228,58 @@ async fn chatters_follow_the_cursor_until_the_limit() {
 }
 
 #[tokio::test]
+async fn followed_channels_follow_the_cursor() {
+    let (helix, seen) = helix(Box::new(|req| {
+        let body = if req.target.contains("after=p2") {
+            r#"{"data":[{"broadcaster_id":"2","broadcaster_login":"b","broadcaster_name":"B","followed_at":"x"}],"pagination":{}}"#
+        } else {
+            r#"{"data":[{"broadcaster_id":"1","broadcaster_login":"a","broadcaster_name":"A","followed_at":"x"}],"pagination":{"cursor":"p2"}}"#
+        };
+        (200, body.into())
+    }))
+    .await;
+    let all = helix.get_followed_channels("7").await.unwrap();
+    let logins: Vec<_> = all.iter().map(|c| c.broadcaster_login.as_str()).collect();
+    assert_eq!(logins, ["a", "b"]);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0].target, "/channels/followed?user_id=7&first=100");
+    assert_eq!(
+        seen[1].target,
+        "/channels/followed?user_id=7&first=100&after=p2"
+    );
+}
+
+#[tokio::test]
+async fn followed_streams_are_parsed_and_errors_forwarded() {
+    let (helix, seen) = helix(Box::new(|req| {
+        if req.target.contains("user_id=bad") {
+            error(401, "Missing scope: user:read:follows")
+        } else {
+            (
+                200,
+                r#"{"data":[{"user_id":"1","user_login":"a","user_name":"A","game_name":"G","title":"T","viewer_count":5,"started_at":"2026-01-01T00:00:00Z"}],"pagination":{}}"#.into(),
+            )
+        }
+    }))
+    .await;
+    let streams = helix.get_followed_streams("7").await.unwrap();
+    assert_eq!(streams.len(), 1);
+    assert_eq!(
+        (streams[0].viewer_count, streams[0].game_name.as_str()),
+        (5, "G")
+    );
+    assert_eq!(
+        seen.lock().unwrap()[0].target,
+        "/streams/followed?user_id=7&first=100"
+    );
+    let err = helix.get_followed_streams("bad").await.unwrap_err();
+    assert_eq!(
+        (err.kind, err.message.as_str()),
+        (ErrorKind::Forwarded, "Missing scope: user:read:follows")
+    );
+}
+
+#[tokio::test]
 async fn list_errors_are_classified_like_cpp() {
     let (helix, _) = helix(Box::new(|req| {
         if req.target.starts_with("/chat/chatters") {
@@ -493,6 +545,74 @@ async fn cheermotes_read_dark_images_of_each_tier() {
     assert_eq!(tier.dark_static.url_4x, "s4");
     // Missing fields stay empty.
     assert_eq!(sets[0].tiers[1].dark_static, CheermoteImage::default());
+}
+
+#[tokio::test]
+async fn sends_a_whisper_and_maps_its_errors() {
+    let (helix, seen) = helix(Box::new(|_| (204, String::new()))).await;
+    helix.send_whisper("1", "2", "hi there").await.unwrap();
+    let req = seen.lock().unwrap()[0].clone();
+    assert_eq!(req.method, "POST");
+    assert_eq!(req.target, "/whispers?from_user_id=1&to_user_id=2");
+    assert_eq!(req.body, r#"{"message":"hi there"}"#);
+
+    for (status, message, kind) in [
+        (
+            400,
+            "A user cannot whisper themself",
+            ErrorKind::WhisperSelf,
+        ),
+        (400, "other", ErrorKind::Forwarded),
+        (
+            401,
+            "Missing scope: user:manage:whispers",
+            ErrorKind::UserMissingScope,
+        ),
+        (
+            401,
+            "The sender does not have a verified phone number.",
+            ErrorKind::NoVerifiedPhone,
+        ),
+        (
+            403,
+            "The recipient's settings prevent this sender from whispering them.",
+            ErrorKind::RecipientBlockedUser,
+        ),
+        (403, "nope", ErrorKind::UserNotAuthorized),
+        (429, "slow down", ErrorKind::Ratelimited),
+        (500, "boom", ErrorKind::Unknown),
+    ] {
+        let (helix, _) = helix_for_error(status, message).await;
+        let err = helix.send_whisper("1", "2", "x").await.unwrap_err();
+        assert_eq!(err.kind, kind, "{status} {message}");
+    }
+}
+
+async fn helix_for_error(status: u16, message: &str) -> (Helix, Arc<Mutex<Vec<Seen>>>) {
+    let message = message.to_owned();
+    helix(Box::new(move |_| error(status, &message))).await
+}
+
+#[tokio::test]
+async fn updates_the_chat_color() {
+    let (helix, seen) = helix(Box::new(|_| (204, String::new()))).await;
+    helix.update_user_chat_color("1", "hot_pink").await.unwrap();
+    let req = seen.lock().unwrap()[0].clone();
+    assert_eq!(req.method, "PUT");
+    assert_eq!(req.target, "/chat/color");
+    // Key order depends on serde_json's `preserve_order` feature.
+    let body: serde_json::Value = serde_json::from_str(&req.body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({ "user_id": "1", "color": "hot_pink" })
+    );
+
+    let (helix, _) = helix_for_error(400, "Invalid color: x").await;
+    let err = helix.update_user_chat_color("1", "x").await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::InvalidColor);
+    let (helix, _) = helix_for_error(401, "Missing scope: user:manage:chat_color").await;
+    let err = helix.update_user_chat_color("1", "x").await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::UserMissingScope);
 }
 
 #[tokio::test]

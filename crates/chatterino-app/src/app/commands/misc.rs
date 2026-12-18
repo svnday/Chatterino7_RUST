@@ -1,10 +1,9 @@
 //! Ported from `controllers/commands/builtin/Misc.cpp`.
 //!
-//! Not ported here yet, because what they open doesn't exist yet: `/user`
-//! and `/usercard` (user card), `/uptime` and `/marker` (live status),
-//! `/clip`, `/settitle`, `/setgame`, `/streamlink`, `/popup`.
+//! Not ported here yet: `/marker`, `/clip`, `/settitle`, `/setgame`,
+//! `/streamlink`, `/popup`.
 
-use chatterino_core::commands::strip_channel_name;
+use chatterino_core::commands::{strip_channel_name, strip_user_name};
 use chatterino_twitch::irc::IrcMessage;
 use chatterino_twitch::{ClientEvent, TwitchEvent};
 
@@ -46,6 +45,76 @@ fn open_link(app: &mut ChatterinoApp, channel: &str, url: &str) {
     if webbrowser::open(url).is_err() {
         app.add_system_message(channel, "Could not open URL.");
     }
+}
+
+/// `/uptime`.
+pub fn uptime(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+    let Some(channel) = app.state.channel(&ctx.channel).filter(|c| !c.is_special()) else {
+        app.add_system_message(
+            &ctx.channel,
+            "The /uptime command only works in Twitch Channels.",
+        );
+        return String::new();
+    };
+    let status = &channel.live.status;
+    let text = if status.live {
+        status.uptime.clone()
+    } else {
+        "Channel is not live.".to_owned()
+    };
+    app.add_system_message(&ctx.channel, &text);
+    String::new()
+}
+
+/// `/user <user> [channel]`: Twitch's own viewer card, in the browser.
+pub fn user(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+    if ctx.words.len() < 2 {
+        app.add_system_message(&ctx.channel, "Usage: /user <user> [channel]");
+        return String::new();
+    }
+    let user = strip_user_name(&ctx.words[1]);
+    let channel = match ctx.words.get(2) {
+        Some(c) => strip_channel_name(c).to_owned(),
+        None => ctx.channel.clone(),
+    };
+    open_link(
+        app,
+        &ctx.channel,
+        &format!("https://www.twitch.tv/popout/{channel}/viewercard/{user}"),
+    );
+    String::new()
+}
+
+/// `/usercard <username> [channel]` or `/usercard id:<id> [channel]`.
+pub fn open_usercard(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+    if ctx.words.len() < 2 {
+        app.add_system_message(
+            &ctx.channel,
+            "Usage: /usercard <username> [channel] or /usercard id:<id> [channel]",
+        );
+        return String::new();
+    }
+    let user = strip_user_name(&ctx.words[1]).to_owned();
+    let mut channel = ctx.channel.clone();
+    let mut split = ctx.split;
+    if let Some(other) = ctx.words.get(2) {
+        let other = strip_channel_name(other).to_lowercase();
+        if app.state.channel(&other).is_none() {
+            app.add_system_message(
+                &ctx.channel,
+                "A usercard can only be displayed for a channel that is currently opened in \
+Chatterino.",
+            );
+            return String::new();
+        }
+        // Link it to a split that shows the channel, if there is one.
+        if let Some(found) = app.split_showing(&other) {
+            split = found;
+        }
+        channel = other;
+    }
+    app.open_user_card(split, &user, &channel);
+    String::new()
 }
 
 pub fn requests(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {

@@ -86,6 +86,18 @@ pub struct Stream {
     pub tags: Vec<String>,
 }
 
+/// `HelixFollowedChannel`: a channel the user follows
+/// (`GET /channels/followed`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct FollowedChannel {
+    pub broadcaster_id: String,
+    pub broadcaster_login: String,
+    pub broadcaster_name: String,
+    /// ISO 8601.
+    pub followed_at: String,
+}
+
 /// `HelixGame`: a game or category.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]

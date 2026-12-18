@@ -120,6 +120,13 @@ impl ReplyThreadPopups {
     }
 
     /// The popup's box, for sending.
+    /// The input settings, for every popup's box.
+    pub fn set_input_style(&mut self, style: crate::split_input::InputStyle) {
+        for popup in &mut self.popups {
+            popup.input.style = style;
+        }
+    }
+
     pub fn input_mut(&mut self, popup: u64) -> Option<(&mut SplitInput, u64, &str)> {
         self.popups
             .iter_mut()
@@ -130,6 +137,12 @@ impl ReplyThreadPopups {
     pub fn set_badge_options(&mut self, options: crate::chat_view::BadgeOptions) {
         for p in &mut self.popups {
             p.view.set_badge_options(options);
+        }
+    }
+
+    pub fn set_header_options(&mut self, options: crate::chat_view::HeaderOptions) {
+        for p in &mut self.popups {
+            p.view.set_header_options(options);
         }
     }
 

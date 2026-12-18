@@ -311,8 +311,8 @@ impl<F: Copy> CommandController<F> {
             }
         }
 
-        // Not ported yet: in the whispers channel C++ answers
-        // "Use /w <username> <message> to whisper" here.
+        // In the whispers channel C++ answers "Use /w <username> <message>
+        // to whisper" here; the app does that when it would send the text.
         Execution::Send(text)
     }
 
