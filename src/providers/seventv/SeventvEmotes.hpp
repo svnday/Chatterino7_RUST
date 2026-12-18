@@ -24,6 +24,7 @@ namespace chatterino {
 
 class ImageSet;
 class Channel;
+class KickChannel;
 namespace seventv::eventapi {
 struct EmoteAddDispatch;
 struct EmoteUpdateDispatch;
@@ -90,7 +91,8 @@ using SeventvEmoteSetFlags = FlagsEnum<SeventvEmoteSetFlag>;
 
 namespace seventv::detail {
 
-EmoteMap parseEmotes(const QJsonArray &emoteSetEmotes, bool isGlobal);
+EmoteMap parseEmotes(const QJsonArray &emoteSetEmotes,
+                     SeventvEmoteSetKind kind);
 
 }  // namespace seventv::detail
 
@@ -113,6 +115,10 @@ public:
         const std::weak_ptr<Channel> &channel, const QString &channelId,
         std::function<void(EmoteMap &&, ChannelInfo)> callback,
         bool manualRefresh, bool cacheHit);
+    static void loadKickChannelEmotes(
+        const std::weak_ptr<KickChannel> &channel, uint64_t userID,
+        std::function<void(EmoteMap &&, ChannelInfo)> callback,
+        bool manualRefresh, bool cacheHit);
 
     /**
      * Adds an emote to the `map` if it's valid.
@@ -123,7 +129,8 @@ public:
      */
     static std::optional<EmotePtr> addEmote(
         Atomic<std::shared_ptr<const EmoteMap>> &map,
-        const seventv::eventapi::EmoteAddDispatch &dispatch);
+        const seventv::eventapi::EmoteAddDispatch &dispatch,
+        SeventvEmoteSetKind kind = SeventvEmoteSetKind::Channel);
 
     /**
      * Updates an emote in this `map`.
@@ -134,7 +141,8 @@ public:
      */
     static std::optional<EmotePtr> updateEmote(
         Atomic<std::shared_ptr<const EmoteMap>> &map,
-        const seventv::eventapi::EmoteUpdateDispatch &dispatch);
+        const seventv::eventapi::EmoteUpdateDispatch &dispatch,
+        SeventvEmoteSetKind kind = SeventvEmoteSetKind::Channel);
 
     /**
      * Removes an emote from this `map`.

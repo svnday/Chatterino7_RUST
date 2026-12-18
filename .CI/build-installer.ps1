@@ -16,12 +16,18 @@ if ($isTagged) {
     # Make sure, any existing `modes` file is overwritten for the user,
     # for example when updating from nightly to stable.
     Write-Output "" | Out-File Chatterino2/modes -Encoding ASCII;
-    $installerBaseName = "Chatterino.Installer";
+    $installerBaseName = "Chatterino7TV.Installer";
 }
 else {
     Write-Output nightly | Out-File Chatterino2/modes -Encoding ASCII;
     $defines = "/DIS_NIGHTLY=1";
-    $installerBaseName = "Chatterino.Nightly.Installer";
+    $installerBaseName = "Chatterino7TV.Nightly.Installer";
+}
+
+$architecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLower()
+if ($architecture -eq 'arm64') {
+    $installerBaseName = "Experimental-ARM64-$installerBaseName"
+    $defines = "$defines /DIS_ARM=1".Trim()
 }
 
 if ($Env:GITHUB_OUTPUT) {
@@ -34,9 +40,9 @@ if ($null -eq $Env:VCToolsRedistDir) {
     Write-Error "VCToolsRedistDir is not set. Forgot to set Visual Studio environment variables?";
     exit 1
 }
-Copy-Item "$Env:VCToolsRedistDir\vc_redist.x64.exe" .;
+Copy-Item "$Env:VCToolsRedistDir\vc_redist.$architecture.exe" .;
 
-$VCRTVersion = (Get-Item "$Env:VCToolsRedistDir\vc_redist.x64.exe").VersionInfo;
+$VCRTVersion = (Get-Item "$Env:VCToolsRedistDir\vc_redist.$architecture.exe").VersionInfo;
 
 # Build the installer
 ISCC `
@@ -44,8 +50,9 @@ ISCC `
     /DINSTALLER_BASE_NAME="$installerBaseName" `
     /DSHIPPED_VCRT_MINOR="$($VCRTVersion.FileMinorPart)" `
     /DSHIPPED_VCRT_VERSION="$($VCRTVersion.FileDescription)" `
+    /DVCRT_ARCH="$architecture" `
     $defines `
     /O. `
     "$PSScriptRoot\chatterino-installer.iss";
 
-Move-Item "$installerBaseName.exe" "$installerBaseName$($Env:VARIANT_SUFFIX).exe"
+Move-Item "$installerBaseName.exe" "$installerBaseName.exe"

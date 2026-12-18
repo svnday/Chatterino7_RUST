@@ -8,6 +8,7 @@
 #include "common/Channel.hpp"
 #include "controllers/accounts/AccountController.hpp"
 #include "controllers/commands/builtin/chatterino/Debugging.hpp"
+#include "controllers/commands/builtin/kick/KickRawEvent.hpp"
 #include "controllers/commands/builtin/Misc.hpp"
 #include "controllers/commands/builtin/twitch/AddModerator.hpp"
 #include "controllers/commands/builtin/twitch/AddVIP.hpp"
@@ -43,6 +44,7 @@
 #include "messages/Message.hpp"
 #include "messages/MessageBuilder.hpp"
 #include "providers/emoji/Emojis.hpp"
+#include "providers/kick/KickChannel.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
 #include "providers/twitch/TwitchCommon.hpp"
@@ -486,6 +488,9 @@ CommandController::CommandController(const Paths &paths)
     this->registerCommand("/debug-invalidate-buffers",
                           &commands::invalidateBuffers);
 
+    this->registerCommand("/debug-kick-raw-event",
+                          &commands::debugKickRawEvent);
+
     this->registerCommand("/debug-eventsub", &commands::eventsub);
 
     this->registerCommand("/debug-test", &commands::debugTest);
@@ -499,6 +504,9 @@ CommandController::CommandController(const Paths &paths)
     this->registerCommand("/debug-enable-logfile", &commands::enableLogfile);
     this->registerCommand("/debug-relaunch-with-logfile",
                           &commands::relaunchWithLogfile);
+
+    this->registerCommand("/debug-seventv-presence",
+                          &commands::seventvPresence);
 
     this->registerCommand("/shield", &commands::shieldModeOn);
     this->registerCommand("/shieldoff", &commands::shieldModeOff);
@@ -587,6 +595,7 @@ QString CommandController::execCommand(const QString &textNoEmoji,
                     .channel = channel,
                     .twitchChannel =
                         dynamic_cast<TwitchChannel *>(channel.get()),
+                    .kickChannel = dynamic_cast<KickChannel *>(channel.get()),
                     .executor = getApp()->getAccounts()->twitch.getCurrent(),
                 };
                 return (*command)(ctx);

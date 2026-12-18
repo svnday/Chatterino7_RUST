@@ -1,6 +1,6 @@
 # FreeBSD
 
-For all dependencies below we use Qt 6. Our minimum supported version is Qt 5.15.2, but you are on your own.
+For all dependencies below we use Qt 6. Our minimum supported version is Qt 6.6.0.
 
 ## FreeBSD 14.0-RELEASE
 

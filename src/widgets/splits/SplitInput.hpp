@@ -33,6 +33,7 @@ class ResizingTextEdit;
 class ChannelView;
 class SvgButton;
 class SpellCheckHighlighter;
+class Channel;
 enum class CompletionKind;
 
 class SplitInput : public BaseWidget
@@ -52,7 +53,7 @@ public:
     void insertText(const QString &text);
     void setWhisperTarget(const QString &username) const;
 
-    void setReply(MessagePtr target);
+    void setReply(MessagePtr target, std::weak_ptr<Channel> channel);
     void setPlaceholderText(const QString &text);
 
     /**
@@ -182,9 +183,11 @@ protected:
     } ui_;
 
     MessagePtr replyTarget_ = nullptr;
+    std::weak_ptr<Channel> replyChannel_;
     bool enableInlineReplying_;
 
     pajlada::Signals::SignalHolder managedConnections_;
+    pajlada::Signals::SignalHolder channelConnections_;
     QStringList prevMsg_;
     QString currMsg_;
     int prevIndex_ = 0;
@@ -264,6 +267,8 @@ private:
 
 private Q_SLOTS:
     void editTextChanged();
+
+    void updateChannel();
 
     friend class Split;
     friend class ReplyThreadPopup;

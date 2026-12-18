@@ -9,12 +9,19 @@
 #include "messages/Image.hpp"
 #include "messages/layouts/MessageLayoutContext.hpp"
 #include "messages/MessageElement.hpp"
+#include "providers/seventv/paints/PaintDropShadow.hpp"
+#include "providers/seventv/SeventvPaints.hpp"
 #include "providers/twitch/TwitchEmotes.hpp"
+#include "singletons/Settings.hpp"
 #include "util/DebugCount.hpp"
 
 #include <QDebug>
+#include <QGraphicsDropShadowEffect>
+#include <QGraphicsPixmapItem>
+#include <QLabel>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPixmap>
 
 namespace {
 
@@ -446,11 +453,15 @@ void ImageWithCircleBackgroundLayoutElement::paint(
 
 TextLayoutElement::TextLayoutElement(MessageElement &_creator, QString &_text,
                                      QSizeF size, QColor _color,
-                                     FontStyle _style, float _scale)
+                                     FontStyle _style,
+                                     MessageColor::Type messageColor,
+                                     float _scale, float dpr)
     : MessageLayoutElement(_creator, size)
     , color_(_color)
     , style_(_style)
+    , messageColor_(messageColor)
     , scale_(_scale)
+    , dpr_(dpr)
 {
     this->setText(_text);
 }
@@ -481,19 +492,75 @@ void TextLayoutElement::paint(QPainter &painter,
         text.prepend(RTL_EMBED);
     }
 
-    painter.setPen(this->color_);
     auto font = app->getFonts()->getFont(this->style_, this->scale_);
     auto metrics = app->getFonts()->getFontMetrics(this->style_, this->scale_);
 
+    bool isNametag = this->getLink().type == chatterino::Link::UserInfo ||
+                     this->getLink().type == chatterino::Link::UserWhisper;
+    bool drawPaint = isNametag && this->messageColor_ != MessageColor::System &&
+                     getSettings()->displaySevenTVPaints;
+    if (drawPaint)
+    {
+        auto paint = app->getSeventvPaints()->getPaint(
+            this->getLink().value.toLower(),
+            this->getCreator().getFlags().has(
+                MessageElementFlag::KickUsername));
+        if (paint)
+        {
+            if (paint->animated())
+            {
+                return;
+            }
+
+            auto paintPixmap = paint->getPixmap(
+                this->getText(), font, this->color_, this->getRect().size(),
+                this->scale_, this->dpr_);
+
+            painter.drawPixmap(this->getRect().topLeft(), paintPixmap);
+            return;
+        }
+    }
+
+    painter.setPen(this->color_);
     painter.setFont(font);
 
     QPointF pivot(this->getRect().x(), this->getRect().y() + metrics.ascent());
     painter.drawText(pivot, text);
 }
 
-bool TextLayoutElement::paintAnimated(QPainter & /*painter*/, qreal /*yOffset*/)
+bool TextLayoutElement::paintAnimated(QPainter &painter, const qreal yOffset)
 {
-    return false;
+    if (this->getRect().isEmpty())
+    {
+        return false;
+    }
+
+    const auto font = getApp()->getFonts()->getFont(this->style_, this->scale_);
+
+    const bool isNametag =
+        this->getLink().type == chatterino::Link::UserInfo ||
+        this->getLink().type == chatterino::Link::UserWhisper;
+    const bool drawPaint = isNametag && getSettings()->displaySevenTVPaints;
+    if (!drawPaint)
+    {
+        return false;
+    }
+    const auto paint = getApp()->getSeventvPaints()->getPaint(
+        this->getLink().value.toLower(),
+        this->getCreator().getFlags().has(MessageElementFlag::KickUsername));
+    if (!paint || !paint->animated())
+    {
+        return false;
+    }
+
+    const auto paintPixmap =
+        paint->getPixmap(this->getText(), font, this->color_,
+                         this->getRect().size(), this->scale_, this->dpr_);
+
+    auto rect = this->getRect();
+    rect.moveTop(rect.y() + yOffset);
+    painter.drawPixmap(rect, paintPixmap, QRectF());
+    return true;
 }
 
 int TextLayoutElement::getMouseOverIndex(QPointF abs) const

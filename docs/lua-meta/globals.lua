@@ -53,37 +53,15 @@ c2.ChannelType = {
     TwitchLive = {}, ---@type c2.ChannelType.TwitchLive
     TwitchAutomod = {}, ---@type c2.ChannelType.TwitchAutomod
     TwitchEnd = {}, ---@type c2.ChannelType.TwitchEnd
+    Kick = {}, ---@type c2.ChannelType.Kick
     Misc = {}, ---@type c2.ChannelType.Misc
+    Multi = {}, ---@type c2.ChannelType.Multi
 }
 
 -- End src/common/Channel.hpp
 
 -- Begin src/controllers/plugins/api/Accounts.hpp
 
-
----@class c2.TwitchAccount
-c2.TwitchAccount = {}
-
---- Returns true if the account this object points to is valid.
---- If the object expired, returns false
----
----@return boolean success
-function c2.TwitchAccount:is_valid() end
-
----@return string user_login The (login) name of the account
-function c2.TwitchAccount:login() end
-
----@return string user_id The Twitch user ID of the account
-function c2.TwitchAccount:id() end
-
----@return string? color Color in chat of this account. `nil` if not yet known
-function c2.TwitchAccount:color() end
-
----@return boolean is_anon `true` if this account is an anonymous account (no associated Twitch user)
-function c2.TwitchAccount:is_anon() end
-
----@return string str
-function c2.TwitchAccount:__tostring() end
 
 ---Gets the currently logged in Twitch account. This account might be an anonymous one (see `is_anon`).
 ---@return c2.TwitchAccount account
@@ -876,6 +854,9 @@ c2.MessageElementFlag = {
     AnnouncementHeader = 0,
     SubscriptionHeader = 0,
     WatchStreakHeader = 0,
+    KickUsername = 0,
+    PlatformBadgeAlways = 0,
+    PlatformBadgeIfUnselected = 0,
     Default = 0,
 }
 
@@ -946,6 +927,35 @@ c2.MessageContext = {
 -- End src/common/enums/MessageContext.hpp
 
 -- End src/controllers/plugins/api/Message.hpp
+
+-- Begin src/controllers/plugins/api/TwitchAccountRef.hpp
+
+
+---@class c2.TwitchAccount
+c2.TwitchAccount = {}
+
+--- Returns true if the account this object points to is valid.
+--- If the object expired, returns false
+---
+---@return boolean success
+function c2.TwitchAccount:is_valid() end
+
+---@return string user_login The (login) name of the account
+function c2.TwitchAccount:login() end
+
+---@return string user_id The Twitch user ID of the account
+function c2.TwitchAccount:id() end
+
+---@return string? color Color in chat of this account. `nil` if not yet known
+function c2.TwitchAccount:color() end
+
+---@return boolean is_anon `true` if this account is an anonymous account (no associated Twitch user)
+function c2.TwitchAccount:is_anon() end
+
+
+---@return string str
+function c2.TwitchAccount:__tostring() end
+-- End src/controllers/plugins/api/TwitchAccountRef.hpp
 
 -- Begin src/controllers/plugins/api/WebSocket.hpp
 

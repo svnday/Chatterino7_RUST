@@ -104,12 +104,14 @@ TEST(AsciiArtLayout, LimitsTheMessageWidth)
 {
     MockApplication mockApplication;
     MessageLayoutContainer container;
+    Message message;
     MessageLayoutContext ctx{
         .messageColors = {},
         .flags = MessageElementFlag::Text,
         .width = 1000,
         .scale = 1.0F,
         .imageScale = 1.0F,
+        .message = message,
     };
     container.beginLayout(ctx.width, ctx.scale, ctx.imageScale, {});
 
@@ -128,12 +130,14 @@ TEST(MessageLayoutContainer, InlineGifCopyText)
 {
     MockApplication mockApplication;
     MessageLayoutContainer container;
+    Message msg;
     MessageLayoutContext ctx{
         .messageColors = {},
         .flags = MessageElementFlag::TwitchGif,
         .width = 1000,
         .scale = 1.0F,
         .imageScale = 1.0F,
+        .message = msg,
     };
     container.beginLayout(ctx.width, ctx.scale, ctx.imageScale, {});
 
@@ -161,6 +165,7 @@ TEST_P(MessageLayoutContainerTest, RtlReordering)
 {
     auto [inputText, expected, expectedDirection] = GetParam();
     MessageLayoutContainer container;
+    Message message;
     MessageLayoutContext ctx{
         .messageColors = {},
         .flags =
@@ -172,6 +177,8 @@ TEST_P(MessageLayoutContainerTest, RtlReordering)
         .width = 10000,
         .scale = 1.0F,
         .imageScale = 1.0F,
+        .selectedChannel = nullptr,
+        .message = message,
     };
     container.beginLayout(ctx.width, ctx.scale, ctx.imageScale,
                           {MessageFlag::Collapsed});
@@ -312,8 +319,10 @@ TEST(MessageLayoutContainer, ExhaustiveFlags)
 
     ASSERT_EQ(container.elements_.size(), 0);
 
+    Message message;
     MessageLayoutContext ctx{
         .messageColors = {},
+        .message = message,
     };
 
     // No flags matching, nothing was added

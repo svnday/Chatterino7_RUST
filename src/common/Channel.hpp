@@ -18,12 +18,17 @@
 
 #include <memory>
 #include <optional>
+#include <span>
 
 namespace chatterino {
 
 struct Message;
 using MessagePtr = std::shared_ptr<const Message>;
 using MessagePtrMut = std::shared_ptr<Message>;
+
+enum class MessagePlatform : uint8_t;
+
+class EmoteMap;
 
 class Channel : public std::enable_shared_from_this<Channel>, public MessageSink
 {
@@ -53,8 +58,10 @@ public:
         TwitchAutomod,
         /// TwitchEnd
         TwitchEnd,
+        Kick,
         /// Misc
         Misc,
+        Multi,
     };
 
     explicit Channel(const QString &name, Type type);
@@ -77,6 +84,8 @@ public:
     virtual const QString &getDisplayName() const;
     virtual const QString &getLocalizedName() const;
     bool isTwitchChannel() const;
+    bool isKickChannel() const;
+    bool isTwitchOrKickChannel() const;
     virtual bool isEmpty() const;
 
     std::vector<MessagePtr> getMessageSnapshot() const;
@@ -117,6 +126,8 @@ public:
                         const MessagePtr &replacement);
     void disableMessage(const QString &messageID);
 
+    void mergeFrom(std::span<std::span<const MessagePtr>> sources);
+
     /// Removes all messages from this channel and invokes #messagesCleared
     void clearMessages();
 
@@ -147,6 +158,13 @@ public:
 
     static std::shared_ptr<Channel> getEmpty();
 
+    /// Update the user's last message and insert the personal emotes if necessary.
+    void upsertPersonalSeventvEmotes(
+        const QString &userLogin,
+        const std::shared_ptr<const EmoteMap> &emoteMap);
+
+    MessagePlatform messagePlatform() const;
+
     TabCompletionModel *completionModel;
     QDate lastDate_;
 
@@ -172,6 +190,8 @@ private:
     uint8_t recursionCount_ = 0;
 
     QTimer clearCompletionModelTimer_;
+
+    MessagePlatform messagePlatform_;
 };
 
 using ChannelPtr = std::shared_ptr<Channel>;
@@ -220,6 +240,10 @@ constexpr std::optional<std::string_view> qmagicenumSerializedName(
             return "live";
         case Type::Misc:
             return "misc";
+        case Type::Kick:
+            return "kick";
+        case Type::Multi:
+            return "multi";
 
         case Type::None:
         case Type::Direct:

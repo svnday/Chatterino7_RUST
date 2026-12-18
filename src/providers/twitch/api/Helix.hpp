@@ -1253,6 +1253,13 @@ public:
         FailureCallback<HelixGetSharedChatSessionError, QString>
             failureCallback) = 0;
 
+    // https://dev.twitch.tv/docs/api/reference/#get-moderated-channels
+    virtual void getModeratedChannels(
+        QString userID,
+        ResultCallback<QSet</* logins */ QString>> successCallback,
+        FailureCallback<QString> failureCallback,
+        CancellationToken &&token) = 0;
+
     /// Technically not a helix request >:-)
     /// https://dev.twitch.tv/docs/authentication/validate-tokens#validating-tokens
     virtual void validateToken(NetworkSuccessCallback successCallback,
@@ -1709,6 +1716,13 @@ public:
         ResultCallback<HelixSharedChatSession> successCallback,
         FailureCallback<HelixGetSharedChatSessionError, QString>
             failureCallback) final;
+
+    // https://dev.twitch.tv/docs/api/reference/#get-moderated-channels
+    void getModeratedChannels(
+        QString userID,
+        ResultCallback<QSet</* logins */ QString>> successCallback,
+        FailureCallback<QString> failureCallback,
+        CancellationToken &&token) final;
 
     /// Technically not a helix request >:-)
     /// https://dev.twitch.tv/docs/authentication/validate-tokens#validating-tokens

@@ -20,6 +20,7 @@
 #include "providers/bttv/BttvBadges.hpp"
 #include "providers/bttv/BttvEmotes.hpp"
 #include "providers/ffz/FfzEmotes.hpp"
+#include "providers/kick/KickChatServer.hpp"
 #include "providers/links/LinkResolver.hpp"
 #include "providers/pronouns/Pronouns.hpp"
 #include "providers/seventv/SeventvAPI.hpp"
@@ -44,6 +45,8 @@
 #include "providers/ffz/FfzBadges.hpp"
 #include "providers/seventv/SeventvBadges.hpp"
 #include "providers/seventv/SeventvEventAPI.hpp"
+#include "providers/seventv/SeventvPaints.hpp"
+#include "providers/seventv/SeventvPersonalEmotes.hpp"
 #include "providers/twitch/ChannelPointReward.hpp"
 #include "providers/twitch/PubSubManager.hpp"
 #include "providers/twitch/PubSubMessages.hpp"
@@ -123,7 +126,9 @@ SeventvEventAPI *makeSeventvEventAPI(Settings &settings)
 
     if (enabled)
     {
-        return new SeventvEventAPI(SEVENTV_EVENTAPI_URL);
+        return new SeventvEventAPI(SEVENTV_EVENTAPI_URL %
+                                   "?app=Chatterino&version=" %
+                                   Version::instance().version());
     }
 
     return nullptr;
@@ -179,6 +184,8 @@ Application::Application(Settings &_settings, const Paths &paths,
     , ffzBadges(new FfzBadges)
     , bttvBadges(new BttvBadges)
     , seventvBadges(new SeventvBadges)
+    , seventvPaints(new SeventvPaints)
+    , seventvPersonalEmotes(new SeventvPersonalEmotes)
     , userData(new UserDataController(paths))
     , sound(makeSoundController(_settings))
     , twitchLiveController(new TwitchLiveController)
@@ -195,6 +202,7 @@ Application::Application(Settings &_settings, const Paths &paths,
     , twitchUsers(new TwitchUsers)
     , pronouns(new pronouns::Pronouns)
     , spellChecker(new SpellChecker)
+    , kickChatServer(new KickChatServer)
 #ifdef CHATTERINO_HAVE_PLUGINS
     , plugins(new PluginController(paths))
 #endif
@@ -218,7 +226,7 @@ void Application::initialize(Settings &settings, const Paths &paths)
         getSettings()->currentVersion.getValue() != "" &&
         getSettings()->currentVersion.getValue() != CHATTERINO_VERSION)
     {
-        auto *box = new QMessageBox(QMessageBox::Information, "Chatterino",
+        auto *box = new QMessageBox(QMessageBox::Information, "Chatterino 7TV",
                                     "Show changelog?",
                                     QMessageBox::Yes | QMessageBox::No);
         box->setAttribute(Qt::WA_DeleteOnClose);
@@ -247,6 +255,7 @@ void Application::initialize(Settings &settings, const Paths &paths)
     this->seventvEmotes->loadGlobalEmotes();
 
     this->twitch->initialize();
+    this->kickChatServer->initialize();
 
     // Load live status
     this->notifications->initialize();
@@ -571,6 +580,20 @@ SeventvEmotes *Application::getSeventvEmotes()
     return this->seventvEmotes.get();
 }
 
+SeventvPersonalEmotes *Application::getSeventvPersonalEmotes()
+{
+    assert(this->seventvPersonalEmotes);
+
+    return this->seventvPersonalEmotes.get();
+}
+
+SeventvPaints *Application::getSeventvPaints()
+{
+    assert(this->seventvPaints);
+
+    return this->seventvPaints.get();
+}
+
 SeventvEventAPI *Application::getSeventvEventAPI()
 {
     assertInGuiThread();
@@ -600,6 +623,14 @@ SpellChecker *Application::getSpellChecker()
     assert(this->spellChecker);
 
     return this->spellChecker.get();
+}
+
+KickChatServer *Application::getKickChatServer()
+{
+    assertInGuiThread();
+    assert(this->kickChatServer);
+
+    return this->kickChatServer.get();
 }
 
 void Application::aboutToQuit()

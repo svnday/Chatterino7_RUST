@@ -17,6 +17,7 @@ namespace chatterino {
 
 class Channel;
 class TwitchChannel;
+class KickChannel;
 class SpellChecker;
 
 namespace inputhighlight::detail {
@@ -61,6 +62,7 @@ private:
     QTextCharFormat spellFmt;
 
     std::weak_ptr<TwitchChannel> channel;
+    std::weak_ptr<KickChannel> kickChannel;
 
     QRegularExpression wordRegex;
     QRegularExpression tokenRegex;

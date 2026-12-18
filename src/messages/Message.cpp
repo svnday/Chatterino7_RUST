@@ -17,6 +17,8 @@
 #include <QJsonObject>
 #include <QJsonValue>
 
+#include <algorithm>
+
 namespace chatterino {
 
 using namespace literals;
@@ -63,6 +65,7 @@ std::shared_ptr<Message> Message::clone() const
     cloned->externalBadges = this->externalBadges;
     cloned->highlightColor = this->highlightColor;
     cloned->replyThread = this->replyThread;
+    cloned->platform = this->platform;
     cloned->replyParent = this->replyParent;
     cloned->count = this->count;
     cloned->reward = this->reward;
@@ -147,6 +150,11 @@ QJsonObject Message::toJson() const
         elements.append(element->toJson());
     }
     msg["elements"_L1] = elements;
+
+    if (this->platform != MessagePlatform::AnyOrTwitch)
+    {
+        msg["platform"_L1] = qmagicenum::enumNameString(this->platform);
+    }
 
     return msg;
 }

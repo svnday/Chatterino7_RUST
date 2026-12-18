@@ -82,6 +82,18 @@ PinnedMessageWidget::PinnedMessageWidget(QWidget *parent)
     footerRow->addWidget(this->countdownLabel_);
     this->contentBox_->addLayout(footerRow);
 
+    getSettings()->showTimestamps.connect(
+        [this] {
+            this->updateFooter();
+        },
+        this->settingsHolder_, false);
+
+    getSettings()->timestampFormat.connect(
+        [this] {
+            this->updateFooter();
+        },
+        this->settingsHolder_, false);
+
     // Countdown timer (fires every second)
     this->progressTimer_->setInterval(1s);
     QObject::connect(this->progressTimer_, &QTimer::timeout, this, [this] {
@@ -91,7 +103,7 @@ PinnedMessageWidget::PinnedMessageWidget(QWidget *parent)
     // auto-hide timer
     this->autoHideTimer_->setSingleShot(true);
     QObject::connect(this->autoHideTimer_, &QTimer::timeout, this, [this] {
-        if (!this->userToggled_)
+        if (!this->userToggled_.value_or(false))
         {
             this->hide();
         }
@@ -127,14 +139,12 @@ void PinnedMessageWidget::setChannel(TwitchChannel *channel)
 {
     this->signalHolder_.clear();
     this->channel_ = channel;
-    this->userToggled_ = false;
     this->autoHideTimer_->stop();
 
     if (channel)
     {
         this->signalHolder_.managedConnect(channel->pinnedMessageChanged,
                                            [this] {
-                                               this->userToggled_ = false;
                                                this->refresh();
                                            });
         this->signalHolder_.managedConnect(channel->userStateChanged, [this] {
@@ -203,7 +213,6 @@ void PinnedMessageWidget::refresh()
     {
         this->progressTimer_->stop();
         this->autoHideTimer_->stop();
-        this->userToggled_ = false;
         this->hide();
         return;
     }
@@ -213,7 +222,7 @@ void PinnedMessageWidget::refresh()
     {
         this->progressTimer_->stop();
         this->autoHideTimer_->stop();
-        this->userToggled_ = false;
+        this->userToggled_ = std::nullopt;
         this->hide();
         return;
     }
@@ -226,12 +235,7 @@ void PinnedMessageWidget::refresh()
     this->messageLabel_->setText(pin->messageText);
     this->updateMessageHeight();
 
-    {
-        const QString sentAt = pin->startsAt.toLocalTime().toString(
-            getSettings()->timestampFormat);
-        this->footerLabel_->setText(u"Sent by %1 \u00B7 %2"_s.arg(
-            pin->sender.formatted(mode).toHtmlEscaped(), sentAt));
-    }
+    this->updateFooter();
 
     this->progressTimer_->stop();
     this->countdownLabel_->hide();
@@ -245,14 +249,43 @@ void PinnedMessageWidget::refresh()
     const bool isMod = this->channel_->hasModRights();
     this->menuButton_->setVisible(isMod);
 
-    this->show();
-    this->updateMessageHeightIfNeeded();
+    if (this->userToggled_.value_or(true))
+    {
+        this->show();
+        this->updateMessageHeightIfNeeded();
+    }
 
     this->autoHideTimer_->stop();
-    if (!getSettings()->alwaysShowPinnedMessage && !this->userToggled_)
+    if (!getSettings()->alwaysShowPinnedMessage &&
+        !this->userToggled_.value_or(false))
     {
         this->autoHideTimer_->start(30s);
     }
+}
+
+void PinnedMessageWidget::updateFooter()
+{
+    if (!this->channel_)
+    {
+        return;
+    }
+    const auto *pin = this->channel_->getPinnedMessage();
+    if (!pin)
+    {
+        return;
+    }
+
+    const auto mode = static_cast<UsernameDisplayMode>(
+        getSettings()->usernameDisplayMode.getValue());
+
+    QString text =
+        u"Sent by %1"_s.arg(pin->sender.formatted(mode).toHtmlEscaped());
+    if (getSettings()->showTimestamps)
+    {
+        text += u" \u00B7 %1"_s.arg(pin->startsAt.toLocalTime().toString(
+            getSettings()->timestampFormat));
+    }
+    this->footerLabel_->setText(text);
 }
 
 void PinnedMessageWidget::toggleUserPinned()

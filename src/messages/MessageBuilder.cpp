@@ -32,6 +32,7 @@
 #include "providers/links/LinkResolver.hpp"
 #include "providers/seventv/SeventvBadges.hpp"
 #include "providers/seventv/SeventvEmotes.hpp"
+#include "providers/seventv/SeventvPersonalEmotes.hpp"
 #include "providers/twitch/api/Helix.hpp"
 #include "providers/twitch/ChannelPointReward.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
@@ -440,9 +441,11 @@ EmotePtr makeSharedChatBadge(const QString &sourceName,
     });
 }
 
-EmotePtr parseEmote(TwitchChannel *twitchChannel, EmoteNameView name)
+EmotePtr parseEmote(TwitchChannel *twitchChannel, const QString &userID,
+                    EmoteNameView name)
 {
     // Emote order:
+    //  - 7TV Personal Emotes
     //  - FrankerFaceZ Channel
     //  - BetterTTV Channel
     //  - 7TV Channel
@@ -459,6 +462,12 @@ EmotePtr parseEmote(TwitchChannel *twitchChannel, EmoteNameView name)
     if (twitchChannel != nullptr)
     {
         // Check for channel emotes
+        emote = getApp()->getSeventvPersonalEmotes()->getEmoteForTwitchUser(
+            userID, name);
+        if (*emote)
+        {
+            return *emote;
+        }
 
         emote = twitchChannel->ffzEmote(name);
         if (emote)
@@ -1932,7 +1941,7 @@ std::pair<MessagePtrMut, HighlightAlert> MessageBuilder::makeIrcMessage(
 
         builder.appendUsername(tags, args);
 
-        TextState textState{.twitchChannel = twitchChannel};
+        TextState textState{.twitchChannel = twitchChannel, .userID = userID};
 
         if (auto optBits = tags.get("bits"))
         {
@@ -2042,12 +2051,18 @@ void MessageBuilder::addTextOrEmote(TextState &state, QString string)
     // Emote name: "forsenPuke" - if string in ignoredEmotes
     // Will match emote regardless of source (i.e. bttv, ffz)
     // Emote source + name: "bttv:nyanPls"
-    if (this->tryAppendEmote(state.twitchChannel, EmoteNameView{string}))
+    if (this->tryAppendEmote(state.twitchChannel, state.userID,
+                             EmoteNameView{string}))
     {
         // Successfully appended an emote
         return;
     }
+    this->addWordFromUserMessage(string, state.twitchChannel);
+}
 
+void MessageBuilder::addWordFromUserMessage(QStringView string,
+                                            ChannelChatters *chatters)
+{
     // Actually just text
     auto link = linkparser::parse(string);
     auto textColor = this->textColor_;
@@ -2067,25 +2082,28 @@ void MessageBuilder::addTextOrEmote(TextState &state, QString string)
             QString username = match.captured(1);
             auto originalTextColor = textColor;
 
-            if (state.twitchChannel != nullptr)
+            MessageElementFlag mentionFlag{};
+            if (chatters != nullptr)
             {
-                if (auto userColor =
-                        state.twitchChannel->getUserColor(username);
+                if (auto userColor = chatters->getUserColor(username);
                     userColor.isValid())
                 {
                     textColor = userColor;
                 }
+                mentionFlag = chatters->mentionFlag();
             }
 
             auto prefixedUsername = '@' + username;
-            auto remainder = string.remove(prefixedUsername);
+            auto remainder = string.sliced(prefixedUsername.size());
             this->emplace<MentionElement>(prefixedUsername, username,
                                           originalTextColor, textColor)
-                ->setTrailingSpace(remainder.isEmpty());
+                ->setTrailingSpace(remainder.isEmpty())
+                ->addFlags(mentionFlag);
 
             if (!remainder.isEmpty())
             {
-                this->emplace<TextElement>(remainder, MessageElementFlag::Text,
+                this->emplace<TextElement>(remainder.toString(),
+                                           MessageElementFlag::Text,
                                            originalTextColor);
             }
 
@@ -2093,30 +2111,31 @@ void MessageBuilder::addTextOrEmote(TextState &state, QString string)
         }
     }
 
-    if (state.twitchChannel != nullptr && getSettings()->findAllUsernames)
+    if (chatters != nullptr && getSettings()->findAllUsernames)
     {
         auto match = allUsernamesMentionRegex.match(string);
         QString username = match.captured(1);
 
-        if (match.hasMatch() &&
-            state.twitchChannel->accessChatters()->contains(username))
+        if (match.hasMatch() && chatters->accessChatters()->contains(username))
         {
             auto originalTextColor = textColor;
 
-            if (auto userColor = state.twitchChannel->getUserColor(username);
+            if (auto userColor = chatters->getUserColor(username);
                 userColor.isValid())
             {
                 textColor = userColor;
             }
 
-            auto remainder = string.remove(username);
+            auto remainder = string.sliced(username.size());
             this->emplace<MentionElement>(username, username, originalTextColor,
                                           textColor)
-                ->setTrailingSpace(remainder.isEmpty());
+                ->setTrailingSpace(remainder.isEmpty())
+                ->addFlags(chatters->mentionFlag());
 
             if (!remainder.isEmpty())
             {
-                this->emplace<TextElement>(remainder, MessageElementFlag::Text,
+                this->emplace<TextElement>(remainder.toString(),
+                                           MessageElementFlag::Text,
                                            originalTextColor);
             }
 
@@ -2124,13 +2143,13 @@ void MessageBuilder::addTextOrEmote(TextState &state, QString string)
         }
     }
 
-    this->appendOrEmplaceText(string, textColor);
+    this->appendOrEmplaceText(string.toString(), textColor);
 }
 
 void MessageBuilder::addTwitchGif(const QString &id, QStringView originalText)
 {
-    auto original = originalText.toString();
     QString link = u"https://i.giphy.com/" % id % u".webp";
+    QString original = originalText.toString();
     if (getSettings()->showTwitchGifs)
     {
         ImageSet set{
@@ -2713,6 +2732,7 @@ HighlightAlert MessageBuilder::parseHighlights(Communi::TagsRef tags,
                 .message = this->message(),
                 .channel = channel,
             },
+        .platform = this->message().platform,
     });
 
     if (!highlighted)
@@ -2820,15 +2840,22 @@ void MessageBuilder::appendUsername(Communi::TagsRef tags,
 }
 
 Outcome MessageBuilder::tryAppendEmote(TwitchChannel *twitchChannel,
+                                       const QString &userID,
                                        EmoteNameView name)
 {
-    auto emote = parseEmote(twitchChannel, name);
+    auto emote = parseEmote(twitchChannel, userID, name);
 
     if (!emote)
     {
         return Failure;
     }
 
+    this->appendEmote(emote);
+    return Success;
+}
+
+void MessageBuilder::appendEmote(const EmotePtr &emote)
+{
     if (emote->zeroWidth && getSettings()->enableZeroWidthEmotes &&
         !this->isEmpty())
     {
@@ -2849,7 +2876,7 @@ Outcome MessageBuilder::tryAppendEmote(TwitchChannel *twitchChannel,
                 std::move(layers),
                 baseEmoteElement->getFlags() | MessageElementFlag::Emote,
                 this->textColor_);
-            return Success;
+            return;
         }
 
         auto *asLayered = dynamic_cast<LayeredEmoteElement *>(&this->back());
@@ -2857,7 +2884,7 @@ Outcome MessageBuilder::tryAppendEmote(TwitchChannel *twitchChannel,
         {
             asLayered->addEmoteLayer({emote, MessageElementFlag::Emote});
             asLayered->addFlags(MessageElementFlag::Emote);
-            return Success;
+            return;
         }
 
         // No emote to merge with, just show as regular emote
@@ -2865,7 +2892,6 @@ Outcome MessageBuilder::tryAppendEmote(TwitchChannel *twitchChannel,
 
     this->emplace<EmoteElement>(emote, MessageElementFlag::Emote,
                                 this->textColor_);
-    return Success;
 }
 
 void MessageBuilder::addWords(
@@ -3107,6 +3133,11 @@ Outcome MessageBuilder::tryAppendCheermote(TextState &state,
     }
 
     return Success;
+}
+
+MessageColor MessageBuilder::textColor() const
+{
+    return this->textColor_;
 }
 
 }  // namespace chatterino

@@ -52,6 +52,12 @@ enum class DebugObject : size_t {
     MessageThread,
     Message,
 
+    // Chatterino7
+    SeventvPersonalEmoteSets,
+    SeventvPersonalEmoteAssignments,
+    SeventvPaints,
+    SeventvPaintAssignments,
+
     // window layout
     WindowLayoutSave,
     WindowLayoutSaveQueued,
@@ -141,6 +147,15 @@ constexpr magic_enum::customize::customize_t
             return "lua::api::HTTPRequest";
         case DebugObject::MessageDrawingBuffer:
             return "message drawing buffers";
+
+        case DebugObject::SeventvPersonalEmoteSets:
+            return "7TV Personal Emote Sets";
+        case DebugObject::SeventvPersonalEmoteAssignments:
+            return "7TV Personal Emote Assignments";
+        case DebugObject::SeventvPaints:
+            return "7TV Paints";
+        case DebugObject::SeventvPaintAssignments:
+            return "7TV Paint Assignments";
 
         case DebugObject::WindowLayoutSave:
             return "window layout save";

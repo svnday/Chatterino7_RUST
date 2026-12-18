@@ -13,6 +13,7 @@ namespace {
 using namespace chatterino::literals;
 
 const QString API_URL_USER = u"https://7tv.io/v3/users/twitch/%1"_s;
+const QString API_URL_KICK_USER = u"https://7tv.io/v3/users/kick/%1"_s;
 const QString API_URL_EMOTE_SET = u"https://7tv.io/v3/emote-sets/%1"_s;
 const QString API_URL_PRESENCES = u"https://7tv.io/v3/users/%1/presences"_s;
 
@@ -27,6 +28,24 @@ void SeventvAPI::getUserByTwitchID(
     ErrorCallback &&onError)
 {
     NetworkRequest(API_URL_USER.arg(twitchID), NetworkRequestType::Get)
+        .timeout(20000)
+        .onSuccess(
+            [callback = std::move(onSuccess)](const NetworkResult &result) {
+                auto json = result.parseJson();
+                callback(json, result.getData());
+            })
+        .onError([callback = std::move(onError)](const NetworkResult &result) {
+            callback(result);
+        })
+        .execute();
+}
+
+void SeventvAPI::getUserByKickID(
+    uint64_t userID,
+    SuccessCallback<const QJsonObject &, const QByteArray &> &&onSuccess,
+    ErrorCallback &&onError)
+{
+    NetworkRequest(API_URL_KICK_USER.arg(userID), NetworkRequestType::Get)
         .timeout(20000)
         .onSuccess(
             [callback = std::move(onSuccess)](const NetworkResult &result) {
@@ -57,7 +76,26 @@ void SeventvAPI::getEmoteSet(
         .execute();
 }
 
-void SeventvAPI::updatePresence(const QString &twitchChannelID,
+void SeventvAPI::updateTwitchPresence(const QString &twitchChannelID,
+                                      const QString &seventvUserID,
+                                      SuccessCallback<> &&onSuccess,
+                                      ErrorCallback &&onError)
+{
+    this->updatePresence(u"TWITCH"_s, twitchChannelID, seventvUserID,
+                         std::move(onSuccess), std::move(onError));
+}
+
+void SeventvAPI::updateKickPresence(uint64_t kickUserID,
+                                    const QString &seventvUserID,
+                                    SuccessCallback<> &&onSuccess,
+                                    ErrorCallback &&onError)
+{
+    this->updatePresence(u"KICK"_s, QString::number(kickUserID), seventvUserID,
+                         std::move(onSuccess), std::move(onError));
+}
+
+void SeventvAPI::updatePresence(const QString &platform,
+                                const QString &platformID,
                                 const QString &seventvUserID,
                                 SuccessCallback<> &&onSuccess,
                                 ErrorCallback &&onError)
@@ -66,8 +104,8 @@ void SeventvAPI::updatePresence(const QString &twitchChannelID,
         {u"kind"_s, 1},  // UserPresenceKindChannel
         {u"data"_s,
          QJsonObject{
-             {u"id"_s, twitchChannelID},
-             {u"platform"_s, u"TWITCH"_s},
+             {u"id"_s, platformID},
+             {u"platform"_s, platform},
          }},
     };
 

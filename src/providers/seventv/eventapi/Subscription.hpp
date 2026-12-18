@@ -64,9 +64,10 @@ struct ObjectIDCondition {
 };
 
 struct ChannelCondition {
-    ChannelCondition(QString twitchID);
+    ChannelCondition(QString userID, QString platform);
 
-    QString twitchID;
+    QString userID;
+    QString platform;
 
     QJsonObject encode() const;
 
@@ -145,7 +146,7 @@ struct hash<chatterino::seventv::eventapi::ChannelCondition> {
     size_t operator()(
         const chatterino::seventv::eventapi::ChannelCondition &c) const
     {
-        return qHash(c.twitchID);
+        return qHash(c.userID, qHash(c.platform));
     }
 };
 

@@ -202,6 +202,20 @@ public:
         return nullptr;
     }
 
+    SeventvPersonalEmotes *getSeventvPersonalEmotes() override
+    {
+        assert(false && "EmptyApplication::getSeventvPersonalEmotes was called "
+                        "without being initialized");
+        return nullptr;
+    }
+
+    SeventvPaints *getSeventvPaints() override
+    {
+        assert(false && "EmptyApplication::getSeventvPaints was called "
+                        "without being initialized");
+        return nullptr;
+    }
+
     ImageUploader *getImageUploader() override
     {
         assert(false && "EmptyApplication::getImageUploader was called without "
@@ -295,6 +309,14 @@ public:
     {
         assert(false && "EmptyApplication::getEventSub was called without "
                         "being initialized");
+        return nullptr;
+    }
+
+    KickChatServer *getKickChatServer() override
+    {
+        assert(false &&
+               "EmptyApplication::getKickChatServer was called without "
+               "being initialized");
         return nullptr;
     }
 

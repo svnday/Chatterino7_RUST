@@ -559,6 +559,12 @@ public:
                       failureCallback)),
                 (override));
 
+    MOCK_METHOD(void, getModeratedChannels,
+                (QString userID, ResultCallback<QSet<QString>> successCallback,
+                 (FailureCallback<QString> failureCallback),
+                 CancellationToken &&token),
+                (override));
+
     MOCK_METHOD(void, validateToken,
                 (NetworkSuccessCallback successCallback,
                  NetworkErrorCallback errorCallback),

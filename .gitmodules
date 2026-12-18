@@ -33,6 +33,9 @@
 	path = lib/lua/src
 	url = https://github.com/lua/lua
 	branch = v5.4
+[submodule "lib/kimageformats"]
+	path = lib/kimageformats
+	url = https://github.com/KDE/kimageformats
 [submodule "tools/crash-handler"]
 	path = tools/crash-handler
 	url = https://github.com/Chatterino/crash-handler

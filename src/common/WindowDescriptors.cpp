@@ -7,8 +7,10 @@
 #include "Application.hpp"
 #include "common/QLogging.hpp"
 #include "debug/AssertInGuiThread.hpp"
+#include "providers/kick/KickChatServer.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
 #include "util/Backup.hpp"
+#include "util/MultiChannel.hpp"
 #include "util/QMagicEnumTagged.hpp"
 #include "widgets/Window.hpp"
 
@@ -81,6 +83,22 @@ QJsonArray encodeFilters(std::span<const QUuid> filters)
 
 }  // namespace
 
+ChildChannelDescriptor ChildChannelDescriptor::fromJson(const QJsonObject &obj)
+{
+    return {
+        .platform = obj["platform"].toString(),
+        .channelName = obj["channel"].toString(),
+    };
+}
+
+QJsonObject ChildChannelDescriptor::toJson() const
+{
+    return {
+        {QLatin1StringView("platform"), this->platform},
+        {QLatin1StringView("channel"), this->channelName},
+    };
+}
+
 SplitDescriptor SplitDescriptor::loadFromJSON(const QJsonObject &root)
 {
     const QJsonObject data = root["data"].toObject();
@@ -105,6 +123,28 @@ SplitDescriptor SplitDescriptor::loadFromJSON(const QJsonObject &root)
         descriptor.spellCheckOverride = spellOverride.toBool();
     }
 
+    if (descriptor.type_ == u"kick")
+    {
+        descriptor.kickChannelID =
+            static_cast<uint64_t>(data["channelID"].toInt());
+        descriptor.kickUserID = static_cast<uint64_t>(data["userID"].toInt());
+        descriptor.kickRoomID = static_cast<uint64_t>(data["roomID"].toInt());
+    }
+    else if (descriptor.type_ == u"multi")
+    {
+        const auto children = data["children"].toArray();
+        for (const auto child : children)
+        {
+            descriptor.children.emplace_back(
+                ChildChannelDescriptor::fromJson(child.toObject()));
+        }
+        auto modeStr = data["indicatorMode"].toString();
+        descriptor.mcIndicator =
+            qmagicenum::enumCast<MultiChannelIndicatorMode>(modeStr).value_or(
+                MultiChannelIndicatorMode::PlatformBadgeIfUnselected);
+        descriptor.mcIndex = static_cast<uint32_t>(data["activeIndex"].toInt());
+    }
+
     return descriptor;
 }
 
@@ -120,6 +160,24 @@ QJsonObject SplitDescriptor::toJson() const
     {
         data.insert("name"_L1, this->channelName_);
     }
+    if (this->type_ == u"kick")
+    {
+        data.insert("roomID", static_cast<qint64>(this->kickRoomID));
+        data.insert("userID", static_cast<qint64>(this->kickUserID));
+        data.insert("channelID", static_cast<qint64>(this->kickChannelID));
+    }
+    else if (this->type_ == u"multi")
+    {
+        QJsonArray children;
+        for (const auto &child : this->children)
+        {
+            children.append(child.toJson());
+        }
+        data.insert("children", children);
+        data.insert("indicatorMode",
+                    qmagicenum::enumNameString(this->mcIndicator));
+        data.insert("activeIndex", static_cast<int32_t>(this->mcIndex));
+    }
     obj.insert("data", data);
 
     obj.insert("filters", encodeFilters(this->filters_));
@@ -128,6 +186,7 @@ QJsonObject SplitDescriptor::toJson() const
     {
         obj["checkSpelling"] = *this->spellCheckOverride;
     }
+
     return obj;
 }
 
@@ -158,7 +217,27 @@ IndirectChannel SplitDescriptor::decodeChannel() const
             return getApp()->getTwitch()->getAutomodChannel();
         case Channel::Type::Misc:
             return getApp()->getTwitch()->getChannelOrEmpty(this->channelName_);
-
+        case Channel::Type::Kick:
+            return getApp()->getKickChatServer()->getOrCreate(
+                this->channelName_, KickChannel::UserInit{
+                                        .roomID = this->kickRoomID,
+                                        .userID = this->kickUserID,
+                                        .channelID = this->kickChannelID,
+                                    });
+        case Channel::Type::Multi: {
+            QVarLengthArray<MultiChannel::Spec, 4> specs;
+            for (const auto &child : this->children)
+            {
+                auto spec = MultiChannel::Spec::fromDescriptor(child);
+                if (spec)
+                {
+                    specs.emplace_back(*std::move(spec));
+                }
+            }
+            auto ptr = std::make_shared<MultiChannel>(specs, this->mcIndicator);
+            ptr->setActiveChannelIndex(this->mcIndex);
+            return {std::move(ptr)};
+        }
         case Channel::Type::None:
         case Channel::Type::Direct:
         case Channel::Type::TwitchEnd:
@@ -177,6 +256,33 @@ void SplitDescriptor::setChannel(const IndirectChannel &chan)
         case Channel::Type::Misc:
             this->channelName_ = chan.get()->getName();
             break;
+
+        case Channel::Type::Kick: {
+            this->channelName_ = chan.get()->getName();
+            auto *kc = dynamic_cast<KickChannel *>(chan.get().get());
+            if (kc)
+            {
+                this->kickChannelID = kc->channelID();
+                this->kickRoomID = kc->roomID();
+                this->kickUserID = kc->userID();
+            }
+        }
+        break;
+
+        case Channel::Type::Multi: {
+            this->channelName_ = chan.get()->getName();
+            auto *mc = dynamic_cast<MultiChannel *>(chan.get().get());
+            if (mc)
+            {
+                for (const auto &child : mc->channels())
+                {
+                    this->children.emplace_back(child.descriptor());
+                }
+                this->mcIndicator = mc->indicatorMode();
+                this->mcIndex = mc->activeChannelIndex();
+            }
+        }
+        break;
 
         case Channel::Type::TwitchWhispers:
         case Channel::Type::TwitchWatching:

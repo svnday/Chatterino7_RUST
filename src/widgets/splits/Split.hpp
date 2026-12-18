@@ -24,6 +24,7 @@ class SplitInput;
 class SplitContainer;
 class SplitOverlay;
 class PinnedMessageWidget;
+class KickPredictionWidget;
 class SelectChannelDialog;
 class OverlayWindow;
 
@@ -58,9 +59,11 @@ public:
     ChannelView &getChannelView();
     SplitInput &getInput();
     [[nodiscard]] PinnedMessageWidget *getPinnedBanner() const;
+    [[nodiscard]] KickPredictionWidget *getPredictionBanner() const;
 
     IndirectChannel getIndirectChannel() const;
     ChannelPtr getChannel() const;
+    ChannelPtr getSelectedChannel() const;
     void setChannel(IndirectChannel newChannel);
 
     void setFilters(const QList<QUuid> ids);
@@ -86,7 +89,7 @@ public:
 
     void setContainer(SplitContainer *container);
 
-    void setInputReply(const MessagePtr &reply);
+    void setInputReply(const MessagePtr &reply, std::weak_ptr<Channel> channel);
 
     SplitDescriptor buildDescriptor() const;
 
@@ -161,6 +164,8 @@ private:
 
     void refreshInputState(const QString &inputText);
 
+    void updateChannelConnections();
+
     IndirectChannel channel_;
 
     bool moderationMode_{};
@@ -172,6 +177,7 @@ private:
     QVBoxLayout *const vbox_;
     SplitHeader *const header_;
     PinnedMessageWidget *const pinnedBanner_;
+    KickPredictionWidget *const predictionBanner_;
     ChannelView *const view_;
     SplitInput *const input_;
     SplitOverlay *const overlay_;
@@ -183,6 +189,8 @@ private:
     pajlada::Signals::Connection channelIDChangedConnection_;
     pajlada::Signals::Connection usermodeChangedConnection_;
     pajlada::Signals::Connection roomModeChangedConnection_;
+    pajlada::Signals::ScopedConnection sendWaitConnection_;
+    pajlada::Signals::ScopedConnection sharedChatConnection_;
 
     pajlada::Signals::Connection indirectChannelChangedConnection_;
 
@@ -212,6 +220,7 @@ public Q_SLOTS:
     void openSubPage();
     void reconnect();
     void togglePinnedBanner();
+    void togglePredictionBanner();
 };
 
 }  // namespace chatterino

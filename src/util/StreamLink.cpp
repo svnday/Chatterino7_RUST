@@ -193,7 +193,8 @@ void openStreamlink(const QString &url, const QString &quality,
     proc->start();
 }
 
-void openStreamlinkForChannelOrUrl(const QString &channelOrUrl)
+void openStreamlinkForChannelOrUrl(const QString &channelOrUrl,
+                                   QStringView prefixURL)
 {
     static const QString INFO_TEMPLATE("Opening %1 in Streamlink ...");
 
@@ -219,7 +220,7 @@ void openStreamlinkForChannelOrUrl(const QString &channelOrUrl)
     }
     else
     {
-        url = "twitch.tv/" + channelOrUrl;
+        url = prefixURL % channelOrUrl;
     }
 
     auto preferredQuality = getSettings()->preferredQuality.getEnum();

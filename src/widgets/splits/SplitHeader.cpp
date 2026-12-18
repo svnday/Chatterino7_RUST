@@ -14,6 +14,7 @@
 #include "controllers/hotkeys/HotkeyCategory.hpp"
 #include "controllers/hotkeys/HotkeyController.hpp"
 #include "controllers/notifications/NotificationController.hpp"
+#include "providers/kick/KickChannel.hpp"
 #include "providers/twitch/api/Helix.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
@@ -25,12 +26,14 @@
 #include "util/FormatTime.hpp"
 #include "util/Helpers.hpp"
 #include "util/LayoutHelper.hpp"
+#include "util/MultiChannel.hpp"
 #include "widgets/buttons/DrawnButton.hpp"
 #include "widgets/buttons/LabelButton.hpp"
 #include "widgets/buttons/SvgButton.hpp"
 #include "widgets/dialogs/SettingsDialog.hpp"
 #include "widgets/helper/CommonTexts.hpp"
 #include "widgets/Label.hpp"
+#include "widgets/splits/KickPredictionWidget.hpp"
 #include "widgets/splits/PinnedMessageWidget.hpp"
 #include "widgets/splits/Split.hpp"
 #include "widgets/splits/SplitContainer.hpp"
@@ -63,34 +66,36 @@ constexpr const int ADD_SPLIT_BUTTON_WIDTH = 16;
 // 5 minutes
 constexpr const qint64 THUMBNAIL_MAX_AGE_MS = 5LL * 60 * 1000;
 
-auto formatRoomModeUnclean(
-    const SharedAccessGuard<const TwitchChannel::RoomModes> &modes) -> QString
+constexpr const QColor UNSELECTED_BUTTON_LIGHT(0x42, 0x42, 0x42);
+constexpr const QColor UNSELECTED_BUTTON_DARK(0xc0, 0xc0, 0xc0);
+
+auto formatRoomModeUnclean(const TwitchChannel::RoomModes &modes) -> QString
 {
     QString text;
 
-    if (modes->r9k)
+    if (modes.r9k)
     {
         text += "unique, ";
     }
-    if (modes->slowMode > 0)
+    if (modes.slowMode > 0)
     {
-        text += QString("slow(%1), ").arg(localizeNumbers(modes->slowMode));
+        text += QString("slow(%1), ").arg(localizeNumbers(modes.slowMode));
     }
-    if (modes->emoteOnly)
+    if (modes.emoteOnly)
     {
         text += "emote, ";
     }
-    if (modes->submode)
+    if (modes.submode)
     {
         text += "sub, ";
     }
-    if (modes->followerOnly != -1)
+    if (modes.followerOnly != -1)
     {
-        if (modes->followerOnly != 0)
+        if (modes.followerOnly != 0)
         {
             text += QString("follow(%1), ")
                         .arg(formatDurationExact(
-                            std::chrono::minutes{modes->followerOnly}));
+                            std::chrono::minutes{modes.followerOnly}));
         }
         else
         {
@@ -99,6 +104,27 @@ auto formatRoomModeUnclean(
     }
 
     return text;
+}
+
+QString formatRoomModeUnclean(const KickChannel::RoomModes &modes)
+{
+    TwitchChannel::RoomModes twitch{
+        .submode = modes.subscribersMode,
+        .r9k = false,
+        .emoteOnly = modes.emotesMode,
+        .followerOnly = -1,
+        .slowMode = 0,
+    };
+    if (modes.followersModeDuration)
+    {
+        twitch.followerOnly =
+            static_cast<int>(modes.followersModeDuration->count());
+    }
+    if (modes.slowModeDuration)
+    {
+        twitch.slowMode = static_cast<int>(modes.slowModeDuration->count());
+    }
+    return formatRoomModeUnclean(twitch);
 }
 
 void cleanRoomModeText(QString &text, bool hasModRights)
@@ -125,7 +151,8 @@ void cleanRoomModeText(QString &text, bool hasModRights)
     }
 }
 
-auto formatTooltip(const TwitchChannel::StreamStatus &s, QString thumbnail)
+auto formatTooltip(const TwitchChannel::StreamStatus &s, QString thumbnail,
+                   bool limitSize = false)
 {
     auto title = [&s]() -> QString {
         if (s.title.isEmpty())
@@ -136,7 +163,7 @@ auto formatTooltip(const TwitchChannel::StreamStatus &s, QString thumbnail)
         return s.title.toHtmlEscaped() + "<br><br>";
     }();
 
-    auto tooltip = [&thumbnail]() -> QString {
+    auto tooltip = [&]() -> QString {
         if (getSettings()->thumbnailSizeStream.getValue() == 0)
         {
             return QStringLiteral("");
@@ -147,7 +174,17 @@ auto formatTooltip(const TwitchChannel::StreamStatus &s, QString thumbnail)
             return QStringLiteral("Couldn't fetch thumbnail<br>");
         }
 
-        return "<img src=\"data:image/jpg;base64, " + thumbnail + "\"><br>";
+        QString sizeStr;
+        if (limitSize)
+        {
+            auto height =
+                std::min(getSettings()->thumbnailSizeStream.getValue(), 4) * 80;
+            sizeStr =
+                QStringLiteral(" height=\"") % QString::number(height) % '"';
+        }
+
+        return u"<img " % sizeStr % u" src=\"data:image/jpg;base64, " %
+               thumbnail % u"\"><br>";
     }();
 
     auto game = [&s]() -> QString {
@@ -244,6 +281,19 @@ auto formatTitle(const TwitchChannel::StreamStatus &s, Settings &settings,
     return title;
 }
 
+TwitchChannel::StreamStatus toTwitchStreamStatus(
+    const KickChannel::StreamData &data)
+{
+    return {
+        .live = data.isLive,
+        .viewerCount = static_cast<unsigned>(data.viewerCount),
+        .title = data.title,
+        .game = data.category,
+        .uptime = data.uptime,
+        .streamType = QStringLiteral("live"),
+    };
+}
+
 auto distance(QPoint a, QPoint b)
 {
     auto x = std::abs(a.x() - b.x());
@@ -337,9 +387,18 @@ void SplitHeader::initializeLayout()
         this, {4, 4});
     this->pinButton_->setToolTip(QStringLiteral("Toggle pinned message"));
     this->pinButton_->setColor(this->theme->isLightTheme()
-                                   ? QColor(0x42, 0x42, 0x42)
-                                   : QColor(0xc0, 0xc0, 0xc0));
+                                   ? UNSELECTED_BUTTON_LIGHT
+                                   : UNSELECTED_BUTTON_DARK);
     this->pinButton_->hide();
+
+    this->predictionButton_ = new SvgButton(
+        {
+            .dark = ":/buttons/predictions.svg",
+            .light = ":/buttons/predictions.svg",
+        },
+        this, {4, 4});
+    this->predictionButton_->setToolTip(u"Toggle prediction"_s);
+    this->predictionButton_->hide();
 
     this->addButton_ = new DrawnButton(DrawnButton::Symbol::Plus,
                                        {
@@ -381,6 +440,7 @@ void SplitHeader::initializeLayout()
         }),
         // pin indicator
         this->pinButton_,
+        this->predictionButton_,
         // moderator
         this->moderationButton_,
         // chatter list
@@ -433,6 +493,11 @@ void SplitHeader::initializeLayout()
         this->split_->togglePinnedBanner();
     });
 
+    QObject::connect(this->predictionButton_, &Button::leftClicked, this,
+                     [this]() {
+                         this->split_->togglePredictionBanner();
+                     });
+
     QObject::connect(this->addButton_, &Button::leftClicked, this, [this]() {
         this->split_->addSibling();
     });
@@ -484,19 +549,23 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
                     this->split_, &Split::setFiltersDialog);
     menu->addSeparator();
 
-    auto *twitchChannel =
-        dynamic_cast<TwitchChannel *>(this->split_->getChannel().get());
+    auto selected = this->split_->getSelectedChannel();
+    auto *twitchChannel = dynamic_cast<TwitchChannel *>(selected.get());
+    auto *kickChannel = dynamic_cast<KickChannel *>(selected.get());
 
-    if (twitchChannel)
+    if (twitchChannel || kickChannel)
     {
         menu->addAction(
             OPEN_IN_BROWSER,
             h->getDisplaySequence(HotkeyCategory::Split, "openInBrowser"),
             this->split_, &Split::openInBrowser);
-        menu->addAction(
-            OPEN_PLAYER_IN_BROWSER,
-            h->getDisplaySequence(HotkeyCategory::Split, "openPlayerInBrowser"),
-            this->split_, &Split::openBrowserPlayer);
+        if (twitchChannel)
+        {
+            menu->addAction(OPEN_PLAYER_IN_BROWSER,
+                            h->getDisplaySequence(HotkeyCategory::Split,
+                                                  "openPlayerInBrowser"),
+                            this->split_, &Split::openBrowserPlayer);
+        }
         menu->addAction(
             OPEN_IN_STREAMLINK,
             h->getDisplaySequence(HotkeyCategory::Split, "openInStreamlink"),
@@ -541,27 +610,23 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
                     twitchChannel->createClip({}, {});
                 })
             ->setVisible(twitchChannel->isLive());
-
-        if (this->split_->getIndirectChannel().getType() ==
-            Channel::Type::TwitchWatching)
-        {
-            menu->addAction("Reset /watching", this->split_, [] {
-                if (!getApp()
-                         ->getTwitch()
-                         ->getWatchingChannel()
-                         .get()
-                         ->isEmpty())
-                {
-                    getApp()->getTwitch()->setWatchingChannel(
-                        Channel::getEmpty());
-                }
-            });
-        }
-
-        menu->addSeparator();
     }
 
-    if (this->split_->getChannel()->getType() == Channel::Type::TwitchWhispers)
+    if (this->split_->getIndirectChannel().getType() ==
+        Channel::Type::TwitchWatching)
+    {
+        menu->addAction("Reset /watching", this->split_, [] {
+            if (!getApp()->getTwitch()->getWatchingChannel().get()->isEmpty())
+            {
+                getApp()->getTwitch()->setWatchingChannel(Channel::getEmpty());
+            }
+        });
+    }
+
+    menu->addSeparator();
+
+    if (this->split_->getSelectedChannel()->getType() ==
+        Channel::Type::TwitchWhispers)
     {
         menu->addAction(
             OPEN_WHISPERS_IN_BROWSER,
@@ -579,7 +644,7 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
             &SplitHeader::reconnect);
     }
 
-    if (twitchChannel)
+    if (twitchChannel || kickChannel)
     {
         auto bothSeq = h->getDisplaySequence(
             HotkeyCategory::Split, "reloadEmotes", {std::vector<QString>()});
@@ -590,9 +655,12 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
         menu->addAction("Reload channel emotes",
                         channelSeq.isEmpty() ? bothSeq : channelSeq, this,
                         &SplitHeader::reloadChannelEmotes);
-        menu->addAction("Reload subscriber emotes",
-                        subSeq.isEmpty() ? bothSeq : subSeq, this,
-                        &SplitHeader::reloadSubscriberEmotes);
+        if (twitchChannel)
+        {
+            menu->addAction("Reload subscriber emotes",
+                            subSeq.isEmpty() ? bothSeq : subSeq, this,
+                            &SplitHeader::reloadSubscriberEmotes);
+        }
     }
 
     menu->addSeparator();
@@ -676,12 +744,13 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
                 moreMenu, &QMenu::aboutToShow, this, [action, this]() {
                     action->setChecked(
                         getApp()->getNotifications()->isChannelNotified(
-                            this->split_->getChannel()->getName(),
+                            this->split_->getSelectedChannel()->getName(),
                             Platform::Twitch));
                 });
             QObject::connect(action, &QAction::triggered, this, [this]() {
                 getApp()->getNotifications()->updateChannelNotification(
-                    this->split_->getChannel()->getName(), Platform::Twitch);
+                    this->split_->getSelectedChannel()->getName(),
+                    Platform::Twitch);
             });
 
             moreMenu->addAction(action);
@@ -705,11 +774,11 @@ std::unique_ptr<QMenu> SplitHeader::createMainMenu()
             QObject::connect(
                 moreMenu, &QMenu::aboutToShow, this, [action, this]() {
                     action->setChecked(getSettings()->isMutedChannel(
-                        this->split_->getChannel()->getName()));
+                        this->split_->getSelectedChannel()->getName()));
                 });
             QObject::connect(action, &QAction::triggered, this, [this]() {
                 getSettings()->toggleMutedChannel(
-                    this->split_->getChannel()->getName());
+                    this->split_->getSelectedChannel()->getName());
             });
 
             moreMenu->addAction(action);
@@ -753,8 +822,8 @@ std::unique_ptr<QMenu> SplitHeader::createChatModeMenu()
 
     auto execCommand = [this](const QString &command) {
         auto text = getApp()->getCommands()->execCommand(
-            command, this->split_->getChannel(), false);
-        this->split_->getChannel()->sendMessage(text);
+            command, this->split_->getSelectedChannel(), false);
+        this->split_->getSelectedChannel()->sendMessage(text);
     };
     auto toggle = [execCommand](const QString &command,
                                 QAction *action) mutable {
@@ -828,17 +897,17 @@ std::unique_ptr<QMenu> SplitHeader::createChatModeMenu()
 void SplitHeader::updateRoomModes()
 {
     assert(this->modeButton_ != nullptr);
+    auto chan = this->split_->getSelectedChannel();
 
     // Update the mode button
-    if (auto *twitchChannel =
-            dynamic_cast<TwitchChannel *>(this->split_->getChannel().get()))
+    if (auto *twitchChannel = dynamic_cast<TwitchChannel *>(chan.get()))
     {
         this->modeButton_->setEnabled(twitchChannel->hasModRights());
 
         QString text;
         {
             auto roomModes = twitchChannel->accessRoomModes();
-            text = formatRoomModeUnclean(roomModes);
+            text = formatRoomModeUnclean(*roomModes);
 
             // Set menu action
             this->modeActionSetR9k->setChecked(roomModes->r9k);
@@ -864,6 +933,23 @@ void SplitHeader::updateRoomModes()
 
         // Update the mode button menu actions
     }
+    else if (auto *kc = dynamic_cast<KickChannel *>(chan.get()))
+    {
+        this->modeButton_->setEnabled(false);
+
+        QString text = formatRoomModeUnclean(kc->roomModes());
+        cleanRoomModeText(text, false);
+
+        if (!text.isEmpty())
+        {
+            this->modeButton_->setText(text);
+            this->modeButton_->show();
+        }
+        else
+        {
+            this->modeButton_->hide();
+        }
+    }
     else
     {
         this->modeButton_->hide();
@@ -883,8 +969,27 @@ void SplitHeader::handleChannelChanged()
     this->updateChannelText();
 
     this->channelConnections_.clear();
-
     auto channel = this->split_->getChannel();
+    if (auto *multiChannel = dynamic_cast<MultiChannel *>(channel.get()))
+    {
+        this->channelConnections_.managedConnect(
+            multiChannel->activeChannelChanged, [this] {
+                this->handleChannelChanged();
+                this->updateRoomModes();
+            });
+        if (const auto *active = multiChannel->activeChannel())
+        {
+            channel = active->channel;
+        }
+    }
+    else if (auto *kickChannel = dynamic_cast<KickChannel *>(channel.get()))
+    {
+        this->channelConnections_.managedConnect(kickChannel->streamDataChanged,
+                                                 [this]() {
+                                                     this->updateChannelText();
+                                                 });
+    }
+
     if (auto *twitchChannel = dynamic_cast<TwitchChannel *>(channel.get()))
     {
         this->channelConnections_.managedConnect(
@@ -908,6 +1013,20 @@ void SplitHeader::handleChannelChanged()
     {
         this->updatePinButton();
     }
+
+    if (auto *kickChannel = dynamic_cast<KickChannel *>(channel.get()))
+    {
+        this->channelConnections_.managedConnect(
+            kickChannel->predictionChanged, [this]() {
+                this->updatePredictionButton();
+            });
+
+        this->channelConnections_.managedConnect(
+            this->split_->getPredictionBanner()->visibilityChanged, [this]() {
+                this->updatePredictionButton();
+            });
+    }
+    this->updatePredictionButton();
 }
 
 void SplitHeader::scaleChangedEvent(float scale)
@@ -920,6 +1039,7 @@ void SplitHeader::scaleChangedEvent(float scale)
     this->moderationButton_->setFixedWidth(w);
     this->chattersButton_->setFixedWidth(w);
     this->pinButton_->setFixedWidth(w);
+    this->predictionButton_->setFixedWidth(w);
 
     this->addButton_->setFixedWidth(addSplitWidth);
 }
@@ -931,7 +1051,7 @@ void SplitHeader::setAddButtonVisible(bool value)
 
 void SplitHeader::updatePinButton()
 {
-    auto channel = this->split_->getChannel();
+    auto channel = this->split_->getSelectedChannel();
     auto *twitchChannel = dynamic_cast<TwitchChannel *>(channel.get());
     const bool hasPinnedMessage = twitchChannel != nullptr &&
                                   twitchChannel->getPinnedMessage() != nullptr;
@@ -944,26 +1064,48 @@ void SplitHeader::updatePinButton()
     else
     {
         this->pinButton_->setColor(this->theme->isLightTheme()
-                                       ? QColor(0x42, 0x42, 0x42)
-                                       : QColor(0xc0, 0xc0, 0xc0));
+                                       ? UNSELECTED_BUTTON_LIGHT
+                                       : UNSELECTED_BUTTON_DARK);
+    }
+}
+
+void SplitHeader::updatePredictionButton()
+{
+    auto channel = this->split_->getSelectedChannel();
+    auto *kickChannel = dynamic_cast<KickChannel *>(channel.get());
+    const bool hasPrediction =
+        kickChannel != nullptr && kickChannel->currentPrediction() != nullptr;
+
+    this->predictionButton_->setVisible(hasPrediction);
+    if (hasPrediction && this->split_->getPredictionBanner()->isVisible())
+    {
+        this->predictionButton_->setColor(this->theme->accent);
+    }
+    else
+    {
+        this->predictionButton_->setColor(this->theme->isLightTheme()
+                                              ? UNSELECTED_BUTTON_LIGHT
+                                              : UNSELECTED_BUTTON_DARK);
     }
 }
 
 void SplitHeader::updateChannelText()
 {
     auto indirectChannel = this->split_->getIndirectChannel();
-    auto channel = this->split_->getChannel();
     this->isLive_ = false;
     this->tooltipText_ = QString();
 
-    auto title = channel->getLocalizedName();
+    auto selectedChannel = this->split_->getSelectedChannel();
+
+    auto title = selectedChannel->getLocalizedName();
 
     if (indirectChannel.getType() == Channel::Type::TwitchWatching)
     {
         title = "watching: " + (title.isEmpty() ? "none" : title);
     }
 
-    if (auto *twitchChannel = dynamic_cast<TwitchChannel *>(channel.get()))
+    if (auto *twitchChannel =
+            dynamic_cast<TwitchChannel *>(selectedChannel.get()))
     {
         const auto streamStatus = twitchChannel->accessStreamStatus();
 
@@ -973,7 +1115,7 @@ void SplitHeader::updateChannelText()
             // XXX: This URL format can be figured out from the Helix Get Streams API which we parse in TwitchChannel::parseLiveStatus
             QString url = "https://static-cdn.jtvnw.net/"
                           "previews-ttv/live_user_" +
-                          channel->getName().toLower();
+                          selectedChannel->getName().toLower();
             switch (getSettings()->thumbnailSizeStream.getValue())
             {
                 case 1:
@@ -1023,6 +1165,39 @@ void SplitHeader::updateChannelText()
             this->tooltipText_ = formatOfflineTooltip(*streamStatus);
         }
     }
+    else if (auto *kickChannel =
+                 dynamic_cast<KickChannel *>(selectedChannel.get()))
+    {
+        const auto &stream = kickChannel->streamData();
+        auto twitch = toTwitchStreamStatus(stream);
+        if (stream.isLive)
+        {
+            this->isLive_ = true;
+            if (!stream.thumbnailUrl.isEmpty() &&
+                (!this->lastThumbnail_.isValid() ||
+                 this->lastThumbnail_.elapsed() > THUMBNAIL_MAX_AGE_MS))
+            {
+                NetworkRequest(stream.thumbnailUrl, NetworkRequestType::Get)
+                    .caller(this)
+                    .followRedirects(true)
+                    .onSuccess([this](const auto &result) {
+                        assert(!isAppAboutToQuit());
+
+                        this->thumbnail_ =
+                            QString::fromLatin1(result.getData().toBase64());
+                        this->updateChannelText();
+                    })
+                    .execute();
+                this->lastThumbnail_.restart();
+            }
+            this->tooltipText_ = formatTooltip(twitch, this->thumbnail_, true);
+            title += formatTitle(twitch, *getSettings(), {});
+        }
+        else
+        {
+            this->tooltipText_ = formatOfflineTooltip(twitch);
+        }
+    }
 
     if (!title.isEmpty() && !this->split_->getFilters().empty())
     {
@@ -1034,10 +1209,9 @@ void SplitHeader::updateChannelText()
 
 void SplitHeader::updateIcons()
 {
-    auto channel = this->split_->getChannel();
-    auto *twitchChannel = dynamic_cast<TwitchChannel *>(channel.get());
+    auto channel = this->split_->getSelectedChannel();
 
-    if (twitchChannel != nullptr)
+    if (channel->isTwitchOrKickChannel())
     {
         auto moderationMode = this->split_->getModerationMode() &&
                               !getSettings()->moderationActions.empty();
@@ -1057,7 +1231,7 @@ void SplitHeader::updateIcons()
             });
         }
 
-        if (twitchChannel->hasModRights() || moderationMode)
+        if (channel->hasModRights() || moderationMode)
         {
             this->moderationButton_->show();
         }
@@ -1066,7 +1240,7 @@ void SplitHeader::updateIcons()
             this->moderationButton_->hide();
         }
 
-        if (twitchChannel->hasModRights())
+        if (channel->hasModRights() && channel->isTwitchChannel())
         {
             this->chattersButton_->show();
         }
@@ -1217,6 +1391,7 @@ void SplitHeader::themeChangedEvent()
 
     // Re-apply pin button color to respect updated theme
     this->updatePinButton();
+    this->updatePredictionButton();
 
     auto bg = this->theme->splits.header.background;
     this->addButton_->setOptions({
@@ -1238,13 +1413,17 @@ void SplitHeader::reloadChannelEmotes()
     }
     this->lastReloadedChannelEmotes_ = now;
 
-    auto channel = this->split_->getChannel();
+    auto channel = this->split_->getSelectedChannel();
 
     if (auto *twitchChannel = dynamic_cast<TwitchChannel *>(channel.get()))
     {
         twitchChannel->refreshFFZChannelEmotes(true);
         twitchChannel->refreshBTTVChannelEmotes(true);
         twitchChannel->refreshSevenTVChannelEmotes(true);
+    }
+    else if (auto *kc = dynamic_cast<KickChannel *>(channel.get()))
+    {
+        kc->reloadSeventvEmotes(true);
     }
 }
 
@@ -1259,7 +1438,7 @@ void SplitHeader::reloadSubscriberEmotes()
     }
     this->lastReloadedSubEmotes_ = now;
 
-    auto channel = this->split_->getChannel();
+    auto channel = this->split_->getSelectedChannel();
     if (auto *twitchChannel = dynamic_cast<TwitchChannel *>(channel.get()))
     {
         twitchChannel->refreshTwitchChannelEmotes(true);

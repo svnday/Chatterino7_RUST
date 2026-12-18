@@ -20,9 +20,12 @@ struct EmoteAddDispatch;
 struct EmoteUpdateDispatch;
 struct EmoteRemoveDispatch;
 struct UserConnectionUpdateDispatch;
+struct PersonalEmoteSetAdded;
 }  // namespace seventv::eventapi
 
 class SeventvBadges;
+class SeventvPaints;
+class EmoteMap;
 
 class SeventvEventAPIPrivate;
 class SeventvEventAPI
@@ -37,10 +40,13 @@ public:
     ~SeventvEventAPI();
 
     struct {
-        Signal<seventv::eventapi::EmoteAddDispatch> emoteAdded;
-        Signal<seventv::eventapi::EmoteUpdateDispatch> emoteUpdated;
-        Signal<seventv::eventapi::EmoteRemoveDispatch> emoteRemoved;
-        Signal<seventv::eventapi::UserConnectionUpdateDispatch> userUpdated;
+        Signal<const seventv::eventapi::EmoteAddDispatch &> emoteAdded;
+        Signal<const seventv::eventapi::EmoteUpdateDispatch &> emoteUpdated;
+        Signal<const seventv::eventapi::EmoteRemoveDispatch &> emoteRemoved;
+        Signal<const seventv::eventapi::UserConnectionUpdateDispatch &>
+            userUpdated;
+        Signal<const seventv::eventapi::PersonalEmoteSetAdded &>
+            personalEmoteSetAdded;
     } signals_;  // NOLINT(readability-identifier-naming)
 
     /**
@@ -58,6 +64,10 @@ public:
      * @param id Twitch channel id
      */
     void subscribeTwitchChannel(const QString &id);
+    void subscribeKickChannel(const QString &id);
+
+    void subscribePlatformChannel(const QString &userID,
+                                  const QString &platform);
 
     /** Unsubscribes from a user by its 7TV user id */
     void unsubscribeUser(const QString &id);
@@ -65,12 +75,19 @@ public:
     void unsubscribeEmoteSet(const QString &id);
     /** Unsubscribes from cosmetics and entitlements in a Twitch channel */
     void unsubscribeTwitchChannel(const QString &id);
+    void unsubscribeKickChannel(const QString &id);
+
+    void unsubscribePlatformChannel(const QString &userID,
+                                    const QString &platform);
 
     /// Stop the manager
     ///
     /// Used in tests to check that connections are closed (through #diag()).
     /// Otherwise, calling the destructor is sufficient.
     void stop();
+
+    void reconnect();
+    void reconnectRandom();
 
     /// Statistics about the opened/closed connections and received messages
     ///
