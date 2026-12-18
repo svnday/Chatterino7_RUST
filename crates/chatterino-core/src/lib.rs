@@ -25,6 +25,7 @@ pub mod message_json;
 pub mod message_view;
 pub mod moderation;
 pub mod paths;
+pub mod personal_emotes;
 pub mod recent_messages;
 pub mod search;
 pub mod send;
@@ -195,6 +196,8 @@ pub struct Channel {
     /// The channel's own FFZ badges (`ffzChannelBadges`,
     /// `ffzCustomModBadge`, `ffzCustomVipBadge`).
     pub ffz_badges: FfzChannelBadges,
+    /// 7TV personal emotes, shared by every channel.
+    pub personal_emotes: personal_emotes::SharedPersonalEmotes,
     /// Recent chatters, for user completion (`ChannelChatters`).
     pub chatters: completion::ChatterSet,
     /// Live status and display name, from Helix.
@@ -270,6 +273,7 @@ impl Channel {
             global_emotes: EmoteSets::default(),
             badges: SharedBadges::default(),
             ffz_badges: FfzChannelBadges::default(),
+            personal_emotes: Default::default(),
             chatters: completion::ChatterSet::default(),
             live: live::LiveState::default(),
             history: recent_messages::HistoryState::default(),
@@ -295,7 +299,8 @@ impl Channel {
             chatters: &self.chatters,
             find_all: self.find_all_usernames,
         };
-        Message::from_chat_with(m, &self.emotes, &self.global_emotes, Some(&ctx))
+        let personal = personal_emotes::sets_for(&self.personal_emotes, m.sender_id.as_deref());
+        Message::from_chat_with(m, &personal, &self.emotes, &self.global_emotes, Some(&ctx))
     }
 
     pub fn push(&mut self, mut message: Message) {
@@ -677,6 +682,8 @@ pub struct ChatState {
     pub global_emotes: EmoteSets,
     /// Chatterino, FFZ, BTTV and 7TV badges; every channel shares it.
     pub badges: SharedBadges,
+    /// 7TV personal emotes; every channel shares them.
+    pub personal_emotes: personal_emotes::SharedPersonalEmotes,
     /// `TwitchIrcServer::mentionsChannel`: every highlighted message that
     /// asked to be shown in mentions, from every channel.
     pub mentions: Channel,
@@ -712,6 +719,7 @@ impl Default for ChatState {
             connected: false,
             global_emotes: EmoteSets::default(),
             badges: SharedBadges::default(),
+            personal_emotes: Default::default(),
             mentions: Channel::new(MENTIONS_CHANNEL),
             whispers: Channel::new(WHISPERS_CHANNEL),
             automod: Channel::new(AUTOMOD_CHANNEL),
@@ -808,6 +816,7 @@ impl ChatState {
         }
         channel.global_emotes = self.global_emotes.clone();
         channel.badges = self.badges.clone();
+        channel.personal_emotes = self.personal_emotes.clone();
         channel.find_all_usernames = self.find_all_usernames;
         if let Some(i) = self.channels.iter().position(|c| c.name == channel.name) {
             return i;

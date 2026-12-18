@@ -721,6 +721,15 @@ pub fn layout() -> Vec<Item> {
         )
         .keywords(&["seventv"]),
     );
+    // c7 labels this one "Show 7TV channel emotes" too, by mistake.
+    l.add(
+        Widget::checkbox(
+            "Show 7TV personal emotes",
+            &keys::ENABLE_SEVEN_TV_PERSONAL_EMOTES,
+        )
+        .tooltip("This requires '7TV live updates' to work.")
+        .keywords(&["seventv"]),
+    );
     l.add(
         Widget::checkbox(
             "Enable 7TV live emote updates (requires restart)",

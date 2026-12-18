@@ -21,6 +21,8 @@ pub const DEFAULT_HEARTBEAT_INTERVAL: Duration = Duration::from_millis(25_000);
 /// `SubscriptionType`, with its wire names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SubscriptionType {
+    /// `emote_set.*`, for a channel: personal emote sets of its chatters.
+    AnyEmoteSet,
     CreateEmoteSet,
     UpdateEmoteSet,
     UpdateUser,
@@ -33,6 +35,7 @@ pub enum SubscriptionType {
 impl SubscriptionType {
     pub fn name(self) -> &'static str {
         match self {
+            Self::AnyEmoteSet => "emote_set.*",
             Self::CreateEmoteSet => "emote_set.create",
             Self::UpdateEmoteSet => "emote_set.update",
             Self::UpdateUser => "user.update",
@@ -153,6 +156,14 @@ pub enum Event {
         emote_set_id: String,
         connection_index: usize,
     },
+    /// Sent after the emote events of one `emote_set.update`, to flush a
+    /// personal set that was assigned while still empty.
+    EmoteSetUpdated { emote_set_id: String },
+    /// `EmoteSetCreateDispatch`: only personal or commercial sets matter.
+    EmoteSetCreated {
+        emote_set_id: String,
+        personal_or_commercial: bool,
+    },
     /// `CosmeticCreateDispatch`.
     CosmeticCreated { kind: CosmeticKind, data: Value },
     /// `EntitlementCreateDeleteDispatch` for `entitlement.create`.
@@ -258,6 +269,9 @@ pub fn parse_dispatch(d: &Value) -> Vec<Event> {
                     });
                 }
             }
+            if !id.is_empty() {
+                events.push(Event::EmoteSetUpdated { emote_set_id: id });
+            }
         }
         SubscriptionType::UpdateUser => {
             // onUserUpdate
@@ -326,8 +340,20 @@ pub fn parse_dispatch(d: &Value) -> Vec<Event> {
                 });
             }
         }
-        // Unhandled in C++ too.
-        SubscriptionType::ResetEntitlement | SubscriptionType::CreateEmoteSet => {}
+        SubscriptionType::CreateEmoteSet => {
+            // onEmoteSetCreate: Personal (1 << 2) or Commercial (1 << 3).
+            let object = body.get("object").unwrap_or(&Value::Null);
+            let emote_set_id = s(object, "id");
+            let flags = object.get("flags").and_then(Value::as_i64).unwrap_or(0);
+            if !emote_set_id.is_empty() {
+                events.push(Event::EmoteSetCreated {
+                    emote_set_id: emote_set_id.to_owned(),
+                    personal_or_commercial: flags & (1 << 2 | 1 << 3) != 0,
+                });
+            }
+        }
+        // Unhandled in C++ too; never dispatched under its own name.
+        SubscriptionType::ResetEntitlement | SubscriptionType::AnyEmoteSet => {}
     }
     events
 }
@@ -418,10 +444,11 @@ pub struct SeventvEventApi {
     subscribed: Arc<Mutex<Subscribed>>,
 }
 
-const CHANNEL_TYPES: [SubscriptionType; 3] = [
+const CHANNEL_TYPES: [SubscriptionType; 4] = [
     SubscriptionType::CreateCosmetic,
     SubscriptionType::CreateEntitlement,
     SubscriptionType::DeleteEntitlement,
+    SubscriptionType::AnyEmoteSet,
 ];
 
 impl SeventvEventApi {
@@ -557,7 +584,7 @@ mod tests {
             }
         });
         let events = parse_dispatch(&d);
-        assert_eq!(events.len(), 3, "{events:?}");
+        assert_eq!(events.len(), 4, "{events:?}");
         assert!(matches!(&events[0], Event::EmoteAdded { actor_name, .. } if actor_name == "Mod"));
         assert_eq!(
             events[1],
@@ -572,6 +599,35 @@ mod tests {
         assert!(
             matches!(&events[2], Event::EmoteRemoved { emote_name, .. } if emote_name == "gone")
         );
+        assert_eq!(
+            events[3],
+            Event::EmoteSetUpdated {
+                emote_set_id: "set1".into()
+            }
+        );
+    }
+
+    #[test]
+    fn parses_emote_set_creation() {
+        let create = |flags: i64| {
+            parse_dispatch(&json!({"type": "emote_set.create",
+                "body": {"id": "x", "object": {"id": "p1", "flags": flags}}}))
+        };
+        assert_eq!(
+            create(4),
+            [Event::EmoteSetCreated {
+                emote_set_id: "p1".into(),
+                personal_or_commercial: true
+            }]
+        );
+        assert!(matches!(
+            create(1)[..],
+            [Event::EmoteSetCreated {
+                personal_or_commercial: false,
+                ..
+            }]
+        ));
+        assert_eq!(SubscriptionType::AnyEmoteSet.name(), "emote_set.*");
     }
 
     #[test]

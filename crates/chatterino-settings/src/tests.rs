@@ -64,8 +64,9 @@ fn paths_are_unique() {
         assert!(seen.insert(path), "duplicate setting path {path}");
     }
     // Every typed setting from Settings.hpp (231), plus the five from other
-    // C++ classes, plus chatterino7's animateSevenTVBadges.
-    assert_eq!(keys::ALL_PATHS.len(), 237);
+    // C++ classes, plus chatterino7's animateSevenTVBadges and
+    // enableSevenTVPersonalEmotes.
+    assert_eq!(keys::ALL_PATHS.len(), 238);
 }
 
 #[test]

@@ -325,6 +325,8 @@ settings! {
     ENABLE_SEVEN_TV_GLOBAL_EMOTES: bool = "/emotes/seventv/global", true;
     /// C++ `enableSevenTVChannelEmotes`.
     ENABLE_SEVEN_TV_CHANNEL_EMOTES: bool = "/emotes/seventv/channel", true;
+    /// C++ `enableSevenTVPersonalEmotes`.
+    ENABLE_SEVEN_TV_PERSONAL_EMOTES: bool = "/emotes/seventv/personal", true;
     /// C++ `enableSevenTVEventAPI`.
     ENABLE_SEVEN_TV_EVENT_API: bool = "/emotes/seventv/eventapi", true;
     /// C++ `sendSevenTVActivity`.

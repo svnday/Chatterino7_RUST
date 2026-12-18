@@ -43,6 +43,9 @@ struct EmoteData {
     #[serde(default)]
     owner: Option<Owner>,
     host: Host,
+    /// E.g. `["LISTED", "PERSONAL"]`.
+    #[serde(default)]
+    state: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -78,6 +81,8 @@ struct EmoteSet {
     id: String,
     #[serde(default)]
     name: String,
+    #[serde(default)]
+    flags: i64,
     #[serde(default)]
     emotes: Vec<ActiveEmote>,
 }
@@ -182,9 +187,37 @@ pub fn cosmetic_image_sets(host: &serde_json::Value) -> Option<(ImageSet, ImageS
     Some((image_set_with(&host, false)?, image_set_with(&host, true)?))
 }
 
+/// `SeventvEmoteSetKind`: where an emote comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetKind {
+    Global,
+    Channel,
+    /// A user's personal emote set, usable only by them.
+    Personal,
+}
+
+impl SetKind {
+    /// `kindToString`.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Global => "Global",
+            Self::Channel => "Channel",
+            Self::Personal => "Personal",
+        }
+    }
+
+    /// The kind an emote's tooltip names.
+    fn of_tooltip(tooltip: &str) -> Self {
+        [Self::Global, Self::Personal]
+            .into_iter()
+            .find(|k| tooltip.contains(&format!("\n{} 7TV Emote", k.name())))
+            .unwrap_or(Self::Channel)
+    }
+}
+
 /// `createTooltip` / `createAliasedTooltip`.
-fn tooltip(name: &str, base_name: Option<&str>, author: &str, is_global: bool) -> String {
-    let kind = if is_global { "Global" } else { "Channel" };
+fn tooltip(name: &str, base_name: Option<&str>, author: &str, kind: SetKind) -> String {
+    let kind = kind.name();
     match base_name {
         Some(base) => format!("{name}\nAlias of {base}\n{kind} 7TV Emote\nBy: {author}"),
         None => format!("{name}\n{kind} 7TV Emote\nBy: {author}"),
@@ -193,10 +226,14 @@ fn tooltip(name: &str, base_name: Option<&str>, author: &str, is_global: bool) -
 
 /// `createEmote`, after `checkEmoteVisibility`; `None` if the emote is
 /// hidden or has no images.
-fn make_emote(active: ActiveEmote, is_global: bool) -> Option<Emote> {
+fn make_emote(active: ActiveEmote, kind: SetKind) -> Option<Emote> {
     let data = active.data?;
     // checkEmoteVisibility; showUnlistedSevenTVEmotes defaults to off.
     if !data.listed || data.flags & EMOTE_FLAG_TWITCH_DISALLOWED != 0 {
+        return None;
+    }
+    // Personal sets may only use emotes 7TV allows there.
+    if kind == SetKind::Personal && !data.state.iter().any(|s| s == "PERSONAL") {
         return None;
     }
     let Some(images) = image_set(&data.host) else {
@@ -211,7 +248,7 @@ fn make_emote(active: ActiveEmote, is_global: bool) -> Option<Emote> {
     let base_name = (active.name != data.name).then_some(data.name.as_str());
     Some(Emote {
         images,
-        tooltip: tooltip(&active.name, base_name, &author, is_global),
+        tooltip: tooltip(&active.name, base_name, &author, kind),
         home_page: Some(format!("https://7tv.app/emotes/{}", active.id)),
         zero_width: active.flags & ACTIVE_FLAG_ZERO_WIDTH != 0,
         provider: Provider::SevenTv,
@@ -220,10 +257,10 @@ fn make_emote(active: ActiveEmote, is_global: bool) -> Option<Emote> {
     })
 }
 
-fn parse_emotes(emotes: Vec<ActiveEmote>, is_global: bool) -> EmoteMap {
+fn parse_emotes(emotes: Vec<ActiveEmote>, kind: SetKind) -> EmoteMap {
     let mut map = EmoteMap::new();
     for active in emotes {
-        if let Some(emote) = make_emote(active, is_global) {
+        if let Some(emote) = make_emote(active, kind) {
             map.insert(emote.name.clone(), Arc::new(emote));
         }
     }
@@ -233,8 +270,13 @@ fn parse_emotes(emotes: Vec<ActiveEmote>, is_global: bool) -> EmoteMap {
 /// `SeventvEmotes::addEmote`: the channel emote an event API `pushed`
 /// value describes, or `None` if it is hidden or has no images.
 pub fn parse_active_emote(json: &serde_json::Value) -> Option<Emote> {
+    parse_set_emote(json, SetKind::Channel)
+}
+
+/// [`parse_active_emote`] for a set of the given kind (personal sets).
+pub fn parse_set_emote(json: &serde_json::Value, kind: SetKind) -> Option<Emote> {
     let active = ActiveEmote::deserialize(json).ok()?;
-    make_emote(active, false)
+    make_emote(active, kind)
 }
 
 /// `createUpdatedEmote`: `old` renamed to `new_name`, keeping its images.
@@ -251,7 +293,7 @@ pub fn renamed(old: &Emote, new_name: &str) -> Emote {
         .iter()
         .find_map(|l| l.strip_prefix("Alias of "))
         .unwrap_or(&old.name);
-    let is_global = old.tooltip.contains("\nGlobal 7TV Emote");
+    let kind = SetKind::of_tooltip(&old.tooltip);
     let to_non_aliased = base_name == new_name;
     Emote {
         name: new_name.to_owned(),
@@ -259,7 +301,7 @@ pub fn renamed(old: &Emote, new_name: &str) -> Emote {
             new_name,
             (!to_non_aliased).then_some(base_name),
             author,
-            is_global,
+            kind,
         ),
         ..old.clone()
     }
@@ -268,7 +310,7 @@ pub fn renamed(old: &Emote, new_name: &str) -> Emote {
 /// Parses `GET /v3/emote-sets/global`.
 pub fn parse_global(json: &str) -> Result<EmoteMap, serde_json::Error> {
     let set: EmoteSet = serde_json::from_str(json)?;
-    Ok(parse_emotes(set.emotes, true))
+    Ok(parse_emotes(set.emotes, SetKind::Global))
 }
 
 /// The live-update subscription info from `GET /v3/users/twitch/{id}`
@@ -279,7 +321,7 @@ pub fn parse_channel_info(json: &str) -> Result<Option<ChannelInfo>, serde_json:
     let Some(set) = user.emote_set else {
         return Ok(None);
     };
-    if parse_emotes(set.emotes, false).is_empty() {
+    if parse_emotes(set.emotes, SetKind::Channel).is_empty() {
         return Ok(None);
     }
     let info = user.user.unwrap_or(UserInfo {
@@ -300,10 +342,16 @@ pub fn parse_channel_info(json: &str) -> Result<Option<ChannelInfo>, serde_json:
 }
 
 /// Parses `GET /v3/emote-sets/{id}`: the emotes and the set's name
-/// (`SeventvEmotes::getEmoteSet`).
+/// (`SeventvEmotes::getEmoteSet`). A set flagged personal holds personal
+/// emotes.
 pub fn parse_emote_set(json: &str) -> Result<(EmoteMap, String), serde_json::Error> {
     let set: EmoteSet = serde_json::from_str(json)?;
-    Ok((parse_emotes(set.emotes, false), set.name))
+    let kind = if set.flags & EMOTE_SET_FLAG_PERSONAL != 0 {
+        SetKind::Personal
+    } else {
+        SetKind::Channel
+    };
+    Ok((parse_emotes(set.emotes, kind), set.name))
 }
 
 /// `SeventvAPI::getEmoteSet`.
@@ -386,7 +434,7 @@ pub fn parse_channel(json: &str) -> Result<EmoteMap, serde_json::Error> {
     let user: User = serde_json::from_str(json)?;
     Ok(user
         .emote_set
-        .map(|set| parse_emotes(set.emotes, false))
+        .map(|set| parse_emotes(set.emotes, SetKind::Channel))
         .unwrap_or_default())
 }
 
@@ -491,6 +539,35 @@ mod tests {
         assert_eq!(back.tooltip, "Orig\nChannel 7TV Emote\nBy: Me");
         let again = renamed(&back, "x");
         assert_eq!(again.tooltip, "x\nAlias of Orig\nChannel 7TV Emote\nBy: Me");
+    }
+
+    #[test]
+    fn personal_sets_keep_only_personal_emotes() {
+        let emote = |id: &str, state: &str| {
+            format!(
+                r#"{{"id":"{id}","name":"{id}","flags":0,"data":{{"name":"{id}","flags":0,"listed":true,"state":{state},"owner":{{"display_name":"Me"}},"host":{{"url":"//x","files":{f}}}}}}}"#,
+                f = files()
+            )
+        };
+        let json = format!(
+            r#"{{"id":"p","name":"Personal","flags":4,"emotes":[{},{}]}}"#,
+            emote("ok", r#"["LISTED","PERSONAL"]"#),
+            emote("no", r#"["LISTED"]"#)
+        );
+        let (map, _) = parse_emote_set(&json).unwrap();
+        assert_eq!(map.keys().collect::<Vec<_>>(), ["ok"]);
+        assert_eq!(map["ok"].tooltip, "ok\nPersonal 7TV Emote\nBy: Me");
+        let renamed = renamed(&map["ok"], "alias");
+        assert_eq!(
+            renamed.tooltip,
+            "alias\nAlias of ok\nPersonal 7TV Emote\nBy: Me"
+        );
+        let live: serde_json::Value =
+            serde_json::from_str(&emote("live", r#"["PERSONAL"]"#)).unwrap();
+        assert!(parse_set_emote(&live, SetKind::Personal).is_some());
+        let not: serde_json::Value = serde_json::from_str(&emote("x", "[]")).unwrap();
+        assert!(parse_set_emote(&not, SetKind::Personal).is_none());
+        assert!(parse_active_emote(&not).is_some());
     }
 
     #[test]

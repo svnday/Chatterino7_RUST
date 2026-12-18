@@ -127,7 +127,14 @@ pub fn page(tab: Tab, channel: &Channel, favourites: &[String]) -> Vec<Row> {
             }
         }
         Tab::Subs => {
-            rows.push(Row::Info("no subscription emotes available".to_owned()));
+            if !channel.is_special() {
+                for set in crate::personal_emotes::own_sets(&channel.personal_emotes) {
+                    add_emotes(&mut rows, &set, "7TV (Personal)");
+                }
+            }
+            if rows.is_empty() {
+                rows.push(Row::Info("no subscription emotes available".to_owned()));
+            }
         }
         Tab::Channel => {
             add_emotes(&mut rows, &channel.emotes.bttv, "BetterTTV");
@@ -201,6 +208,9 @@ pub fn search(channel: &Channel, text: &str) -> Vec<Row> {
     add_filtered(&mut rows, &c.bttv, &word, &tags, "BetterTTV (Channel)");
     add_filtered(&mut rows, &c.ffz, &word, &tags, "FrankerFaceZ (Channel)");
     add_filtered(&mut rows, &c.seventv, &word, &tags, "7TV (Channel)");
+    for set in crate::personal_emotes::own_sets(&channel.personal_emotes) {
+        add_filtered(&mut rows, &set, &word, &tags, "SevenTV (Personal)");
+    }
     rows
 }
 

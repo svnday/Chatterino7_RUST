@@ -2322,6 +2322,9 @@ impl ChatterinoApp {
         self.state.inline_whispers = s.get(&keys::INLINE_WHISPERS);
         self.state
             .set_find_all_usernames(s.get(&keys::FIND_ALL_USERNAMES));
+        if let Ok(mut personal) = self.state.personal_emotes.write() {
+            personal.set_enabled(s.get(&keys::ENABLE_SEVEN_TV_PERSONAL_EMOTES));
+        }
         self.filter_records = chatterino_core::filters::records_from_json(
             s.get_raw(chatterino_core::filters::FILTERS_PATH),
         );

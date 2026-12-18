@@ -171,6 +171,11 @@ fn add_emotes(out: &mut Vec<EmoteItem>, map: &EmoteMap, provider_name: &'static 
 /// (need the Helix user emotes).
 pub fn emote_items(channel: &Channel) -> Vec<EmoteItem> {
     let mut out = Vec::new();
+    if !channel.is_special() {
+        for set in crate::personal_emotes::own_sets(&channel.personal_emotes) {
+            add_emotes(&mut out, &set, "Personal 7TV");
+        }
+    }
     add_emotes(&mut out, &channel.emotes.bttv, "Channel BetterTTV");
     add_emotes(&mut out, &channel.emotes.ffz, "Channel FrankerFaceZ");
     add_emotes(&mut out, &channel.emotes.seventv, "Channel 7TV");
