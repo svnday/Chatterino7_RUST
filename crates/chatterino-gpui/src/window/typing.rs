@@ -86,14 +86,10 @@ impl ChatWindow {
                 let Some(step) = step else {
                     return;
                 };
-                let text = match step.text {
-                    Some(new) => {
-                        entry.tab = None;
-                        new
-                    }
-                    None if step.cursor_to_end => text,
-                    None => return,
+                let Some(text) = step.text else {
+                    return;
                 };
+                entry.tab = None;
                 entry.input.update(cx, |input, cx| {
                     let cursor = if step.cursor_to_end {
                         usize::MAX

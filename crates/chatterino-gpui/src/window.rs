@@ -320,8 +320,9 @@ impl ChatWindow {
             self.inputs.entry(id).or_insert_with(|| {
                 let input = cx.new(|cx| ChatInput::new(colors, cx));
                 let sent = cx.subscribe(&input, move |this, _, Submit(text), cx| {
-                    this.send(id, text, cx);
-                    this.sent(id, text);
+                    if this.send(id, text, cx) {
+                        this.sent(id, text);
+                    }
                 });
                 let keys = cx.subscribe(&input, move |this, _, event: &InputEvent, cx| {
                     this.input_event(id, *event, cx);
@@ -363,7 +364,7 @@ impl ChatWindow {
     /// `SplitInput`'s Enter (`SplitInput::handleSendMessage`): what was
     /// typed runs as a command if it is one, and what that leaves goes to
     /// the split's channel.
-    fn send(&mut self, split: SplitId, text: &str, cx: &mut Context<Self>) {
+    fn send(&mut self, split: SplitId, text: &str, cx: &mut Context<Self>) -> bool {
         let channel = self
             .session
             .layout
@@ -373,7 +374,10 @@ impl ChatWindow {
             .flat_map(|tab| tab.splits.splits())
             .find(|s| s.id == split)
             .and_then(split_channel_name);
-        if let Some(channel) = channel {
+        let Some(channel) = channel else {
+            return false;
+        };
+        {
             self.command_channel.clone_from(&channel);
             commands::run_input(self, &channel, split, text, None);
             if let Some(text) = self.copied.take() {
@@ -382,6 +386,7 @@ impl ChatWindow {
             self.sync_views(cx);
             cx.notify();
         }
+        true
     }
 
     /// Tells the channel the running command was typed in that the

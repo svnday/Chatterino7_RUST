@@ -115,6 +115,9 @@ pub struct ChatInput {
     line_height: Pixels,
     /// The mouse is held down, selecting.
     selecting: bool,
+    /// The text was replaced from outside: input methods need the new
+    /// cursor position at the next draw.
+    moved: bool,
 }
 
 impl EventEmitter<Submit> for ChatInput {}
@@ -134,6 +137,7 @@ impl ChatInput {
             focus: cx.focus_handle(),
             colors,
             line: None,
+            moved: false,
             bounds: None,
             line_height: px(0.0),
             selecting: false,
@@ -158,10 +162,18 @@ impl ChatInput {
     /// characters, without that counting as an edit by the user.
     pub fn set_text_and_cursor(&mut self, text: &str, cursor_chars: usize, cx: &mut Context<Self>) {
         self.editor.set(text, cursor_chars);
+        self.moved = true;
         cx.notify();
     }
 
     /// After anything that changes the text or the selection.
+    /// Passes a key on to the owner, unless an input method is composing.
+    fn key(&mut self, event: InputEvent, cx: &mut Context<Self>) {
+        if self.editor.marked().is_none() {
+            cx.emit(event);
+        }
+    }
+
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.invalidate_character_coordinates();
         cx.notify();
@@ -369,7 +381,10 @@ impl EntityInputHandler for ChatInput {
 }
 
 impl Render for ChatInput {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.moved) {
+            window.invalidate_character_coordinates();
+        }
         fn on<A: gpui::Action>(
             cx: &mut Context<ChatInput>,
             edit: fn(&mut Editor),
@@ -401,17 +416,17 @@ impl Render for ChatInput {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::send))
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(Cancelled)))
-            .on_action(cx.listener(|_, _: &CompleteNext, _, cx| {
-                cx.emit(InputEvent::Complete(true));
+            .on_action(cx.listener(|this, _: &CompleteNext, _, cx| {
+                this.key(InputEvent::Complete(true), cx);
             }))
-            .on_action(cx.listener(|_, _: &CompletePrevious, _, cx| {
-                cx.emit(InputEvent::Complete(false));
+            .on_action(cx.listener(|this, _: &CompletePrevious, _, cx| {
+                this.key(InputEvent::Complete(false), cx);
             }))
-            .on_action(cx.listener(|_, _: &HistoryPrevious, _, cx| {
-                cx.emit(InputEvent::History(true));
+            .on_action(cx.listener(|this, _: &HistoryPrevious, _, cx| {
+                this.key(InputEvent::History(true), cx);
             }))
-            .on_action(cx.listener(|_, _: &HistoryNext, _, cx| {
-                cx.emit(InputEvent::History(false));
+            .on_action(cx.listener(|this, _: &HistoryNext, _, cx| {
+                this.key(InputEvent::History(false), cx);
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
