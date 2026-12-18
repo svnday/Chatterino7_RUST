@@ -2,8 +2,7 @@
 //! data, plus the URLs and toggles its actions use. The app turns the
 //! entries into an egui menu; nothing here depends on the UI.
 //!
-//! Left out until their features exist: "Popup overlay" (chatterino7's
-//! transparent overlay window), "Open in streamlink", "Reset
+//! Left out until their features exist: "Open in streamlink", "Reset
 //! /watching" and "Reload subscriber emotes" (no Twitch user emotes yet).
 
 /// What a menu entry does when picked.
@@ -13,6 +12,9 @@ pub enum MenuAction {
     Close,
     /// "Popup" (`Split::popup`): the split in a new popup window.
     Popup,
+    /// "Popup overlay" (`Split::showOverlayWindow`): the split's channel
+    /// in a transparent, always-on-top overlay window.
+    PopupOverlay,
     Search,
     SetFilters,
     /// "Open stream in browser" (`Split::openInBrowser`).
@@ -130,6 +132,7 @@ pub fn main_menu(ctx: &MenuContext, shortcut: &dyn Fn(MenuAction) -> String) -> 
         item("Close", A::Close, shortcut),
         MenuEntry::Separator,
         item("Popup", A::Popup, shortcut),
+        item("Popup overlay", A::PopupOverlay, shortcut),
         item("Search…", A::Search, shortcut),
         item("Set filters…", A::SetFilters, shortcut),
     ];
@@ -284,6 +287,7 @@ pub fn hotkey_for(action: MenuAction) -> Option<HotkeyRef> {
     let (name, arguments) = match action {
         A::ChangeChannel => ("changeChannel", NONE),
         A::Close => ("delete", NONE),
+        A::PopupOverlay => ("popupOverlay", NONE),
         A::Search => ("showSearch", NONE),
         A::SetFilters => ("pickFilters", NONE),
         A::OpenInBrowser | A::OpenWhispersInBrowser => ("openInBrowser", NONE),
@@ -466,6 +470,7 @@ mod tests {
                 "Close",
                 "-",
                 "Popup",
+                "Popup overlay",
                 "Search…",
                 "Set filters…",
                 "-",

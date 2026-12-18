@@ -36,6 +36,7 @@ pub mod multi_channel;
 pub mod notebook;
 pub mod notebook_layout;
 pub mod notifications;
+pub mod overlay;
 pub mod own_emotes;
 pub mod paths;
 pub mod pause;

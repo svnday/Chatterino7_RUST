@@ -1,5 +1,6 @@
 mod commands;
 mod notebook;
+mod overlay;
 mod pinned_banner;
 mod room_modes;
 mod split_menu;
@@ -433,6 +434,8 @@ pub struct ChatterinoApp {
     dialogs_window: u64,
     /// The popup windows' runtime state while another window is drawn.
     window_uis: HashMap<u64, windows::WindowUi>,
+    /// The splits' overlay windows.
+    overlays: overlay::Overlays,
     window_icon: std::sync::Arc<egui::IconData>,
 }
 
@@ -614,6 +617,7 @@ impl ChatterinoApp {
             selected_window,
             dialogs_window: selected_window,
             window_uis: HashMap::new(),
+            overlays: Default::default(),
             window_icon: crate::window_icon(),
             applied_hotkeys_generation: None,
         };
@@ -3691,6 +3695,13 @@ impl eframe::App for ChatterinoApp {
         // The rename and close dialogs of this window's tabs.
         self.notebook_dialogs_ui(&ctx);
         self.popup_windows_ui(&ctx);
+        self.overlays_ui(&ctx);
+    }
+
+    /// The overlay window is see-through, so windows clear to transparent
+    /// (see `main.rs`); the main window clears to its panel color.
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        visuals.panel_fill.to_normalized_gamma_f32()
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

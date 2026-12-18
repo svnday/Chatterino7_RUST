@@ -109,9 +109,13 @@ fn main() -> eframe::Result {
             .with_inner_size([420.0, 640.0])
             .with_min_inner_size([240.0, 200.0])
             .with_app_id("chatterino")
-            .with_icon(window_icon()),
+            .with_icon(window_icon())
+            // Lets the overlay window be see-through; every other window
+            // paints an opaque background.
+            .with_transparent(true),
         // `clipboard_keys::ClipboardKeys` handles Ctrl+X/C/V instead.
         clipboard_shortcuts: false,
+        wgpu_options: wgpu_options(),
         ..Default::default()
     };
     eframe::run_native(
@@ -125,6 +129,47 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+}
+
+/// The renderer's setup. On Windows a window can only be see-through
+/// (the overlay) with a DirectX 12 swapchain made from a DirectComposition
+/// visual, so prefer a DirectX 12 adapter and use that swapchain; without
+/// one the overlay gets an opaque background.
+fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
+    #[allow(unused_mut)]
+    let mut config = eframe::egui_wgpu::WgpuConfiguration::default();
+    #[cfg(windows)]
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut config.wgpu_setup {
+        use eframe::wgpu;
+        create
+            .instance_descriptor
+            .backend_options
+            .dx12
+            .presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
+        let power = create.power_preference;
+        create.native_adapter_selector = Some(std::sync::Arc::new(
+            move |adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>| {
+                let rank = |a: &wgpu::Adapter| {
+                    let info = a.get_info();
+                    let gpu = match (info.device_type, power) {
+                        (wgpu::DeviceType::DiscreteGpu, wgpu::PowerPreference::HighPerformance)
+                        | (wgpu::DeviceType::IntegratedGpu, wgpu::PowerPreference::LowPower) => 0,
+                        (wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu, _) => 1,
+                        (wgpu::DeviceType::VirtualGpu | wgpu::DeviceType::Other, _) => 2,
+                        (wgpu::DeviceType::Cpu, _) => 3,
+                    };
+                    (info.backend != wgpu::Backend::Dx12, gpu)
+                };
+                adapters
+                    .iter()
+                    .filter(|a| surface.is_none_or(|s| a.is_surface_supported(s)))
+                    .min_by_key(|a| rank(a))
+                    .cloned()
+                    .ok_or_else(|| "No graphics adapter can draw to the window".to_owned())
+            },
+        ));
+    }
+    config
 }
 
 /// The window and taskbar icon, `resources/icon.png`, decoded once.

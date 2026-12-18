@@ -49,6 +49,29 @@ impl DialogWindow {
     }
 }
 
+impl DialogWindow {
+    /// Where to ask for the window when building it.
+    pub fn builder_position(&self) -> Option<egui::Pos2> {
+        self.position
+    }
+
+    /// Inside the window's viewport: moves it to the cursor position it
+    /// opened at, with this window's own scale, once that is known.
+    pub fn place(&mut self, ctx: &egui::Context) {
+        let Some(place) = self.place else {
+            return;
+        };
+        let zoom = ctx.zoom_factor();
+        let Some(ppp) = ctx.input(|i| i.viewport().native_pixels_per_point) else {
+            return;
+        };
+        let position = (place.to_vec2() / (ppp * zoom)).to_pos2();
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(position));
+        self.position = Some(position);
+        self.place = None;
+    }
+}
+
 /// What happened to the window this frame.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Shown {
@@ -105,24 +128,15 @@ pub fn show(
             return Shown::default();
         }
         egui::CentralPanel::default().show(ui, |ui| add(ui));
-        let zoom = ui.ctx().zoom_factor();
         let menu_open = ui.ctx().any_popup_open();
-        let (close_requested, escape, focused, native_ppp) = ui.input(|i| {
+        let (close_requested, escape, focused) = ui.input(|i| {
             (
                 i.viewport().close_requested(),
                 i.key_pressed(egui::Key::Escape),
                 i.viewport().focused,
-                i.viewport().native_pixels_per_point,
             )
         });
-        // Move to the cursor with this window's own scale.
-        if let (Some(place), Some(ppp)) = (state.place, native_ppp) {
-            let position = (place.to_vec2() / (ppp * zoom)).to_pos2();
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::OuterPosition(position));
-            state.position = Some(position);
-            state.place = None;
-        }
+        state.place(ui.ctx());
         let focus_lost = state.focused && focused == Some(false);
         if let Some(focused) = focused {
             state.focused = focused;
