@@ -695,14 +695,7 @@ impl ChatView {
         } else {
             pauses.unpause(PauseReason::Mouse);
         }
-        let held = match self.pause_modifier {
-            KeyboardModifier::None => None,
-            KeyboardModifier::Shift => Some(egui::Modifiers::SHIFT),
-            KeyboardModifier::Control => Some(egui::Modifiers::CTRL),
-            KeyboardModifier::Alt => Some(egui::Modifiers::ALT),
-            KeyboardModifier::Meta => Some(egui::Modifiers::MAC_CMD),
-        };
-        if focused && held.is_some_and(|m| modifiers.matches_exact(m)) {
+        if focused && only_modifier_held(self.pause_modifier, modifiers) {
             pauses.pause(PauseReason::KeyboardModifier, None);
         } else {
             pauses.unpause(PauseReason::KeyboardModifier);
@@ -1770,14 +1763,10 @@ fn username_right_click(
     });
     let behavior = match own {
         Some(_) if can_reply => {
-            let held = match options.right_click_modifier {
-                KeyboardModifier::None => return None,
-                KeyboardModifier::Shift => egui::Modifiers::SHIFT,
-                KeyboardModifier::Control => egui::Modifiers::CTRL,
-                KeyboardModifier::Alt => egui::Modifiers::ALT,
-                KeyboardModifier::Meta => egui::Modifiers::MAC_CMD,
-            };
-            if modifiers.matches_exact(held) {
+            if options.right_click_modifier == KeyboardModifier::None {
+                return None;
+            }
+            if only_modifier_held(options.right_click_modifier, modifiers) {
                 options.right_click_with_modifier
             } else {
                 options.right_click
@@ -2680,6 +2669,40 @@ impl LayoutCtx<'_> {
     }
 }
 
+/// Whether `modifier` and no other is held (Qt compares
+/// `KeyboardModifiers` for equality). `None` never counts as held.
+fn only_modifier_held(modifier: KeyboardModifier, m: egui::Modifiers) -> bool {
+    exactly_held(modifier, m, || windows_key_down(m))
+}
+
+/// [`only_modifier_held`] with the Windows key's state from `meta`, asked
+/// only when it matters.
+fn exactly_held(modifier: KeyboardModifier, m: egui::Modifiers, meta: impl Fn() -> bool) -> bool {
+    match modifier {
+        KeyboardModifier::None => false,
+        KeyboardModifier::Shift => m.shift && !m.ctrl && !m.alt && !meta(),
+        KeyboardModifier::Control => m.ctrl && !m.shift && !m.alt && !meta(),
+        KeyboardModifier::Alt => m.alt && !m.shift && !m.ctrl && !meta(),
+        KeyboardModifier::Meta => !m.shift && !m.ctrl && !m.alt && meta(),
+    }
+}
+
+/// `Qt::MetaModifier`: the Windows key. egui reports it only on macOS (as
+/// Cmd), so on Windows it is read from the OS.
+#[cfg(windows)]
+fn windows_key_down(_: egui::Modifiers) -> bool {
+    use device_query::{DeviceQuery, DeviceState, Keycode};
+    DeviceState::new()
+        .get_keys()
+        .iter()
+        .any(|k| matches!(k, Keycode::LMeta | Keycode::RMeta))
+}
+
+#[cfg(not(windows))]
+fn windows_key_down(m: egui::Modifiers) -> bool {
+    m.mac_cmd
+}
+
 /// `ChannelView::paintEvent`'s "Paused" sign in the top left corner.
 fn paint_paused(painter: &egui::Painter, at: Pos2) {
     let size = 20.0;
@@ -3013,6 +3036,26 @@ mod tests {
         assert!(opts.shows_external(BadgeSource::Bttv));
         // Custom FFZ mod/VIP badges only replace Twitch's.
         assert!(!all.shows_external(BadgeSource::FfzModerator));
+    }
+
+    #[test]
+    fn only_exact_modifiers_count() {
+        let m = egui::Modifiers::SHIFT;
+        let none = egui::Modifiers::NONE;
+        let up = || false;
+        let down = || true;
+        assert!(exactly_held(KeyboardModifier::Shift, m, up));
+        assert!(!exactly_held(KeyboardModifier::Shift, m, down));
+        assert!(!exactly_held(
+            KeyboardModifier::Shift,
+            m | egui::Modifiers::CTRL,
+            up
+        ));
+        assert!(!exactly_held(KeyboardModifier::Control, m, up));
+        assert!(!exactly_held(KeyboardModifier::None, none, up));
+        assert!(exactly_held(KeyboardModifier::Meta, none, down));
+        assert!(!exactly_held(KeyboardModifier::Meta, none, up));
+        assert!(!exactly_held(KeyboardModifier::Meta, m, down));
     }
 
     #[test]

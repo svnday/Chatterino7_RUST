@@ -111,6 +111,14 @@ impl TabHighlights {
             .unwrap_or_default()
     }
 
+    /// `NotebookTab::copyHighlightStateAndSourcesFrom`, for a duplicated
+    /// tab.
+    pub fn copy_tab(&mut self, from: u64, to: u64) {
+        if let Some(sources) = self.states.get(&from).cloned() {
+            self.states.insert(to, sources);
+        }
+    }
+
     /// Drops the state of tabs that no longer exist.
     pub fn retain_tabs(&mut self, alive: impl Fn(u64) -> bool) {
         self.states.retain(|tab, _| alive(*tab));

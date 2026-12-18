@@ -1,4 +1,5 @@
 mod commands;
+mod notebook;
 mod split_menu;
 
 use std::collections::{HashMap, HashSet};
@@ -400,6 +401,8 @@ pub struct ChatterinoApp {
     hotkeys: chatterino_settings::hotkeys::Hotkeys,
     /// The split menu's open "How to..." window.
     tutorial: Option<split_menu::Tutorial>,
+    /// The tab bar's dialogs and drag state.
+    notebook: notebook::NotebookUi,
 }
 
 impl ChatterinoApp {
@@ -561,6 +564,7 @@ impl ChatterinoApp {
             splits_have_keyboard: true,
             open_windows: HashSet::new(),
             tutorial: None,
+            notebook: notebook::NotebookUi::default(),
             applied_hotkeys_generation: None,
         };
         app.state.set_logger(Some(app.logger.clone()));
@@ -899,13 +903,23 @@ impl ChatterinoApp {
         if !self.account_popup {
             return;
         }
+        // Open away from the window edge the button sits on.
+        let (popup_pos, popup_pivot) = match self.settings.get(&keys::TAB_DIRECTION) {
+            chatterino_settings::enums::NotebookTabLocation::Bottom => {
+                (button.rect.left_top(), egui::Align2::RIGHT_BOTTOM)
+            }
+            chatterino_settings::enums::NotebookTabLocation::Left => {
+                (button.rect.left_bottom(), egui::Align2::LEFT_TOP)
+            }
+            _ => (button.rect.left_bottom(), egui::Align2::RIGHT_TOP),
+        };
         let current = self.account.as_ref().map(|a| a.login.clone());
         let mut chosen = None;
         let mut manage = false;
         let area = egui::Area::new(egui::Id::unique("account-switch-popup"))
             .order(egui::Order::Foreground)
-            .fixed_pos(button.rect.left_bottom())
-            .pivot(egui::Align2::RIGHT_TOP)
+            .fixed_pos(popup_pos)
+            .pivot(popup_pivot)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_width(200.0);
@@ -1021,18 +1035,26 @@ impl ChatterinoApp {
 
     /// The `openTab` hotkey action.
     fn open_tab_by(&mut self, target: &str) {
-        let count = self.main_window().tabs.len();
-        let current = self.selected_tab_index();
+        // Notebook::selectLastTab / selectVisibleIndex: counting only the
+        // tabs the visibility filter lets through.
+        let passes = self.filter_passes();
         let index = match target {
-            "last" => count - 1,
-            "next" => (current + 1) % count,
-            "previous" => (current + count - 1) % count,
-            n => match n.parse::<usize>() {
-                Ok(i) if i < count => i,
-                _ => return,
-            },
+            "last" if passes.len() > 1 => passes.iter().rposition(|p| *p),
+            "last" => None,
+            "next" | "previous" => {
+                self.select_neighbor_tab(target == "next");
+                return;
+            }
+            n => n.parse::<usize>().ok().and_then(|n| {
+                passes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| **p)
+                    .nth(n)
+                    .map(|(i, _)| i)
+            }),
         };
-        if count > 1 || target.parse::<usize>().is_ok() {
+        if let Some(index) = index {
             self.select_tab(index);
         }
     }
@@ -1100,7 +1122,9 @@ impl ChatterinoApp {
         }
         self.open_windows = windows;
         let hotkey_split = self.hotkey_split(ctx);
-        let typing_in_dialog = self.quick_switcher.is_open() || self.channel_dialog.is_some();
+        let typing_in_dialog = self.quick_switcher.is_open()
+            || self.channel_dialog.is_some()
+            || self.notebook_modal_open();
         if !typing_in_dialog {
             for action in window_hotkeys::pressed(ctx, &self.window_hotkeys) {
                 match action {
@@ -1113,6 +1137,13 @@ impl ChatterinoApp {
                         if let Some(id) = hotkey_split {
                             self.split_hotkey(id, &name, &args);
                         }
+                    }
+                    WindowAction::NewTab => self.new_tab(),
+                    WindowAction::RemoveTab => self.remove_selected_tab(),
+                    WindowAction::NewSplit => self.append_new_split(None),
+                    WindowAction::MoveTab(arg) => self.move_selected_tab(arg.as_deref()),
+                    WindowAction::SetTabVisibility(arg) => {
+                        self.tab_visibility_hotkey(arg.as_deref());
                     }
                     WindowAction::ToggleLocalR9K => {
                         let hide = self.settings.get(&keys::HIDE_SIMILAR);
@@ -1323,27 +1354,6 @@ impl ChatterinoApp {
         let index = window.tabs.len() - 1;
         self.select_tab(index);
         self.append_new_split(None);
-    }
-
-    fn close_tab(&mut self, index: usize) {
-        let window = self.layout.main_window_mut();
-        if index >= window.tabs.len() {
-            return;
-        }
-        let was_selected = window.tabs[index].selected;
-        let uid = window.tabs[index].uid.0;
-        window.tabs.remove(index);
-        self.tab_history.remove_page(uid);
-        if window.tabs.is_empty() {
-            window.tabs.push(Tab::new(SplitTree::default()));
-        }
-        if was_selected {
-            let next = index.min(window.tabs.len() - 1);
-            for (i, tab) in window.tabs.iter_mut().enumerate() {
-                tab.selected = i == next;
-            }
-        }
-        self.sync_channels();
     }
 
     /// `SelectChannelFiltersDialog`: a checkbox per saved filter.
@@ -1799,6 +1809,7 @@ impl ChatterinoApp {
     fn user_cards_ui(&mut self, ctx: &egui::Context) {
         let timeout_buttons = self.settings.get(&keys::TIMEOUT_BUTTONS);
         let blacklist = self.state.highlight_settings().blacklist.clone();
+        let logs_url = self.settings.get(&keys::LOGS_URL);
         let env = CardEnv {
             state: &self.state,
             my_login: self.account.as_ref().map(|a| a.login.as_str()),
@@ -1810,6 +1821,8 @@ impl ChatterinoApp {
             hide_notes: self.hide_user_notes(),
             show_pronouns: self.settings.get(&keys::SHOW_PRONOUNS),
             show_seventv_avatar: self.settings.get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
+            seventv_button: self.settings.get(&keys::STV_USERCARD_BUTTON),
+            logs_url: &logs_url,
             hide_similar: self.settings.get(&keys::HIDE_SIMILAR),
         };
         let actions = self.user_cards.show(
@@ -2116,6 +2129,7 @@ impl ChatterinoApp {
     /// Opens a user card (`UserInfoPopup::setData`).
     pub(crate) fn open_user_card(&mut self, split: SplitId, user: &str, channel: &str) {
         let blacklist = self.state.highlight_settings().blacklist.clone();
+        let logs_url = self.settings.get(&keys::LOGS_URL);
         let env = CardEnv {
             state: &self.state,
             my_login: self.account.as_ref().map(|a| a.login.as_str()),
@@ -2127,6 +2141,8 @@ impl ChatterinoApp {
             hide_notes: false,
             show_pronouns: self.settings.get(&keys::SHOW_PRONOUNS),
             show_seventv_avatar: self.settings.get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
+            seventv_button: self.settings.get(&keys::STV_USERCARD_BUTTON),
+            logs_url: &logs_url,
             hide_similar: self.settings.get(&keys::HIDE_SIMILAR),
         };
         self.user_cards.open(user, channel, split, &env);
@@ -2310,85 +2326,6 @@ impl ChatterinoApp {
         let names: HashSet<&String> = tabs.iter().flat_map(|t| t.3.iter()).collect();
         self.tab_highlights
             .retain_channels(|n| names.iter().any(|x| x.as_str() == n));
-    }
-
-    fn tab_bar(&mut self, ui: &mut egui::Ui) {
-        use chatterino_core::tab_highlight::HighlightState;
-        let dragging_split = self.split_drag.is_some();
-        let mut select = None;
-        let mut close = None;
-        let mut add = false;
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // The notebook's preferences button
-                // (`/appearance/hidePreferencesButton`).
-                if !self.settings.get(&keys::HIDE_PREFERENCES_BUTTON)
-                    && ui
-                        .add(
-                            egui::Button::image(egui::include_image!(
-                                "../../../resources/buttons/settings-darkMode.svg"
-                            ))
-                            .frame(false),
-                        )
-                        .on_hover_text("Settings")
-                        .clicked()
-                {
-                    self.open_settings(Preference::None);
-                }
-                if !self.settings.get(&keys::HIDE_USER_BUTTON) {
-                    self.account_button(ui);
-                }
-                ui.with_layout(
-                    egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
-                    |ui| {
-                        for (i, tab) in self.main_window().tabs.iter().enumerate() {
-                            // `NotebookTab::paintEvent`: the text takes the
-                            // colors of the highlight state.
-                            let colors = match self.tab_highlights.state(tab.uid.0) {
-                                HighlightState::Highlighted if !tab.selected => {
-                                    Some(self.theme.tabs.highlighted.text)
-                                }
-                                HighlightState::NewMessage if !tab.selected => {
-                                    Some(self.theme.tabs.new_message.text)
-                                }
-                                _ => None,
-                            };
-                            let mut label = egui::RichText::new(tab.title());
-                            if let Some(color) = colors {
-                                label = label.color(rgba(color));
-                            }
-                            let response = ui.selectable_label(tab.selected, label);
-                            // NotebookTab::dragEnterEvent: dragging a split
-                            // over a tab opens it.
-                            if response.clicked() || (dragging_split && response.contains_pointer())
-                            {
-                                select = Some(i);
-                            }
-                            if response.middle_clicked() {
-                                close = Some(i);
-                            }
-                            response.context_menu(|ui| {
-                                if ui.button("Close tab").clicked() {
-                                    close = Some(i);
-                                }
-                            });
-                        }
-                        if ui.button("+").on_hover_text("Add new tab").clicked() {
-                            add = true;
-                        }
-                    },
-                );
-            });
-        });
-        if let Some(i) = select {
-            self.select_tab(i);
-        }
-        if let Some(i) = close {
-            self.close_tab(i);
-        }
-        if add {
-            self.new_tab();
-        }
     }
 
     /// `SplitContainer`: lays out the selected tab's splits, draws them
@@ -3303,10 +3240,9 @@ impl eframe::App for ChatterinoApp {
         }
 
         self.update_tab_highlights();
-        egui::Panel::top("tabs").show(ui, |ui| self.tab_bar(ui));
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
-            .show(ui, |ui| self.split_container(ui));
+            .show(ui, |ui| self.notebook_ui(ui));
         self.user_cards_ui(&ctx);
         self.search_popups_ui(&ctx);
         self.chatter_lists_ui(&ctx);
@@ -3314,6 +3250,7 @@ impl eframe::App for ChatterinoApp {
         self.thread_popups_ui(&ctx);
         self.tab_switching_ui(&ctx);
         self.tutorial_ui(&ctx);
+        self.notebook_dialogs_ui(&ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

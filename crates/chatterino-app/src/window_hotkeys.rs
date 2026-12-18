@@ -18,6 +18,16 @@ pub enum WindowAction {
     OpenTab(String),
     HistoryBack,
     HistoryForward,
+    /// `newTab`.
+    NewTab,
+    /// `removeTab`: closes the selected tab.
+    RemoveTab,
+    /// `newSplit`: a new split in the selected tab.
+    NewSplit,
+    /// `moveTab`: `next`, `previous` or an index.
+    MoveTab(Option<String>),
+    /// `setTabVisibility`: `on`, `off`, `toggle` or `liveOnly`.
+    SetTabVisibility(Option<String>),
     /// `toggleLocalR9K`: show or hide similar messages.
     ToggleLocalR9K,
     /// `changeMultichannelContext`: `next`, `prev` or an index; `None`
@@ -61,6 +71,11 @@ pub fn load(hotkeys: &Hotkeys) -> Vec<Hotkey> {
                     | "selectTabHistoryBack"
                     | "selectTabHistoryForward"
                     | "toggleLocalR9K"
+                    | "newTab"
+                    | "removeTab"
+                    | "newSplit"
+                    | "moveTab"
+                    | "setTabVisibility"
             ),
             Category::Split => {
                 matches!(
@@ -85,6 +100,13 @@ fn action_of(hotkey: &Hotkey) -> Option<WindowAction> {
         "selectTabHistoryBack" => Some(WindowAction::HistoryBack),
         "selectTabHistoryForward" => Some(WindowAction::HistoryForward),
         "toggleLocalR9K" => Some(WindowAction::ToggleLocalR9K),
+        "newTab" => Some(WindowAction::NewTab),
+        "setTabVisibility" => Some(WindowAction::SetTabVisibility(
+            hotkey.arguments.first().cloned(),
+        )),
+        "removeTab" => Some(WindowAction::RemoveTab),
+        "newSplit" => Some(WindowAction::NewSplit),
+        "moveTab" => Some(WindowAction::MoveTab(hotkey.arguments.first().cloned())),
         "changeMultichannelContext" => Some(WindowAction::ChangeMultichannelContext(
             hotkey.arguments.first().cloned(),
         )),
