@@ -30,7 +30,8 @@ use chatterino_core::multi_channel::IndicatorMode;
 use chatterino_core::theme::{Rgba as ThemeRgba, Theme};
 use chatterino_core::threads::{self, Reply};
 use chatterino_core::{
-    AUTOMOD_CHANNEL, Channel, MENTIONS_CHANNEL, Message, MessageKind, Rgb, Word, WordAction,
+    AUTOMOD_CHANNEL, Channel, HeaderKind, MENTIONS_CHANNEL, Message, MessageKind, Rgb, Word,
+    WordAction,
 };
 use chatterino_providers::badges::{BadgeSource, ExternalBadge};
 use chatterino_providers::{Emote, ImageSet};
@@ -185,6 +186,38 @@ impl Default for ReplyViewOptions {
             right_click: UsernameRightClickBehavior::Mention,
             right_click_with_modifier: UsernameRightClickBehavior::Reply,
             right_click_modifier: KeyboardModifier::Shift,
+        }
+    }
+}
+
+/// Which notice headers show (`showAnnouncementHeader`,
+/// `showSubscriptionHeader`, `showWatchStreakHeader`,
+/// `showHeaderTimestamps`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeaderOptions {
+    pub announcement: bool,
+    pub subscription: bool,
+    pub watch_streak: bool,
+    pub timestamps: bool,
+}
+
+impl Default for HeaderOptions {
+    fn default() -> Self {
+        Self {
+            announcement: true,
+            subscription: true,
+            watch_streak: true,
+            timestamps: false,
+        }
+    }
+}
+
+impl HeaderOptions {
+    fn shows(self, kind: HeaderKind) -> bool {
+        match kind {
+            HeaderKind::Announcement => self.announcement,
+            HeaderKind::Subscription => self.subscription,
+            HeaderKind::WatchStreak => self.watch_streak,
         }
     }
 }
@@ -532,6 +565,7 @@ pub struct ChatView {
     /// (`ChannelView::getMultiChannelInfo`).
     pub multi: Option<IndicatorMode>,
     replies: ReplyViewOptions,
+    headers: HeaderOptions,
     badge_options: BadgeOptions,
     colors: Colors,
     fonts: ChatFonts,
@@ -567,6 +601,7 @@ impl Default for ChatView {
             thread_view: false,
             multi: None,
             replies: ReplyViewOptions::default(),
+            headers: HeaderOptions::default(),
             badge_options: BadgeOptions::default(),
             menu: None,
             selections: HashMap::new(),
@@ -602,6 +637,15 @@ impl ChatView {
             );
         self.replies = options;
         if relayout {
+            self.splits.clear();
+        }
+    }
+
+    /// Uses new notice header settings, laying messages out again if they
+    /// changed.
+    pub fn set_header_options(&mut self, options: HeaderOptions) {
+        if options != self.headers {
+            self.headers = options;
             self.splits.clear();
         }
     }
@@ -721,6 +765,7 @@ impl ChatView {
                     // where replying isn't possible.
                     reply_context: !self.thread_view && !self.replies.hide_reply_context,
                     reply_button: self.replies.show_reply_button && can_reply,
+                    headers: self.headers,
                     colors,
                     fonts,
                     width,
@@ -1640,6 +1685,7 @@ struct LayoutCtx<'a> {
     /// `MessageElementFlag::RepliedMessage` and `ReplyButton`.
     reply_context: bool,
     reply_button: bool,
+    headers: HeaderOptions,
     colors: Colors,
     fonts: ChatFonts,
     width: f32,
@@ -2017,6 +2063,12 @@ impl LayoutCtx<'_> {
             );
             lines.part = Part::Body;
         }
+        // The sub, announcement or watch streak header and its line break.
+        if let Some(header) = &msg.header
+            && self.headers.shows(header.kind)
+        {
+            self.notice_header(&mut lines, msg, header);
+        }
         if self.reply_context
             && msg.kind == MessageKind::Chat
             && let Some(reply) = &msg.reply
@@ -2123,6 +2175,31 @@ impl LayoutCtx<'_> {
             line_spans: lines.line_spans,
             space,
         }
+    }
+
+    /// The header elements of `MessageBuilder::parseMessageTags`: an
+    /// optional timestamp, the text, then a line break.
+    fn notice_header(&self, lines: &mut Lines, msg: &Message, header: &chatterino_core::Header) {
+        let colors = self.colors;
+        lines.part = Part::Meta;
+        if self.headers.timestamps {
+            let time = msg.time.format(TIMESTAMP_FORMAT).to_string();
+            let timestamp = self.fonts.timestamp.clone();
+            self.text_with_link(lines, &time, colors.system, true, None, &timestamp);
+        }
+        for word in &header.words {
+            match word {
+                Word::Text(text) if header.kind == HeaderKind::Announcement => {
+                    // "Announcement" is `ChatMediumBold`.
+                    let bold = self.fonts.bold.clone();
+                    self.text_with_link(lines, text, colors.system, true, None, &bold);
+                }
+                Word::Text(text) => self.text(lines, text, colors.system, true),
+                other => self.special_word(lines, other),
+            }
+        }
+        lines.break_line();
+        lines.part = Part::Body;
     }
 
     fn badges(&mut self, lines: &mut Lines, msg: &Message, dim: bool) {
