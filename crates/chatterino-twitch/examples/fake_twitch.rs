@@ -582,7 +582,13 @@ mod mirror {
                 )]
             } else if !bttv && text.contains("cosmetic.create") {
                 let badge = r#"{"op":0,"d":{"type":"cosmetic.create","body":{"object":{"kind":"BADGE","data":{"id":"7tvbadge","name":"NNYS 2024","tooltip":"7TV NNYS 2024","host":{"url":"//cdn.7tv.app/badges/7tvbadge","files":[{"name":"1x.webp","static_name":"1x_static.webp","width":18,"height":18,"format":"WEBP"},{"name":"2x.webp","static_name":"2x_static.webp","width":36,"height":36,"format":"WEBP"},{"name":"4x.webp","static_name":"4x_static.webp","width":72,"height":72,"format":"WEBP"}]}}}}}}"#;
-                let mut out = vec![badge.to_owned()];
+                // A rainbow paint with a shadow for Pajlada.
+                let paint = r#"{"op":0,"d":{"type":"cosmetic.create","body":{"object":{"kind":"PAINT","data":{"id":"7tvpaint","name":"Rainbow","function":"LINEAR_GRADIENT","angle":90,"repeat":false,"stops":[{"at":0,"color":-16776961},{"at":0.5,"color":16711935},{"at":1,"color":65535}],"shadows":[{"x_offset":0,"y_offset":0,"radius":1,"color":-16776961}]}}}}}"#;
+                let mut out = vec![badge.to_owned(), paint.to_owned()];
+                out.push(format!(
+                    r#"{{"op":0,"d":{{"type":"entitlement.create","body":{{"object":{{"kind":"PAINT","ref_id":"7tvpaint","user":{{"connections":[{{"platform":"TWITCH","id":"{}","username":"pajlada"}}]}}}}}}}}}}"#,
+                    super::user_id("Pajlada")
+                ));
                 for name in ["Pajlada", "Chatter"] {
                     out.push(format!(
                         r#"{{"op":0,"d":{{"type":"entitlement.create","body":{{"object":{{"kind":"BADGE","ref_id":"7tvbadge","user":{{"connections":[{{"platform":"TWITCH","id":"{}","username":"{}"}}]}}}}}}}}}}"#,

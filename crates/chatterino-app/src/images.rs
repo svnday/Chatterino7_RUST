@@ -49,6 +49,9 @@ fn frame_delay(delay: image::Delay) -> Duration {
 pub struct LoadedImage {
     /// Size in pixels.
     pub size: [u32; 2],
+    /// A few colors of the first frame, for images asked for with
+    /// [`ImageStore::get_sampled`] (7TV image paints).
+    pub samples: Option<Samples>,
     frames: Vec<(TextureHandle, Duration)>,
     total: Duration,
 }
@@ -72,6 +75,61 @@ impl LoadedImage {
             t -= *delay;
         }
         self.frames[0].0.id()
+    }
+}
+
+/// The first frame shrunk to a small grid of average colors, to color
+/// text with an image (egui can't clip an image to glyphs).
+pub struct Samples {
+    width: usize,
+    height: usize,
+    pixels: Vec<[u8; 4]>,
+}
+
+impl Samples {
+    const WIDTH: usize = 32;
+    const HEIGHT: usize = 4;
+
+    fn of(image: &ColorImage) -> Self {
+        let [iw, ih] = image.resolution();
+        let (width, height) = (Self::WIDTH.min(iw.max(1)), Self::HEIGHT.min(ih.max(1)));
+        let mut pixels = Vec::with_capacity(width * height);
+        for gy in 0..height {
+            for gx in 0..width {
+                let (x0, x1) = (
+                    gx * iw / width,
+                    ((gx + 1) * iw / width).max(gx * iw / width + 1),
+                );
+                let (y0, y1) = (
+                    gy * ih / height,
+                    ((gy + 1) * ih / height).max(gy * ih / height + 1),
+                );
+                let mut sum = [0u64; 4];
+                let mut n = 0u64;
+                for y in y0..y1.min(ih) {
+                    for x in x0..x1.min(iw) {
+                        let [r, g, b, a] = image.pixels()[y * iw + x].to_srgba_unmultiplied();
+                        for (s, v) in sum.iter_mut().zip([r, g, b, a]) {
+                            *s += u64::from(v);
+                        }
+                        n += 1;
+                    }
+                }
+                let n = n.max(1);
+                pixels.push(sum.map(|s| (s / n) as u8));
+            }
+        }
+        Self {
+            width,
+            height,
+            pixels,
+        }
+    }
+
+    /// The color at `u`, `v` (0 to 1 across and down).
+    pub fn at(&self, u: f32, v: f32) -> [u8; 4] {
+        let index = |t: f32, n: usize| ((t.clamp(0.0, 1.0) * n as f32) as usize).min(n - 1);
+        self.pixels[index(v, self.height) * self.width + index(u, self.width)]
     }
 }
 
@@ -106,6 +164,8 @@ pub struct ImageStore {
     /// Goes up whenever an image finishes loading, since that can change
     /// the size of what's drawn.
     pub generation: u64,
+    /// URLs whose images keep [`Samples`].
+    sampled: std::collections::HashSet<String>,
 }
 
 impl ImageStore {
@@ -128,6 +188,7 @@ impl ImageStore {
             done_tx,
             done_rx,
             generation: 0,
+            sampled: std::collections::HashSet::new(),
         }
     }
 
@@ -145,6 +206,18 @@ impl ImageStore {
             }
             _ => None,
         }
+    }
+
+    /// [`Self::get`], keeping a few colors of the image ([`Samples`]).
+    pub fn get_sampled(&mut self, url: &str) -> Option<&LoadedImage> {
+        if !self.sampled.contains(url) {
+            self.sampled.insert(url.to_owned());
+            // Decode it again if it was loaded without samples.
+            if matches!(self.entries.get(url), Some(Entry::Ready(..))) {
+                self.entries.remove(url);
+            }
+        }
+        self.get(url)
     }
 
     /// `ImageExpirationPool::freeOld`: forgets images that haven't been
@@ -175,6 +248,11 @@ impl ImageStore {
             }
             let entry = match decoded {
                 Some(decoded) => {
+                    let samples = self
+                        .sampled
+                        .contains(&url)
+                        .then(|| decoded.frames.first().map(|(f, _)| Samples::of(f)))
+                        .flatten();
                     let frames: Vec<_> = decoded
                         .frames
                         .into_iter()
@@ -192,6 +270,7 @@ impl ImageStore {
                     Entry::Ready(
                         LoadedImage {
                             size: decoded.size,
+                            samples,
                             frames,
                             total,
                         },

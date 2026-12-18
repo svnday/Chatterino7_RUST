@@ -855,8 +855,37 @@ impl TwitchServices {
                     badges.seventv.clear(&ref_id, &user_id);
                 }
             }
-            // Paints come with later work; personal emote sets are
-            // handled by apply_personal_seventv.
+            // SeventvPaints::addPaint, assignPaintToUsers and
+            // clearPaintFromUsers; paints are keyed by Twitch login.
+            seventv::Event::CosmeticCreated {
+                kind: seventv::CosmeticKind::Paint,
+                data,
+            } => {
+                if let Ok(mut paints) = state.paints.write() {
+                    paints.add(&data);
+                }
+            }
+            seventv::Event::EntitlementCreated {
+                kind: seventv::CosmeticKind::Paint,
+                ref_id,
+                user_name,
+                ..
+            } => {
+                if let Ok(mut paints) = state.paints.write() {
+                    paints.assign(&ref_id, &user_name);
+                }
+            }
+            seventv::Event::EntitlementDeleted {
+                kind: seventv::CosmeticKind::Paint,
+                ref_id,
+                user_name,
+                ..
+            } => {
+                if let Ok(mut paints) = state.paints.write() {
+                    paints.clear(&ref_id, &user_name);
+                }
+            }
+            // Personal emote sets are handled by apply_personal_seventv.
             seventv::Event::CosmeticCreated { .. }
             | seventv::Event::EntitlementCreated { .. }
             | seventv::Event::EntitlementDeleted { .. }

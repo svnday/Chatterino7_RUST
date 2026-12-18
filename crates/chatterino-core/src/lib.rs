@@ -39,6 +39,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 pub use chatterino_providers::badges::{ExternalBadge, FfzChannelBadges, SharedBadges};
+pub use chatterino_providers::paints::SharedPaints;
 
 use chatterino_twitch::{ChatMessage, ClientEvent, RoomState, TwitchEvent};
 
@@ -684,6 +685,8 @@ pub struct ChatState {
     pub badges: SharedBadges,
     /// 7TV personal emotes; every channel shares them.
     pub personal_emotes: personal_emotes::SharedPersonalEmotes,
+    /// 7TV name paints, by login; the chat views draw them.
+    pub paints: SharedPaints,
     /// `TwitchIrcServer::mentionsChannel`: every highlighted message that
     /// asked to be shown in mentions, from every channel.
     pub mentions: Channel,
@@ -720,6 +723,7 @@ impl Default for ChatState {
             global_emotes: EmoteSets::default(),
             badges: SharedBadges::default(),
             personal_emotes: Default::default(),
+            paints: SharedPaints::default(),
             mentions: Channel::new(MENTIONS_CHANNEL),
             whispers: Channel::new(WHISPERS_CHANNEL),
             automod: Channel::new(AUTOMOD_CHANNEL),
