@@ -99,6 +99,8 @@ pub enum InputEvent {
     Edited,
     /// Ctrl+E.
     EmotePicker,
+    /// Enter while [`ChatInput::enter_accepts`] is set.
+    Accept,
     /// Ctrl+C with no text selected in the input.
     Copy,
 }
@@ -121,6 +123,9 @@ pub struct ChatInput {
     line_height: Pixels,
     /// The mouse is held down, selecting.
     selecting: bool,
+    /// Enter emits [`InputEvent::Accept`] and leaves the text alone:
+    /// set while the owner shows a list Enter picks from.
+    pub enter_accepts: bool,
     /// The text was replaced from outside: input methods need the new
     /// cursor position at the next draw.
     moved: bool,
@@ -143,6 +148,7 @@ impl ChatInput {
             focus: cx.focus_handle(),
             colors,
             line: None,
+            enter_accepts: false,
             moved: false,
             bounds: None,
             line_height: px(0.0),
@@ -225,6 +231,11 @@ impl ChatInput {
     }
 
     fn send(&mut self, _: &Send, window: &mut Window, cx: &mut Context<Self>) {
+        // The owner's completion popup takes Enter while it is open.
+        if self.enter_accepts {
+            self.key(InputEvent::Accept, cx);
+            return;
+        }
         let text = self.editor.take();
         self.changed(window, cx);
         cx.emit(Submit(text));
