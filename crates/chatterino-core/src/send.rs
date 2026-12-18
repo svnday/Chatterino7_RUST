@@ -21,13 +21,14 @@ pub const MAGIC_MESSAGE_SUFFIX: &str = " \u{034f}";
 ///
 /// Returns an empty string for a message with nothing in it.
 ///
-/// Not ported yet: emoji short codes (`:smile:`), which come with emojis.
+/// `:smile:` short codes are replaced by the emoji first.
 pub fn prepare_message(
     text: &str,
     last_sent: &str,
     high_rate_limit: bool,
     allow_duplicates: bool,
 ) -> String {
+    let text = crate::emoji::replace_short_codes(text);
     let mut message = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if message.is_empty() || high_rate_limit || !allow_duplicates || message != last_sent {
         return message;

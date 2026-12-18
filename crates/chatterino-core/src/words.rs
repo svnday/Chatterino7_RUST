@@ -113,7 +113,7 @@ pub fn split(
 
     let mut word_begin: Option<usize> = None;
     let push_text = |words: &mut Vec<Word>, from: usize, to: usize| {
-        add_text_or_emote(words, &text[byte_at(from)..byte_at(to)], channel, global);
+        add_text_with_emoji(words, &text[byte_at(from)..byte_at(to)], channel, global);
     };
     let mut current = 0;
     while current < chars.len() {
@@ -144,6 +144,21 @@ pub fn split(
         push_text(&mut words, begin, chars.len());
     }
     words
+}
+
+/// `tokenizeWordsWithEmoji`: emojis in a word become emote words, the text
+/// between them goes through [`add_text_or_emote`].
+fn add_text_with_emoji(words: &mut Vec<Word>, word: &str, channel: &EmoteSets, global: &EmoteSets) {
+    for piece in crate::emoji::emojis().parse(word) {
+        match piece {
+            crate::emoji::Piece::Text(text) => add_text_or_emote(words, text, channel, global),
+            crate::emoji::Piece::Emoji(emote) => words.push(Word::Emote {
+                emote,
+                layers: Vec::new(),
+                trailing_space: true,
+            }),
+        }
+    }
 }
 
 /// `MessageBuilder::addTextOrEmote` without cheermotes (yet): a
@@ -239,6 +254,13 @@ mod tests {
         let ranges = EmoteRange::parse_list("25:3-7");
         let words = split("日本 Kappa123", &ranges, &none, &none);
         assert_eq!(describe(&words), ["日本", "<Kappa:Twitch nospace>", "123"]);
+    }
+
+    #[test]
+    fn splits_emojis_out_of_words() {
+        let none = EmoteSets::default();
+        let words = split("hi😀there", &[], &none, &none);
+        assert_eq!(describe(&words), ["hi", "<😀:Emoji>", "there"]);
     }
 
     #[test]

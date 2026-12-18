@@ -140,11 +140,17 @@ fn draw_row(
             let time = ui.input(|i| i.time);
             centered_wrap(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                // The emoji page has thousands of emotes: only load the
+                // images of the ones on screen.
+                let visible_area = ui.clip_rect().expand(40.0);
                 for emote in emotes {
                     let size = vec2(emote.images.size[0], emote.images.size[1]);
+                    let visible = visible_area
+                        .intersects(egui::Rect::from_min_size(ui.next_widget_position(), size));
                     let response = match emote
                         .images
                         .best_for(ppp)
+                        .filter(|_| visible)
                         .and_then(|img| images.get(&img.url))
                     {
                         Some(img) => {

@@ -168,7 +168,7 @@ fn add_emotes(out: &mut Vec<EmoteItem>, map: &EmoteMap, provider_name: &'static 
 /// `EmoteSource::initializeFromChannel`.
 ///
 /// Not ported yet: "Local Twitch Emotes" and the user's own "Twitch Emote"s
-/// (need the Helix user emotes), and emojis.
+/// (need the Helix user emotes).
 pub fn emote_items(channel: &Channel) -> Vec<EmoteItem> {
     let mut out = Vec::new();
     add_emotes(&mut out, &channel.emotes.bttv, "Channel BetterTTV");
@@ -177,7 +177,25 @@ pub fn emote_items(channel: &Channel) -> Vec<EmoteItem> {
     add_emotes(&mut out, &channel.global_emotes.bttv, "Global BetterTTV");
     add_emotes(&mut out, &channel.global_emotes.ffz, "Global FrankerFaceZ");
     add_emotes(&mut out, &channel.global_emotes.seventv, "Global 7TV");
+    add_emojis(&mut out);
     out
+}
+
+/// `addEmojis`: every short code of every emoji, completed as `:code:`.
+fn add_emojis(out: &mut Vec<EmoteItem>) {
+    let style = crate::emoji::style();
+    for emoji in crate::emoji::emojis().emojis() {
+        for code in &emoji.short_codes {
+            out.push(EmoteItem {
+                emote: emoji.emote(style),
+                search_name: code.clone(),
+                tab_completion_name: format!(":{code}:"),
+                display_name: code.clone(),
+                provider_name: "Emoji",
+                is_emoji: true,
+            });
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -856,13 +874,34 @@ mod tests {
         c
     }
 
+    /// The fixture's emotes without emojis (the C++ fixture has a few of
+    /// its own).
+    fn items(c: &Channel) -> Vec<EmoteItem> {
+        emote_items(c).into_iter().filter(|i| !i.is_emoji).collect()
+    }
+
+    #[test]
+    fn completes_emojis_with_a_colon() {
+        let c = channel();
+        let all = emote_items(&c);
+        let tab = |q: &str| -> Vec<String> {
+            classic_tab_emote(&all, q, true)
+                .into_iter()
+                .map(|e| e.tab_completion_name)
+                .collect()
+        };
+        assert!(tab(":grinn").contains(&":grinning:".to_owned()));
+        // Without the colon, emojis aren't offered.
+        assert!(!tab("grinn").iter().any(|n| n.starts_with(':')));
+    }
+
     fn names(items: &[EmoteItem]) -> Vec<&str> {
         items.iter().map(|i| i.display_name.as_str()).collect()
     }
 
     fn tab(query: &str) -> Vec<String> {
         let c = channel();
-        classic_tab_emote(&emote_items(&c), query, true)
+        classic_tab_emote(&items(&c), query, true)
             .into_iter()
             .map(|e| format!("{} ", e.tab_completion_name))
             .collect()
@@ -870,7 +909,7 @@ mod tests {
 
     #[test]
     fn classic_emote_name_filtering() {
-        let items = emote_items(&channel());
+        let items = items(&channel());
         let c = classic_emote(&items, ":feels");
         assert_eq!(c.len(), 3);
         let c = classic_emote(&items, ":)");
@@ -884,7 +923,7 @@ mod tests {
     fn classic_emote_provider_ordering() {
         // The exact-match search starts at the second result, so the 7TV
         // Clap jumps ahead of the BTTV one (kept from C++ on purpose).
-        let c = classic_emote(&emote_items(&channel()), ":clap");
+        let c = classic_emote(&items(&channel()), ":clap");
         assert_eq!(names(&c), ["Clap", "Clap", "Clap2"]);
         assert_eq!(c[0].provider_name, "Global 7TV");
         assert_eq!(c[1].provider_name, "Global BetterTTV");
@@ -892,7 +931,7 @@ mod tests {
 
     #[test]
     fn classic_emote_case() {
-        let items = emote_items(&channel());
+        let items = items(&channel());
         assert_eq!(classic_emote(&items, ":pajaw").len(), 2);
         assert_eq!(classic_emote(&items, ":PA").len(), 2);
         assert_eq!(classic_emote(&items, ":NOTHING").len(), 0);
@@ -923,7 +962,7 @@ mod tests {
 
     #[test]
     fn smart_emote_filtering_and_case() {
-        let items = emote_items(&channel());
+        let items = items(&channel());
         assert_eq!(
             names(&smart_emote(&items, ":feels")),
             ["FeelsBadMan", "FeelsGoodMan", "FeelsBirthdayMan"]
@@ -946,7 +985,7 @@ mod tests {
 
     #[test]
     fn smart_tab_completion() {
-        let items = emote_items(&channel());
+        let items = items(&channel());
         let tab = |q: &str| names(&smart_tab_emote(&items, q, true)).join(",");
         assert_eq!(tab(":feels"), "");
         assert_eq!(tab("feels"), "FeelsBadMan,FeelsGoodMan,FeelsBirthdayMan");
