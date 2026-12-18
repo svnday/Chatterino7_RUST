@@ -81,10 +81,11 @@ pub fn set_group(tabs: &mut Vec<Tab>, index: usize, group: Option<String>) -> us
     to
 }
 
-/// Renames a group; an empty or taken name changes nothing.
+/// Renames a group; the name of another group merges the two. An empty
+/// name changes nothing.
 pub fn rename_group(tabs: &mut [Tab], from: &str, to: &str) -> bool {
     let to = to.trim();
-    if to.is_empty() || to == from || tabs.iter().any(|t| t.group.as_deref() == Some(to)) {
+    if to.is_empty() || to == from {
         return false;
     }
     for tab in tabs.iter_mut().filter(|t| t.group.as_deref() == Some(from)) {
@@ -193,13 +194,15 @@ mod tests {
     #[test]
     fn renames_ungroups_and_names() {
         let mut t = tabs(&[Some("a"), Some("b"), Some("a")]);
-        assert!(!rename_group(&mut t, "a", "b"));
         assert!(!rename_group(&mut t, "a", " "));
         assert!(rename_group(&mut t, "a", "c"));
         assert_eq!(group_names(&t), ["c", "b"]);
         assert_eq!(members_descending(&t, "c"), [2, 0]);
+        // A taken name merges the groups.
+        assert!(rename_group(&mut t, "b", "c"));
+        assert_eq!(group_names(&t), ["c"]);
         ungroup(&mut t, "c");
-        assert_eq!(group_names(&t), ["b"]);
+        assert!(group_names(&t).is_empty());
         assert_eq!(new_group_name(&t), "Group 1");
     }
 }

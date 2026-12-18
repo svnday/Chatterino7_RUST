@@ -526,7 +526,13 @@ impl ChatterinoApp {
                 HighlightState::None => theme.regular,
             }
         };
-        let text_color = rgba(colors.text);
+        // A group holding the selected tab still shows its other tabs'
+        // unread state in its text.
+        let text_color = rgba(match tab.highlight {
+            HighlightState::Highlighted if tab.is_group => theme.highlighted.text,
+            HighlightState::NewMessage if tab.is_group => theme.new_message.text,
+            _ => colors.text,
+        });
         let divider: f32 = if style.compact { 1.5 } else { 1.0 };
         let response = ui.interact(
             rect,
@@ -972,9 +978,15 @@ impl ChatterinoApp {
                         }
                         Close::Many(uid, scope) => self.close_tabs(uid, scope),
                         Close::Group(name) => {
+                            // Only the tabs the group shows, like "Close
+                            // Multiple Tabs". Highest index first, so the
+                            // others keep their places.
+                            let visible = self.visible_tabs();
                             for i in tab_groups::members_descending(&self.main_window().tabs, &name)
                             {
-                                self.close_tab(i);
+                                if visible[i] {
+                                    self.close_tab(i);
+                                }
                             }
                         }
                     }
@@ -1203,6 +1215,7 @@ fn add_button(
 /// and live when one of them is.
 fn group_info(name: &str, members: &[usize], tabs: &[TabInfo]) -> TabInfo {
     let selected = members.iter().find(|&&i| tabs[i].selected);
+    // The selected tab's own state is cleared; the others' still show.
     let title = match selected {
         Some(&i) => format!("{name}: {} ▾", tabs[i].title),
         None => format!("{name} ({}) ▾", members.len()),
@@ -1215,6 +1228,7 @@ fn group_info(name: &str, members: &[usize], tabs: &[TabInfo]) -> TabInfo {
         selected: selected.is_some(),
         highlight: members
             .iter()
+            .filter(|&&i| !tabs[i].selected)
             .map(|&i| tabs[i].highlight)
             .max()
             .unwrap_or_default(),
@@ -1263,14 +1277,21 @@ impl ChatterinoApp {
         if response.double_clicked() && rename_on_click {
             events.push(Event::RenameGroup(group.name.to_owned()));
         }
-        // A dragged tab dropped on a group goes before its first tab.
-        if let Some((dragged, _)) = self.notebook.dragging
+        // A tab dragged over a group passes the whole group. Only the
+        // dragged tab's size of the group counts, like for tabs.
+        if let Some((dragged, size)) = self.notebook.dragging
             && !group.menu.locked
             && !group.members.iter().any(|&i| group.tabs[i].uid == dragged)
-            && response.contains_pointer()
-            && let Some(&first) = group.members.first()
+            && ui
+                .input(|i| i.pointer.hover_pos())
+                .is_some_and(|p| Rect::from_min_size(rect.min, rect.size().min(size)).contains(p))
+            && let Some(from) = group.tabs.iter().position(|t| t.uid == dragged)
+            && let (Some(&first), Some(&last)) = (group.members.first(), group.members.last())
         {
-            events.push(Event::Move(dragged, first));
+            events.push(Event::Move(
+                dragged,
+                if from > first { first } else { last },
+            ));
         }
         let theme = &self.theme.tabs;
         // Its own id: the context menu below closes popups with the default
@@ -1301,6 +1322,13 @@ impl ChatterinoApp {
                             };
                             ui.label(egui::RichText::new("●").color(rgba(color)));
                         }
+                        // The tab's menu as a submenu: a second popup would
+                        // close this one.
+                        ui.menu_button("⋯", |ui| {
+                            tab_menu_ui(ui, tab, i, group.visible, group.menu, events);
+                        })
+                        .response
+                        .on_hover_text("Tab menu");
                         response
                     });
                     let response = row.inner;
@@ -1308,9 +1336,6 @@ impl ChatterinoApp {
                         events.push(Event::Select(i));
                         ui.close();
                     }
-                    response.context_menu(|ui| {
-                        tab_menu_ui(ui, tab, i, group.visible, group.menu, events);
-                    });
                 }
             });
         response.context_menu(|ui| {
@@ -1336,6 +1361,11 @@ impl ChatterinoApp {
         let Some(index) = self.tab_index_of(uid) else {
             return;
         };
+        // A locked layout keeps the tab where it is.
+        if self.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
+            self.layout.main_window_mut().tabs[index].group = group;
+            return;
+        }
         tab_groups::set_group(&mut self.layout.main_window_mut().tabs, index, group);
     }
 }

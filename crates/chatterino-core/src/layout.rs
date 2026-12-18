@@ -784,6 +784,7 @@ fn parse_tab(value: &Value, ids: &mut Ids) -> Tab {
         always_show: get("alwaysShow").and_then(Value::as_bool).unwrap_or(false),
         group: get("group")
             .and_then(Value::as_str)
+            .map(str::trim)
             .filter(|g| !g.is_empty())
             .map(str::to_owned),
         splits: SplitTree { root },
