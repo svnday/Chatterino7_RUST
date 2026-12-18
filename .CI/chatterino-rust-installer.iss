@@ -8,7 +8,7 @@
 #define MyAppVersion "0.1.0"
 #endif
 #define MyAppPublisher "Chatterino Team"
-#define MyAppURL "https://github.com/svnday/chatterino2_RUST"
+#define MyAppURL "https://github.com/svnday/Chatterino7_RustRebuild"
 #define MyAppExeName "chatterino.exe"
 
 ; used in build-rust-installer.ps1

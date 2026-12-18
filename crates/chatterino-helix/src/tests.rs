@@ -725,3 +725,23 @@ async fn warn_chat_settings_suspicious_and_shield() {
         ErrorKind::MissingPermission
     );
 }
+
+#[tokio::test]
+async fn user_emotes_follow_pagination() {
+    let (helix, seen) = helix(Box::new(|req| {
+        let body = if req.target.contains("after=next") {
+            r#"{"data":[{"id":"3","name":"c","emote_type":"globals","emote_set_id":"0","owner_id":"0"}],"pagination":{}}"#
+        } else {
+            r#"{"data":[{"id":"1","name":"a"},{"id":"2","name":"b"}],"pagination":{"cursor":"next"}}"#
+        };
+        (200, body.to_owned())
+    }))
+    .await;
+    let emotes = helix.get_user_emotes("me").await.unwrap();
+    let names: Vec<_> = emotes.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["a", "b", "c"]);
+    assert_eq!(emotes[2].emote_type, "globals");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0].target, "/chat/emotes/user?user_id=me");
+    assert_eq!(seen[1].target, "/chat/emotes/user?user_id=me&after=next");
+}

@@ -135,6 +135,7 @@ pub fn send_whisper(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
                 Ok(()) => vec![CommandOutput::SentWhisper {
                     sender: my_login,
                     target: shown_target,
+                    target_login: user.login,
                     text,
                 }],
                 Err(error) => vec![CommandOutput::System(format_whisper_error(&error))],
