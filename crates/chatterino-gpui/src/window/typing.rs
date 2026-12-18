@@ -302,7 +302,7 @@ impl ChatWindow {
 
     /// `SplitInput::updateCompletionPopup`: the list for the `:word` or
     /// `@word` at the cursor, or none.
-    fn update_popup(&mut self, split: SplitId, cx: &mut Context<Self>) {
+    pub(super) fn update_popup(&mut self, split: SplitId, cx: &mut Context<Self>) {
         let settings = chatterino_session::completion_settings(&self.session.settings);
         let popup = (|| {
             let entry = self.inputs.get(&split)?;
@@ -368,7 +368,19 @@ impl ChatWindow {
 
     /// Finds the rows each open list shows and their images, before
     /// the splits are drawn.
-    pub(super) fn prepare_popups(&mut self) {
+    pub(super) fn prepare_popups(&mut self, window: &Window, cx: &mut Context<Self>) {
+        // The list belongs to the focused input (egui drops it too).
+        let blurred: Vec<SplitId> = self
+            .inputs
+            .iter()
+            .filter(|(_, entry)| {
+                entry.popup.is_some() && !entry.input.read(cx).focus_handle(cx).is_focused(window)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for split in blurred {
+            self.set_popup(split, None, cx);
+        }
         let scale = self.style.pixels_per_point;
         for entry in self.inputs.values_mut() {
             let Some(popup) = &mut entry.popup else {
@@ -412,6 +424,7 @@ impl ChatWindow {
         let selected_bg = theme_color(splits.input.background);
         let size = POPUP_ROW_HEIGHT - 6.0;
         let mut panel = div()
+            .id(("completion-popup", split))
             .w(px(width.min(300.0)))
             .flex()
             .flex_col()
@@ -538,6 +551,8 @@ impl ChatWindow {
         }
         entry.reply = target;
         cx.notify();
+        // The text changed without a key.
+        self.update_popup(split, cx);
     }
 
     /// The "Replying to @name" line above the input and its cancel

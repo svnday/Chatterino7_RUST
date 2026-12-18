@@ -785,7 +785,7 @@ impl Render for ChatWindow {
         self.style.pixels_per_point = window.scale_factor();
         self.focus_emote_picker(window, cx);
         self.forget_layouts();
-        self.prepare_popups();
+        self.prepare_popups(window, cx);
         self.resolve_selection();
         if std::mem::take(&mut self.focus_prompt) {
             self.focus_prompt(window, cx);

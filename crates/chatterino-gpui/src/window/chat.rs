@@ -152,6 +152,7 @@ impl ChatWindow {
                         input.set_text_and_cursor(&text, usize::MAX, cx);
                     });
                     window.focus(&entry.input.read(cx).focus_handle(cx), cx);
+                    self.update_popup(split, cx);
                 }
             }
             ChatAction::Whisper(user) => {
@@ -161,6 +162,7 @@ impl ChatWindow {
                         input.set_text_and_cursor(&text, usize::MAX, cx);
                     });
                     window.focus(&entry.input.read(cx).focus_handle(cx), cx);
+                    self.update_popup(split, cx);
                 }
             }
             ChatAction::Reply { message_id } => {
