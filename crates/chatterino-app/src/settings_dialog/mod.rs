@@ -289,13 +289,13 @@ impl SettingsDialog {
         ctx.show_viewport_immediate(
             egui::ViewportId::from_hash_of("chatterino.settings"),
             egui::ViewportBuilder::default()
-                .with_title("Chatterino Settings")
+                .with_title("Rusterino Settings")
                 .with_inner_size([915.0, 600.0])
                 .with_min_inner_size([500.0, 300.0]),
             |ctx, class| {
                 if class == egui::ViewportClass::EmbeddedWindow {
                     // Backends without multiple windows: an inner window.
-                    egui::Window::new("Chatterino Settings")
+                    egui::Window::new("Rusterino Settings")
                         .default_size([915.0, 600.0])
                         .collapsible(false)
                         .show(ctx, |ui| closed = self.contents(ui, settings, page_ctx));
@@ -558,7 +558,7 @@ impl SettingsDialog {
         if self.confirm_clear_cache {
             let modal = egui::Modal::new(egui::Id::unique("clear-cache")).show(ctx, |ui| {
                 ui.heading("Clear cache");
-                ui.label("Are you sure that you want to clear your cache? Emotes may take longer to load next time Chatterino is started.");
+                ui.label("Are you sure that you want to clear your cache? Emotes may take longer to load next time Rusterino is started.");
                 ui.horizontal(|ui| {
                     if ui.button("Yes").clicked() {
                         let custom = settings.get(&keys::CACHE_PATH);

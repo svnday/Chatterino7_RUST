@@ -90,7 +90,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force ChatterinoRust | Out-Null
-          Copy-Item target/release/chatterino.exe ChatterinoRust/
+          Copy-Item target/release/rusterino.exe ChatterinoRust/
           Copy-Item LICENSE ChatterinoRust/LICENSE.txt
       - name: Install Inno Setup
         if: steps.changed.outputs.build == 'true'
@@ -132,7 +132,7 @@ jobs:
           ### Which file do I download?
 
           - **``$Env:BASE_NAME.Installer.exe``**: most people want this one. Run it. If Windows says "Windows protected your PC", click **More info**, then **Run anyway** (the build is not code-signed). Installing again later updates it in place; settings are kept.
-          - **``$Env:BASE_NAME.Portable.zip``**: no install. Right-click it, **Extract All**, and run ``chatterino.exe`` from the extracted folder. Settings stay inside that folder.
+          - **``$Env:BASE_NAME.Portable.zip``**: no install. Right-click it, **Extract All**, and run ``rusterino.exe`` from the extracted folder. Settings stay inside that folder.
           - ``update.json`` is for the app's updater; you don't need it.
 
           The app updates itself: an update button appears at the top right when a newer build is out. To stay on beta builds, tick **Settings > General > Beta > Receive beta updates**.
@@ -158,6 +158,11 @@ jobs:
           }
           gh release upload nightly "$Env:BASE_NAME.Installer.exe" "$Env:BASE_NAME.Portable.zip" --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The files' names before the rename to Rusterino.
+          foreach ($old in "Chatterino.Rust.Nightly.Installer.exe", "Chatterino.Rust.Nightly.Portable.zip") {
+            gh release delete-asset nightly $old --yes *> $null
+          }
+          $global:LASTEXITCODE = 0
           # Last, so the app only sees the new build once its files are up.
           gh release upload nightly update.json --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -181,13 +186,13 @@ jobs:
           body: |
             ### Which file do I download?
 
-            - **`Chatterino.Rust.Installer.exe`**: most people want this one. Run it. If Windows says "Windows protected your PC", click **More info**, then **Run anyway** (the app is not code-signed). Installing over an older version keeps your settings.
-            - **`Chatterino.Rust.Portable.zip`**: no install. Right-click it, **Extract All**, and run `chatterino.exe` from the extracted folder. Settings stay inside that folder.
+            - **`Rusterino.Installer.exe`**: most people want this one. Run it. If Windows says "Windows protected your PC", click **More info**, then **Run anyway** (the app is not code-signed). Installing over an older version keeps your settings.
+            - **`Rusterino.Portable.zip`**: no install. Right-click it, **Extract All**, and run `rusterino.exe` from the extracted folder. Settings stay inside that folder.
             - `update.json` is for the app's updater; you don't need it.
 
             Windows 10 or 11, 64-bit. The app updates itself: an update button appears at the top right when a newer version is out.
 
-            An unofficial rebuild of Chatterino7, made for fun as a test for some friends and not affiliated with the Chatterino or 7TV teams. Report bugs in this repository's [issues](https://github.com/svnday/Chatterino7_RUST/issues).
+            Rusterino is an unofficial rebuild of Chatterino7, made for fun as a test for some friends and not affiliated with the Chatterino or 7TV teams. Report bugs in this repository's [issues](https://github.com/svnday/Chatterino7_RUST/issues).
 
           files: |
             ${{ steps.package.outputs.BASE_NAME }}.Installer.exe

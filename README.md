@@ -1,4 +1,6 @@
-# Chatterino Rust
+<img src="resources/icon.png" width="96" align="right" alt="Rusterino logo">
+
+# Rusterino
 
 A Twitch chat client for Windows, rebuilt in Rust from
 [Chatterino 2](https://github.com/Chatterino/chatterino2) and its
@@ -6,7 +8,7 @@ A Twitch chat client for Windows, rebuilt in Rust from
 and look like Chatterino7 while using far less memory and CPU, even with many
 channels and long scrollback.
 
-This is an **unofficial** project, made just for fun as a test for some
+Rusterino is an **unofficial** project, made just for fun as a test for some
 friends. It is not made by or affiliated with the Chatterino or 7TV teams, so
 please report its bugs here, not to them.
 
@@ -16,24 +18,23 @@ feature with the C++ files it came from.
 
 ## Download
 
-**[⬇ Download the installer for Windows](https://github.com/svnday/Chatterino7_RUST/releases/latest/download/Chatterino.Rust.Installer.exe)**
+**[⬇ Download the installer for Windows](https://github.com/svnday/Chatterino7_RUST/releases/latest/download/Rusterino.Installer.exe)**
 (64-bit Windows 10 or 11)
 
-1. Run `Chatterino.Rust.Installer.exe`.
+1. Run `Rusterino.Installer.exe`.
 2. Windows may say **"Windows protected your PC"**, because the app is not
    code-signed. Click **More info**, then **Run anyway**.
-3. Click through the installer, then start **Chatterino Rust** from the Start
-   menu.
+3. Click through the installer, then start **Rusterino** from the Start menu.
 
 Other downloads:
 
 - **Portable** (no install, settings stay in its folder):
-  [Chatterino.Rust.Portable.zip](https://github.com/svnday/Chatterino7_RUST/releases/latest/download/Chatterino.Rust.Portable.zip).
-  Right-click it, **Extract All**, then run `chatterino.exe` from the extracted
+  [Rusterino.Portable.zip](https://github.com/svnday/Chatterino7_RUST/releases/latest/download/Rusterino.Portable.zip).
+  Right-click it, **Extract All**, then run `rusterino.exe` from the extracted
   folder.
 - **Beta**: the newest build of `master`, rebuilt after every change and
-  untested: [nightly installer](https://github.com/svnday/Chatterino7_RUST/releases/download/nightly/Chatterino.Rust.Nightly.Installer.exe),
-  [nightly portable](https://github.com/svnday/Chatterino7_RUST/releases/download/nightly/Chatterino.Rust.Nightly.Portable.zip).
+  untested: [nightly installer](https://github.com/svnday/Chatterino7_RUST/releases/download/nightly/Rusterino.Nightly.Installer.exe),
+  [nightly portable](https://github.com/svnday/Chatterino7_RUST/releases/download/nightly/Rusterino.Nightly.Portable.zip).
 - Every version and its release notes: [Releases](https://github.com/svnday/Chatterino7_RUST/releases).
 
 **Updates** come by themselves: when a newer version is out, an update
@@ -47,7 +48,7 @@ separate from C++ Chatterino. For maintainers: [making a release](docs/releasing
 ## Uninstall
 
 - **Installed**: open **Settings > Apps > Installed apps** (on Windows 10:
-  **Apps & features**), find **Chatterino Rust**, click **...** (or the app)
+  **Apps & features**), find **Rusterino**, click **...** (or the app)
   and **Uninstall**.
 - **Portable**: close the app and delete its folder. That removes everything,
   settings included.
@@ -108,7 +109,7 @@ git history: commit `c24d898` has it.
 
 ## Credits
 
-Chatterino Rust is based on the work of the
+Rusterino is based on the work of the
 [Chatterino 2](https://github.com/Chatterino/chatterino2) contributors and the
 [Chatterino7](https://github.com/SevenTV/chatterino7) team. Its behavior,
 resources (images, sounds, themes) and much of its design come from those

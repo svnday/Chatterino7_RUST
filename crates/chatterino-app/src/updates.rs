@@ -381,14 +381,14 @@ pub fn status_text(snap: &Snapshot) -> String {
         }
         Status::SearchFailed => "Failed to load version information.".to_owned(),
         Status::Downloading => {
-            "Downloading updates.\n\nChatterino will restart automatically when the download is done."
+            "Downloading updates.\n\nRusterino will restart automatically when the download is done."
                 .to_owned()
         }
         Status::DownloadFailed => "Failed to download the update.".to_owned(),
         Status::WriteFileFailed => "Failed to save the update to disk.".to_owned(),
         Status::RunUpdaterFailed => "Failed to run the updater.".to_owned(),
         Status::Searching => "Checking for updates...".to_owned(),
-        Status::NoUpdateAvailable => "Chatterino is up to date.".to_owned(),
+        Status::NoUpdateAvailable => "Rusterino is up to date.".to_owned(),
         Status::None => String::new(),
     }
 }
@@ -669,7 +669,7 @@ mod tests {
 
     #[test]
     fn modes_file_picks_install_kind() {
-        let exe = PathBuf::from("C:/x/chatterino.exe");
+        let exe = PathBuf::from("C:/x/rusterino.exe");
         let dir = PathBuf::from("C:/x");
         let portable = kind_from_modes("nightly\nportable\n", exe.clone(), dir.clone());
         let installed = kind_from_modes("nightly\n", exe.clone(), dir.clone());

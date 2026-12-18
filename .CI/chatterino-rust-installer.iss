@@ -3,13 +3,13 @@
 ; its own AppId, install folder and app-data folder (Chatterino2-Rust).
 ; The executable links the C runtime statically, so no vc_redist is shipped.
 
-#define MyAppName "Chatterino Rust"
+#define MyAppName "Rusterino"
 #ifndef MyAppVersion
 #define MyAppVersion "0.1.0"
 #endif
-#define MyAppPublisher "Chatterino Team"
+#define MyAppPublisher "svnday"
 #define MyAppURL "https://github.com/svnday/Chatterino7_RUST"
-#define MyAppExeName "chatterino.exe"
+#define MyAppExeName "rusterino.exe"
 
 ; used in build-rust-installer.ps1
 ; if set, must end in a backslash
@@ -36,7 +36,7 @@ OutputDir=out
 #ifdef INSTALLER_BASE_NAME
 OutputBaseFilename={#INSTALLER_BASE_NAME}
 #else
-OutputBaseFilename=Chatterino.Rust.Installer
+OutputBaseFilename=Rusterino.Installer
 #endif
 Compression=lzma
 SolidCompression=yes
@@ -69,6 +69,11 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserMo
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
 [InstallDelete]
+; Left over from before the rename to Rusterino (the install folder is kept
+; on upgrades)
+Type: files; Name: "{app}\chatterino.exe"
+Type: files; Name: "{autoprograms}\Chatterino Rust.lnk"
+Type: files; Name: "{autodesktop}\Chatterino Rust.lnk"
 ; Delete cache on install
 Type: filesandordirs; Name: "{userappdata}\Chatterino2-Rust\Cache"
 ; Delete %appdata%\Chatterino2-Rust on freshinstall

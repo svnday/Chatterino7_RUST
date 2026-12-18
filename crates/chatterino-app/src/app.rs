@@ -1403,7 +1403,7 @@ impl ChatterinoApp {
                 );
                 ui.radio_value(&mut dialog.kind, "whispers", "Whispers")
                     .on_hover_text(
-                        "Shows the whispers that you receive while Chatterino is running.",
+                        "Shows the whispers that you receive while Rusterino is running.",
                     );
                 ui.radio_value(&mut dialog.kind, "mentions", "Mentions")
                     .on_hover_text("Shows all the messages that highlight you from any channel.");
@@ -3682,7 +3682,7 @@ fn disk_cache(runtime: &Handle) -> DiskCache {
 /// `Window::onAccountSelected`: `Version::fullVersion`, plus the account
 /// on Linux and macOS (Windows shows it in the custom title bar instead).
 fn window_title(login: Option<&str>) -> String {
-    let mut title = format!("Chatterino {}", env!("CARGO_PKG_VERSION"));
+    let mut title = format!("Rusterino {}", env!("CARGO_PKG_VERSION"));
     if cfg!(debug_assertions) {
         title.push_str(" DEBUG");
     }

@@ -118,10 +118,10 @@ const ATTRIBUTIONS: &[&str] = &[
     "<a href=\"https://freesound.org/people/yfjesse/sounds/235911/\">Notification Sound</a> by <a href=\"https://freesound.org/people/yfjesse/\">freesound.org/people/yfjesse</a>",
 ];
 
-/// `Version::buildString`: "Chatterino 0.1.0 (commit abc1234) built with
+/// `Version::buildString`: "Rusterino 0.1.0 (commit abc1234) built with
 /// rustc 1.x".
 pub fn build_string() -> String {
-    let mut s = format!("Chatterino Rust {}", env!("CARGO_PKG_VERSION"));
+    let mut s = format!("Rusterino {}", env!("CARGO_PKG_VERSION"));
     if cfg!(debug_assertions) {
         s.push_str(" DEBUG");
     }
@@ -358,7 +358,7 @@ impl AboutPage {
         if let Some(i) = self.license {
             let (name, _, text) = LICENSES[i];
             let mut open = true;
-            egui::Window::new(format!("Chatterino - License for {name}"))
+            egui::Window::new(format!("Rusterino - License for {name}"))
                 .id(egui::Id::unique("about-license"))
                 .open(&mut open)
                 .default_size([500.0, 400.0])
@@ -445,7 +445,7 @@ mod tests {
 
     #[test]
     fn build_string_names_commit() {
-        assert!(build_string().starts_with("Chatterino Rust "));
+        assert!(build_string().starts_with("Rusterino "));
         assert!(build_string().contains("(commit <a href="));
         assert!(running_string().starts_with("Running on "));
     }

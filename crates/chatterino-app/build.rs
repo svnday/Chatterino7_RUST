@@ -1,6 +1,6 @@
 //! Build information for the About page (`common/Version.cpp`,
 //! `cmake/GIT.cmake`) and the contributor avatars it shows, plus the icon and
-//! version info in `chatterino.exe` (`resources/windows.rc`).
+//! version info in `rusterino.exe` (`resources/windows.rc`).
 
 use std::path::Path;
 use std::process::Command;
@@ -100,8 +100,8 @@ fn windows_resources() {
     }
     let mut res = winresource::WindowsResource::new();
     res.set_icon("../../resources/icon.ico")
-        .set("ProductName", "Chatterino")
-        .set("FileDescription", "Chatterino (Rust)")
+        .set("ProductName", "Rusterino")
+        .set("FileDescription", "Rusterino")
         .set("CompanyName", "Chatterino Team")
         .set("LegalCopyright", "MIT License");
     if let Err(err) = res.compile() {

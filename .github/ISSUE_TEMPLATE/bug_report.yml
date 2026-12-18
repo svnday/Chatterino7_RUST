@@ -1,5 +1,5 @@
 name: Bug report
-description: Something in Chatterino Rust is broken or behaves differently from Chatterino7.
+description: Something in Rusterino is broken or behaves differently from Chatterino7.
 labels: [bug]
 body:
   - type: markdown
@@ -28,7 +28,7 @@ body:
     id: app-version
     attributes:
       label: App version
-      description: Copy the first line of Settings > About > Version, e.g. "Chatterino Rust 0.1.0 (commit 41e5aec)".
+      description: Copy the first line of Settings > About > Version, e.g. "Rusterino 0.1.0 (commit 41e5aec)".
     validations:
       required: true
   - type: dropdown

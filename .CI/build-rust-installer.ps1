@@ -1,5 +1,5 @@
 # Builds the installer and the portable zip for the Rust rebuild, from a
-# folder `ChatterinoRust` holding chatterino.exe. Ported from
+# folder `ChatterinoRust` holding rusterino.exe. Ported from
 # build-installer.ps1: a tagged release (rust-v*) writes an empty `modes`
 # file, anything else is a nightly.
 
@@ -27,12 +27,12 @@ else {
 $defines = $null;
 if ($isTagged) {
     Write-Output "" | Out-File ChatterinoRust/modes -Encoding ASCII;
-    $baseName = "Chatterino.Rust";
+    $baseName = "Rusterino";
 }
 else {
     Write-Output nightly | Out-File ChatterinoRust/modes -Encoding ASCII;
     $defines = "/DIS_NIGHTLY=1";
-    $baseName = "Chatterino.Rust.Nightly";
+    $baseName = "Rusterino.Nightly";
 }
 
 # Portable: the same files, with `portable` in `modes` (common/Modes.cpp).

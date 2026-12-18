@@ -1124,7 +1124,7 @@ impl ChatterinoApp {
         let mut done = None;
         let modal = egui::Modal::new(egui::Id::unique("hidden-tabs")).show(ctx, |ui| {
             ui.set_max_width(360.0);
-            ui.heading("Chatterino - hidden tabs");
+            ui.heading("Rusterino - hidden tabs");
             ui.label("You've just hidden your tabs.");
             ui.label(format!(
                 "You can toggle tabs by using the keyboard shortcut {hotkey_info} or right-clicking the tab area and selecting \"Toggle visibility of tabs\"."
