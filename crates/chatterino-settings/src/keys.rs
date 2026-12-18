@@ -483,6 +483,10 @@ settings! {
     LOCK_NOTEBOOK_LAYOUT: bool = "/misc/lockNotebookLayout", false;
     /// C++ `showPronouns`.
     SHOW_PRONOUNS: bool = "/misc/showPronouns", false;
+    /// C++ `displaySevenTVAnimatedProfile`.
+    DISPLAY_SEVEN_TV_ANIMATED_PROFILE: bool = "/misc/displaySevenTVAnimatedProfile", true;
+    /// C++ `allowAvifImages`.
+    ALLOW_AVIF_IMAGES: bool = "/emotes/allowAvif", true;
     /// C++ `showTitleInLiveMessage`.
     SHOW_TITLE_IN_LIVE_MESSAGE: bool = "/extraChannels/live/showTitle", false;
     /// C++ `showSendButton`.

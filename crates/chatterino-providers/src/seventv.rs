@@ -3,6 +3,7 @@
 //! (`SeventvEmotes::addEmote`, `updateEmote`, `getEmoteSet`).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Deserialize;
 
@@ -13,6 +14,14 @@ pub const USER_URL: &str = "https://7tv.io/v3/users/twitch/";
 pub const EMOTE_SET_URL: &str = "https://7tv.io/v3/emote-sets/";
 /// `API_URL_PRESENCES`, with the 7TV user ID in place of `{}`.
 pub const PRESENCES_URL: &str = "https://7tv.io/v3/users/{}/presences";
+
+static ALLOW_AVIF: AtomicBool = AtomicBool::new(false);
+
+/// `allowAvifImages`: prefer AVIF over WEBP for emotes parsed from now on.
+/// Emotes already loaded keep their images, as in C++.
+pub fn set_allow_avif(allow: bool) {
+    ALLOW_AVIF.store(allow, Ordering::Relaxed);
+}
 
 /// `SeventvEmoteSetFlag::Personal`.
 const EMOTE_SET_FLAG_PERSONAL: i64 = 1 << 2;
@@ -142,18 +151,34 @@ pub struct ChannelInfo {
     pub twitch_connection_index: usize,
 }
 
-/// `SeventvEmotes::createImageSet`: the first four WEBP files, each scaled
-/// against the first; the third slot prefers 4x and falls back to 3x.
+/// The format `createImageSet` picks: AVIF when allowed and the emote has
+/// it, WEBP otherwise.
+fn target_format(files: &[File], allow_avif: bool) -> &'static str {
+    if allow_avif && files.iter().any(|f| f.format == "AVIF") {
+        "AVIF"
+    } else {
+        "WEBP"
+    }
+}
+
+/// `SeventvEmotes::createImageSet`: the first four files of the target
+/// format, each scaled against the first; the third slot prefers 4x and
+/// falls back to 3x.
 fn image_set(host: &Host) -> Option<ImageSet> {
-    image_set_with(host, false)
+    let format = target_format(&host.files, ALLOW_AVIF.load(Ordering::Relaxed));
+    image_set_in(host, false, format)
 }
 
 /// [`image_set`], with `use_static` picking each file's still image where
 /// there is one (`createImageSet(json, useStatic)`).
 fn image_set_with(host: &Host, use_static: bool) -> Option<ImageSet> {
+    image_set_in(host, use_static, "WEBP")
+}
+
+fn image_set_in(host: &Host, use_static: bool, format: &str) -> Option<ImageSet> {
     let mut images: Vec<(Image, [f32; 2])> = Vec::new();
     let mut base_width = 0.0;
-    for file in host.files.iter().filter(|f| f.format == "WEBP").take(4) {
+    for file in host.files.iter().filter(|f| f.format == format).take(4) {
         let scale = if base_width > 0.0 {
             base_width / file.width
         } else {
@@ -481,6 +506,29 @@ pub async fn fetch_channel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn avif_is_picked_only_when_allowed_and_present() {
+        let host: Host = serde_json::from_str(&format!(
+            r#"{{"url":"//cdn.7tv.app/emote/e1","files":{}}}"#,
+            r#"[{"name":"1x.avif","width":32,"height":32,"format":"AVIF"},
+                {"name":"2x.avif","width":64,"height":64,"format":"AVIF"},
+                {"name":"1x.webp","width":32,"height":32,"format":"WEBP"}]"#
+        ))
+        .unwrap();
+        assert_eq!(target_format(&host.files, true), "AVIF");
+        assert_eq!(target_format(&host.files, false), "WEBP");
+        assert_eq!(target_format(&[], true), "WEBP");
+        let set = image_set_in(&host, false, "AVIF").unwrap();
+        assert_eq!(
+            set.images[0].as_ref().unwrap().url,
+            "https://cdn.7tv.app/emote/e1/1x.avif"
+        );
+        assert_eq!(
+            set.images[1].as_ref().unwrap().url,
+            "https://cdn.7tv.app/emote/e1/2x.avif"
+        );
+    }
 
     #[test]
     fn avatar_url_gets_a_scheme() {

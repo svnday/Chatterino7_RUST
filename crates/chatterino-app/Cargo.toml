@@ -24,6 +24,7 @@ chatterino-settings.workspace = true
 egui_commonmark.workspace = true
 egui_extras.workspace = true
 rfd.workspace = true
+avif-rust.workspace = true
 image.workspace = true
 reqwest.workspace = true
 chatterino-twitch.workspace = true

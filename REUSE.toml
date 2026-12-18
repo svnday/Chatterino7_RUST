@@ -24,3 +24,10 @@ SPDX-PackageDownloadLocation = "https://chatterino.com/"
 # ]
 # SPDX-FileCopyrightText = "Contributors to Chatterino <https://chatterino.com>"
 # SPDX-License-Identifier = "CC0-1.0"
+
+[[annotations]]
+# AVIF decoder test images, generated with FFmpeg testsrc2 (from the
+# avif-rust crate's test fixtures, MIT).
+path = "crates/chatterino-app/testdata/*.avif"
+SPDX-FileCopyrightText = "Contributors to avif-rust <https://github.com/mith-mmk/avif-rust>"
+SPDX-License-Identifier = "MIT"
