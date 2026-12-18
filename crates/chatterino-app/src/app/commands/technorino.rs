@@ -1,0 +1,184 @@
+//! Technorino's chatter commands: `/mods` and `/vips` for channels you
+//! don't own (through the IVR API), `/founders` and `/logs`.
+//!
+//! Ported from Technorino's `controllers/commands/builtin/twitch/
+//! GetModerators.cpp`, `GetVIPs.cpp`, `CommandController.cpp` (`/founders`)
+//! and `builtin/Misc.cpp` (`openLogs`), with chatterino7's error texts.
+
+use chatterino_core::commands::{strip_channel_name, strip_user_name};
+use chatterino_helix::ChannelUser;
+use chatterino_providers::ivr::{self, IvrUser};
+use chatterino_settings::keys;
+
+use super::CommandContext;
+use super::moderation::{format_mods_error, format_vips_error};
+use crate::app::ChatterinoApp;
+
+/// A `(display name, login)` for `spawn_user_list`.
+type ListedUser = (String, String);
+
+fn from_helix(users: Vec<ChannelUser>) -> Vec<ListedUser> {
+    users
+        .into_iter()
+        .map(|u| (u.user_name, u.user_login))
+        .collect()
+}
+
+fn from_ivr(users: Vec<IvrUser>) -> Vec<ListedUser> {
+    users
+        .into_iter()
+        .map(|u| (u.display_name, u.login))
+        .collect()
+}
+
+/// The list message's prefix and users, or `empty` when there is nobody
+/// to list.
+fn list_or(
+    users: Vec<ListedUser>,
+    what: &str,
+    empty: &str,
+) -> Result<(String, Vec<ListedUser>), String> {
+    if users.is_empty() {
+        return Err(empty.to_owned());
+    }
+    Ok((
+        format!("The {what} ({}) of this channel are", users.len()),
+        users,
+    ))
+}
+
+/// Which list `/mods` or `/vips` shows.
+#[derive(Clone, Copy)]
+enum Roles {
+    Mods,
+    Vips,
+}
+
+/// `/mods` and `/vips`: Helix for the broadcaster, IVR for everyone else.
+fn list_roles(app: &mut ChatterinoApp, ctx: &CommandContext, roles: Roles) -> String {
+    let Some(channel) = app.state.channel(&ctx.channel).filter(|c| !c.is_special()) else {
+        let text = match roles {
+            Roles::Mods => "The /mods command only works in Twitch Channels.",
+            Roles::Vips => "The /vips command only works in Twitch channels.",
+        };
+        app.add_system_message(&ctx.channel, text);
+        return String::new();
+    };
+    let broadcaster = channel.is_broadcaster() && app.account.is_some();
+    let room = channel.room_state.room_id.clone().unwrap_or_default();
+    let name = channel.name.clone();
+    let (helix, http) = (app.helix.clone(), app.services.http().clone());
+    let (what, empty) = match roles {
+        Roles::Mods => ("moderators", "This channel does not have any moderators."),
+        Roles::Vips => ("VIPs", "This channel does not have any VIPs."),
+    };
+    app.services
+        .spawn_user_list(ctx.channel.clone(), async move {
+            if broadcaster {
+                let result = match roles {
+                    Roles::Mods => helix.get_moderators(&room, 500).await,
+                    Roles::Vips => helix.get_channel_vips(&room).await,
+                };
+                return match result {
+                    Ok(users) => list_or(from_helix(users), what, empty),
+                    Err(error) => Err(match roles {
+                        Roles::Mods => format_mods_error(&error),
+                        Roles::Vips => format_vips_error(&error),
+                    }),
+                };
+            }
+            match ivr::get_mod_vip(&http, &name).await {
+                Ok(modvip) => {
+                    let users = match roles {
+                        Roles::Mods => modvip.mods,
+                        Roles::Vips => modvip.vips,
+                    };
+                    list_or(from_ivr(users), what, empty)
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "IVR modvip");
+                    Err(match roles {
+                        Roles::Mods => "Could not get moderators list!",
+                        Roles::Vips => "Could not get VIPs list!",
+                    }
+                    .to_owned())
+                }
+            }
+        });
+    String::new()
+}
+
+/// `/mods`.
+pub fn get_moderators(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+    list_roles(app, ctx, Roles::Mods)
+}
+
+/// `/vips`.
+pub fn get_vips(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+    list_roles(app, ctx, Roles::Vips)
+}
+
+/// `/founders [channel]`.
+pub fn get_founders(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+    if app
+        .state
+        .channel(&ctx.channel)
+        .is_none_or(|c| c.is_special())
+    {
+        app.add_system_message(
+            &ctx.channel,
+            "The /founders command only works in Twitch Channels",
+        );
+        return String::new();
+    }
+    let target = match ctx.words.get(1) {
+        Some(word) if !word.is_empty() => word.to_lowercase(),
+        _ => ctx.channel.clone(),
+    };
+    let http = app.services.http().clone();
+    app.services
+        .spawn_user_list(ctx.channel.clone(), async move {
+            match ivr::get_founders(&http, &target).await {
+                Ok(founders) => Ok((
+                    format!("The founders ({}) of {target} are", founders.len()),
+                    from_ivr(founders),
+                )),
+                Err(err) => {
+                    tracing::warn!(%err, "IVR founders");
+                    Err("Could not get founders list!".to_owned())
+                }
+            }
+        });
+    String::new()
+}
+
+/// `/logs <user> [channel]`: opens the user's logs in the browser.
+pub fn open_logs(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+    let Some(user) = ctx.words.get(1) else {
+        app.add_system_message(&ctx.channel, "Usage: /logs <user> [channel]");
+        return String::new();
+    };
+    let user = strip_user_name(user).to_owned();
+    let channel = match ctx.words.get(2) {
+        Some(channel) => strip_channel_name(channel).to_owned(),
+        None => ctx.channel.clone(),
+    };
+    let url = crate::user_card::logs_url(&app.settings.get(&keys::LOGS_URL), &channel, &user);
+    if webbrowser::open(&url).is_err() {
+        app.add_system_message(&ctx.channel, "Could not open URL.");
+    }
+    String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_say_how_many() {
+        let users = vec![("A".to_owned(), "a".to_owned())];
+        let (prefix, _) = list_or(users, "VIPs", "none").unwrap();
+        assert_eq!(prefix, "The VIPs (1) of this channel are");
+        assert_eq!(list_or(Vec::new(), "VIPs", "none"), Err("none".to_owned()));
+    }
+}
