@@ -247,6 +247,9 @@ pub struct Channel {
     pub personal_emotes: personal_emotes::SharedPersonalEmotes,
     /// The account's own Twitch emotes; every channel shares them.
     pub own_twitch_emotes: own_emotes::SharedOwnEmotes,
+    /// The channel's follower emotes, while the account follows it and
+    /// isn't subscribed (`TwitchChannel::localTwitchEmotes`).
+    pub follower_emotes: chatterino_providers::EmoteMap,
     /// The channel's cheermotes (`cheerEmoteSets_`).
     pub cheers: cheers::CheerSets,
     /// `stackBits`: one cheermote image with the total for a message.
@@ -327,6 +330,7 @@ impl Channel {
             ffz_badges: FfzChannelBadges::default(),
             personal_emotes: Default::default(),
             own_twitch_emotes: Default::default(),
+            follower_emotes: Default::default(),
             cheers: Default::default(),
             stack_bits: false,
             chatters: completion::ChatterSet::default(),

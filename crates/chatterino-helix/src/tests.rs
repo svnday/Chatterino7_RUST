@@ -745,3 +745,28 @@ async fn user_emotes_follow_pagination() {
     assert_eq!(seen[0].target, "/chat/emotes/user?user_id=me");
     assert_eq!(seen[1].target, "/chat/emotes/user?user_id=me&after=next");
 }
+
+#[tokio::test]
+async fn followed_channel_and_channel_emotes() {
+    let (helix, seen) = helix(Box::new(|req| {
+        let body = if req.target.starts_with("/channels/followed") {
+            if req.target.contains("broadcaster_id=1") {
+                r#"{"data":[{"broadcaster_id":"1","followed_at":"x"}],"pagination":{}}"#
+            } else {
+                r#"{"data":[],"pagination":{}}"#
+            }
+        } else {
+            r#"{"data":[{"id":"9","name":"fFollow","emote_type":"follower"},{"id":"8","name":"fSub","emote_type":"subscriptions"}]}"#
+        };
+        (200, body.to_owned())
+    }))
+    .await;
+    assert!(helix.get_followed_channel("me", "1").await.unwrap());
+    assert!(!helix.get_followed_channel("me", "2").await.unwrap());
+    let emotes = helix.get_channel_emotes("1").await.unwrap();
+    assert_eq!(emotes[0].emote_type, "follower");
+    assert_eq!(
+        seen.lock().unwrap()[2].target,
+        "/chat/emotes?broadcaster_id=1"
+    );
+}
