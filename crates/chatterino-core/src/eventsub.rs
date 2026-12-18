@@ -10,6 +10,7 @@
 //! subscriptions made in `TwitchChannel::refreshPubSub`.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use chatterino_helix::SubscriptionRequest;
 use chrono::{DateTime, Local, Utc};
@@ -768,7 +769,7 @@ impl Channel {
             .iter_mut()
             .find(|m| m.id.as_deref() == Some(id))
         {
-            msg.disabled = true;
+            Arc::make_mut(msg).disabled = true;
         }
     }
 
@@ -1050,7 +1051,7 @@ mod tests {
             Utc::now(),
             &ModerationOptions::default(),
         );
-        let texts: Vec<_> = channel.messages.iter().map(shown).collect();
+        let texts: Vec<_> = channel.messages.iter().map(|m| shown(m)).collect();
         assert_eq!(texts.len(), 2);
         assert!(
             texts[1].starts_with("ModGuy timed out WEEB123 for"),

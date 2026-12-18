@@ -14,7 +14,7 @@ const N: usize = 10_000;
 
 /// What one stored message may cost on average, its slot in the channel
 /// included.
-const BUDGET: isize = 1000;
+const BUDGET: isize = 600;
 
 #[test]
 fn bytes_per_message() {
@@ -42,10 +42,31 @@ fn bytes_per_message() {
         channel.push(sample_message(i));
     }
     let stored = (live_bytes() - before) / N as isize;
+
+    // A search popup's snapshot shares the channel's messages.
+    let before = live_bytes();
+    let start = std::time::Instant::now();
+    let snapshot: Vec<_> = channel.messages.iter().cloned().collect();
+    let shared = (live_bytes() - before) / N as isize;
+    let shared_time = start.elapsed();
+    drop(snapshot);
+    let before = live_bytes();
+    let start = std::time::Instant::now();
+    let copies: Vec<Message> = channel.messages.iter().map(|m| Message::clone(m)).collect();
+    let copied = (live_bytes() - before) / N as isize;
+    let copy_time = start.elapsed();
+    drop(copies);
+
     println!(
         "{stored} B per stored message; {alone} B alone ({} B inline, {words:.1} words, \
-         {text} B of text on average)",
+         {text} B of text on average)\n\
+         snapshot of {N}: shared {shared} B/message in {shared_time:?}, \
+         copied {copied} B/message in {copy_time:?}",
         size_of::<Message>()
+    );
+    assert!(
+        shared <= 16,
+        "snapshots should share messages, not copy them"
     );
     assert!(stored < BUDGET, "{stored} B per message is over {BUDGET} B");
 }

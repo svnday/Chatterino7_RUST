@@ -925,7 +925,11 @@ impl ChatView {
                         let msg = channel.messages.iter().find(|m| m.seq == seq);
                         let modifiers = ctx.ui.input(|i| i.modifiers);
                         actions.extend(username_right_click(
-                            &replies, can_reply, msg, user, modifiers,
+                            &replies,
+                            can_reply,
+                            msg.map(|m| &**m),
+                            user,
+                            modifiers,
                         ));
                     } else if let Some(ElementLink::UserWhisper(user)) = link {
                         actions.push(ChatAction::Whisper(user));

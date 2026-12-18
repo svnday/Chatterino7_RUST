@@ -4,6 +4,7 @@
 //! Ported from `widgets/helper/SearchPopup.cpp` and `Split::showSearch`.
 
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 use chatterino_core::{Channel, Message, search};
 use eframe::egui;
@@ -20,7 +21,7 @@ const VIEW_ID_BASE: u64 = u64::MAX / 4;
 pub struct Source<'a> {
     pub split: u64,
     pub channel: &'a str,
-    pub messages: Vec<&'a Message>,
+    pub messages: Vec<&'a Arc<Message>>,
 }
 
 struct Popup {
@@ -43,12 +44,13 @@ pub struct SearchPopups {
 }
 
 /// `SearchPopup::buildSnapshot`: one channel's messages as they are, or
-/// every channel's without duplicates, sorted by time.
-fn build_snapshot(sources: &[Source<'_>]) -> Vec<Message> {
+/// every channel's without duplicates, sorted by time. The messages are
+/// shared with their channels, not copied.
+fn build_snapshot(sources: &[Source<'_>]) -> Vec<Arc<Message>> {
     if let [source] = sources {
-        return source.messages.iter().map(|m| (*m).clone()).collect();
+        return source.messages.iter().map(|m| Arc::clone(m)).collect();
     }
-    let mut all: Vec<Message> = Vec::new();
+    let mut all: Vec<Arc<Message>> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for source in sources {
         for m in &source.messages {
@@ -63,7 +65,7 @@ fn build_snapshot(sources: &[Source<'_>]) -> Vec<Message> {
                 .into()
             });
             if seen.insert(key) {
-                all.push((*m).clone());
+                all.push(Arc::clone(m));
             }
         }
     }
@@ -81,10 +83,17 @@ impl SearchPopups {
         let names: Vec<String> = sources.iter().map(|s| s.channel.to_owned()).collect();
         let multi = sources.len() > 1;
         let mut snapshot = Channel::new(if multi { "multichannel" } else { first.channel });
-        for (seq, mut m) in build_snapshot(sources).into_iter().enumerate() {
-            // Positions are only unique within one channel.
-            m.seq = seq as u64;
-            snapshot.messages.push_back(m);
+        let messages = build_snapshot(sources);
+        if multi {
+            // Positions are only unique within one channel, so messages
+            // from several get new ones, which takes a copy.
+            for (seq, m) in messages.into_iter().enumerate() {
+                let mut m = Arc::unwrap_or_clone(m);
+                m.seq = seq as u64;
+                snapshot.messages.push_back(Arc::new(m));
+            }
+        } else {
+            snapshot.messages = messages.into();
         }
         let mut view = ChatView::default();
         view.search = Some(multi);
@@ -182,12 +191,12 @@ impl SearchPopups {
 mod tests {
     use super::*;
 
-    fn msg(channel: &str, id: &str, secs: i64) -> Message {
+    fn msg(channel: &str, id: &str, secs: i64) -> Arc<Message> {
         let mut m = Message::system(id);
         m.id = Some(id.to_owned().into());
         m.channel = channel.to_owned().into();
         m.time = chrono::DateTime::from_timestamp(secs, 0).unwrap().into();
-        m
+        Arc::new(m)
     }
 
     #[test]
@@ -212,7 +221,7 @@ mod tests {
         ];
         let ids: Vec<_> = build_snapshot(&sources)
             .into_iter()
-            .map(|m| m.id.unwrap().to_string())
+            .map(|m| m.id.clone().unwrap().to_string())
             .collect();
         assert_eq!(ids, ["1", "3", "2"]);
     }

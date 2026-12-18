@@ -10,6 +10,7 @@
 
 use chatterino_twitch::ChatMessage;
 use chrono::Local;
+use std::sync::Arc;
 
 use crate::message::{Message, MessageKind, Rgb};
 
@@ -30,15 +31,15 @@ pub enum Subscription {
 pub struct MessageThread {
     pub root_id: String,
     /// The root, kept even after it scrolls out of the channel.
-    pub root: Box<Message>,
+    pub root: Arc<Message>,
     pub subscription: Subscription,
 }
 
 impl MessageThread {
-    pub fn new(root: Message) -> Self {
+    pub fn new(root: Arc<Message>) -> Self {
         Self {
             root_id: root.id.clone().unwrap_or_default().to_string(),
-            root: Box::new(root),
+            root,
             subscription: Subscription::None,
         }
     }
@@ -361,17 +362,17 @@ mod tests {
             chat("@reply-parent-msg-id=r;reply-parent-user-login=bob :x!x@x PRIVMSG #c :hi");
 
         for (m, expected) in [(&mine, true), (&to_me, true), (&other, false)] {
-            let mut thread = MessageThread::new(root.clone());
+            let mut thread = MessageThread::new(root.clone().into());
             check_thread_subscription(opts, Some("me"), m, &mut thread);
             assert_eq!(thread.subscribed(), expected);
         }
 
-        let mut thread = MessageThread::new(root.clone());
+        let mut thread = MessageThread::new(root.clone().into());
         thread.mark_unsubscribed();
         check_thread_subscription(opts, Some("me"), &mine, &mut thread);
         assert!(thread.unsubscribed());
 
-        let mut thread = MessageThread::new(root);
+        let mut thread = MessageThread::new(root.into());
         let off = ReplyOptions {
             auto_sub_to_participated_threads: false,
             ..opts
