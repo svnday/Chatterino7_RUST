@@ -454,9 +454,7 @@ impl ChatWindow {
             let channel = self.session.state.channel(channel)?;
             Some((view.index.seq(index), view.index.message(channel, index)?))
         });
-        let selection = message
-            .as_ref()
-            .and_then(|(seq, _)| self.selected_items(split, *seq));
+        let selection = self.selected_items(split, index);
         let mut assets = Assets {
             on_action,
             on_layout: Some(on_layout),
@@ -683,9 +681,8 @@ impl ChatWindow {
                     )
                     .on_mouse_move(
                         cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                            if event.pressed_button == Some(gpui::MouseButton::Left) {
-                                this.selection_drag(id, event.position, cx);
-                            }
+                            let held = event.pressed_button == Some(gpui::MouseButton::Left);
+                            this.selection_drag(id, event.position, held, cx);
                         }),
                     )
                     .on_mouse_up(
@@ -783,6 +780,7 @@ impl Render for ChatWindow {
         self.style.pixels_per_point = window.scale_factor();
         self.focus_emote_picker(window, cx);
         self.forget_layouts();
+        self.resolve_selection();
         if std::mem::take(&mut self.focus_prompt) {
             self.focus_prompt(window, cx);
             self.focus_input = false;

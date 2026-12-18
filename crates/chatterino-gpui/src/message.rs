@@ -325,6 +325,7 @@ impl Row<'_, '_> {
                 _ => self.assets.channel,
             };
             let Some(image) = self.assets.badges.get(channel, &badge.name, &badge.version) else {
+                self.placeholder();
                 continue;
             };
             let image = image.clone();
@@ -332,6 +333,8 @@ impl Row<'_, '_> {
                 let tip = chatterino_session::badge_tooltip(&image.title, badge, msg);
                 let holder = self.image_box(loaded.clone(), size);
                 self.push_tip(holder, vec![(loaded, tip.into())]);
+            } else {
+                self.placeholder();
             }
         }
         for b in &msg.rare.external_badges {
@@ -347,6 +350,7 @@ impl Row<'_, '_> {
             _ => &badge.images,
         };
         let Some((loaded, size)) = self.image(images) else {
+            self.placeholder();
             return;
         };
         let mut holder = self.image_box(loaded.clone(), size);
@@ -599,6 +603,15 @@ impl Row<'_, '_> {
         self.push(line);
     }
 
+    /// Stands in for an image that can't be shown, taking no room: a
+    /// row has the same items whatever has loaded, so that places in it
+    /// stay put.
+    fn placeholder(&mut self) {
+        self.structural = true;
+        let gap = self.style.font_size * 0.28;
+        self.push(div().flex_none().w_0().h_0().ml(-gap));
+    }
+
     /// `LinebreakElement`: what follows starts a new line.
     fn line_break(&mut self) {
         self.structural = true;
@@ -686,12 +699,21 @@ impl Row<'_, '_> {
                 } else {
                     &cheer.tier.still
                 };
+                // The image says the whole cheer when copied, e.g.
+                // `Cheer100`; the amount after it nothing more.
+                if self.texts.is_some() {
+                    self.next_text = Some(format!("{}{}", cheer.tier.prefix, cheer.amount));
+                }
                 if let Some((loaded, size)) = self.image(&emote.images) {
                     let image = self.image_box(loaded, size);
                     self.push(image);
+                } else {
+                    self.placeholder();
                 }
                 let color = cheer.tier.color.map_or(color, rgb);
-                self.text(&cheer.amount.to_string(), color);
+                let amount = self.word_div(&cheer.amount.to_string(), color, false);
+                self.next_text = None;
+                self.push(amount);
             }
             Word::Mention(mention) => {
                 let color = match mention.color {

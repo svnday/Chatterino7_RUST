@@ -139,6 +139,10 @@ impl ChatWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The click that ends a drag selects and does nothing else.
+        if self.has_selection() && !matches!(action, ChatAction::Menu { .. }) {
+            return;
+        }
         match action {
             ChatAction::OpenLink(url) => open_url(&url),
             ChatAction::Mention(user) => {
