@@ -287,8 +287,7 @@ impl Channel {
         let space = self.limit.saturating_sub(self.messages.len());
         let skip = messages.len().saturating_sub(space);
         for mut msg in messages.into_iter().skip(skip).rev() {
-            self.prev_seq -= 1;
-            msg.seq = self.prev_seq;
+            msg.seq = crate::prev_seq();
             self.messages.push_front(msg.into());
         }
         self.structure_changed();
@@ -325,8 +324,7 @@ impl Channel {
                 .take(last_index + 1)
                 .position(|m| m.kind != MessageKind::System && msg.time < m.time);
             let mut msg = msg;
-            msg.seq = self.next_seq;
-            self.next_seq += 1;
+            msg.seq = crate::next_seq();
             match position {
                 Some(i) => {
                     self.messages.insert(i, msg.into());

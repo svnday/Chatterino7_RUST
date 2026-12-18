@@ -150,6 +150,22 @@ struct Decoded {
     frames: Vec<(ColorImage, Duration)>,
 }
 
+/// Images that ship with the app, by `resource:` URL (Qt's `:/` paths).
+pub const PLATFORM_TWITCH_18: &str = "resource:badges/platform-twitch-18.webp";
+pub const PLATFORM_TWITCH_36: &str = "resource:badges/platform-twitch-36.webp";
+
+fn builtin(url: &str) -> Option<&'static [u8]> {
+    match url {
+        PLATFORM_TWITCH_18 => Some(include_bytes!(
+            "../../../resources/badges/platform-twitch-18.webp"
+        )),
+        PLATFORM_TWITCH_36 => Some(include_bytes!(
+            "../../../resources/badges/platform-twitch-36.webp"
+        )),
+        _ => None,
+    }
+}
+
 pub struct ImageStore {
     runtime: Handle,
     client: reqwest::Client,
@@ -292,7 +308,11 @@ impl ImageStore {
         let ctx = self.ctx.clone();
         self.runtime.spawn(async move {
             let started = Instant::now();
-            let decoded = match cache.get(&client, &url).await {
+            let fetched = match builtin(&url) {
+                Some(bytes) => Ok((bytes.to_vec(), Source::Disk)),
+                None => cache.get(&client, &url).await,
+            };
+            let decoded = match fetched {
                 Ok((bytes, source)) => {
                     let len = bytes.len();
                     let download_ms = started.elapsed().as_millis();

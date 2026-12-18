@@ -173,8 +173,7 @@ impl Channel {
     /// Puts `message` in place of the one at `index`, with a new number
     /// so views lay it out again.
     pub(crate) fn replace_at(&mut self, index: usize, mut message: Message) {
-        message.seq = self.next_seq;
-        self.next_seq += 1;
+        message.seq = crate::next_seq();
         self.messages[index] = message.into();
         self.structure_changed();
     }

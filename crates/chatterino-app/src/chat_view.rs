@@ -26,6 +26,7 @@ use std::sync::Arc;
 
 use chatterino_core::highlights::Rgba;
 use chatterino_core::message_view::{self, MessageIndex, TextMeasure, ViewMemory};
+use chatterino_core::multi_channel::IndicatorMode;
 use chatterino_core::theme::{Rgba as ThemeRgba, Theme};
 use chatterino_core::threads::{self, Reply};
 use chatterino_core::{
@@ -527,6 +528,9 @@ pub struct ChatView {
     /// A reply thread popup's view (`ChannelView::Context::ReplyThread`):
     /// no reply context lines, reply buttons or reply menu entries.
     pub thread_view: bool,
+    /// Set while drawing a multi-channel split: its channel indicator
+    /// (`ChannelView::getMultiChannelInfo`).
+    pub multi: Option<IndicatorMode>,
     replies: ReplyViewOptions,
     badge_options: BadgeOptions,
     colors: Colors,
@@ -561,6 +565,7 @@ impl Default for ChatView {
             views: HashMap::new(),
             search: None,
             thread_view: false,
+            multi: None,
             replies: ReplyViewOptions::default(),
             badge_options: BadgeOptions::default(),
             menu: None,
@@ -613,7 +618,9 @@ impl ChatView {
     /// `ChannelView::canReplyToMessages`: not in reply thread or search
     /// popups, nor in `/whispers`, `/mentions` and other special channels.
     fn can_reply(&self, channel: &Channel) -> bool {
-        !self.thread_view && self.search.is_none() && !channel.is_special()
+        !self.thread_view
+            && self.search.is_none()
+            && (self.multi.is_some() || !channel.is_special())
     }
 
     pub fn set_theme(&mut self, theme: &Theme) {
@@ -660,6 +667,7 @@ impl ChatView {
     ) -> Vec<ChatAction> {
         let mut actions = Vec::new();
         let can_reply = self.can_reply(channel);
+        let is_multi = self.multi.is_some();
         let replies = self.replies;
         let menu = &mut self.menu;
         let colors = self.colors;
@@ -679,9 +687,14 @@ impl ChatView {
             .show_viewport(ui, |ui, viewport| {
                 let width = ui.available_width();
                 let ppp = ui.ctx().pixels_per_point();
+                // The indicator mode changes what's drawn.
+                let indicator = self.multi.map_or(0, |m| m as u64 + 1);
                 let key = (
                     (width * 4.0) as u32 ^ (((ppp * 100.0) as u32) << 20),
-                    images.generation.wrapping_add(badge_generation << 32),
+                    images
+                        .generation
+                        .wrapping_add(badge_generation << 32)
+                        .wrapping_add(indicator << 60),
                 );
                 let mut ctx = LayoutCtx {
                     ui,
@@ -690,11 +703,17 @@ impl ChatView {
                     badge_options: self.badge_options,
                     channel: &channel.name,
                     // Channel::shouldIgnoreHighlights
-                    ignore_highlights: self.search.is_none() && channel.is_special(),
+                    // (a multi-channel split asks its context channel).
+                    ignore_highlights: self.search.is_none()
+                        && self.multi.is_none()
+                        && channel.is_special(),
                     // ChannelView: MessageElementFlag::ChannelName
                     show_channel_name: self.search.unwrap_or(
                         channel.name == MENTIONS_CHANNEL || channel.name == AUTOMOD_CHANNEL,
-                    ),
+                    ) || self.multi == Some(IndicatorMode::ChannelName),
+                    // Every channel is on Twitch, so "if unselected" never
+                    // shows the badge.
+                    platform_badge: self.multi == Some(IndicatorMode::PlatformBadgeAlways),
                     color_usernames: self.color_usernames,
                     bold_usernames: self.bold_usernames,
                     // ChannelView::getFlags: no RepliedMessage in reply
@@ -920,20 +939,33 @@ impl ChatView {
                 if link.is_some() {
                     ctx.ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
+                // ChannelView::inferChannel: in a multi-channel split, the
+                // channel the hovered message is from.
+                let source_channel = || {
+                    is_multi
+                        .then(|| {
+                            hovered
+                                .and_then(|(seq, _)| channel.messages.iter().find(|m| m.seq == seq))
+                        })
+                        .flatten()
+                        .map(|m| m.channel.trim_start_matches('#').to_owned())
+                        .filter(|c| !c.is_empty())
+                        .unwrap_or_else(|| channel.name.clone())
+                };
                 if response.clicked() || response.middle_clicked() {
                     match link {
                         Some(ElementLink::Url(url)) => open_url(&url),
                         Some(ElementLink::UserInfo(user) | ElementLink::UserWhisper(user)) => {
                             actions.push(ChatAction::OpenUserCard {
                                 user,
-                                channel: channel.name.clone(),
+                                channel: source_channel(),
                             })
                         }
                         Some(ElementLink::AutoMod { allow, id }) => {
                             actions.push(ChatAction::AutoMod {
                                 allow,
                                 id,
-                                channel: channel.name.clone(),
+                                channel: source_channel(),
                             })
                         }
                         Some(ElementLink::ViewThread(root_id)) => {
@@ -1599,6 +1631,9 @@ struct LayoutCtx<'a> {
     channel: &'a str,
     ignore_highlights: bool,
     show_channel_name: bool,
+    /// `MessageElementFlag::PlatformBadgeAlways`: the Twitch badge where
+    /// the channel name would go.
+    platform_badge: bool,
     /// `colorUsernames` and `boldUsernames`, for mentions.
     color_usernames: bool,
     bold_usernames: bool,
@@ -1961,6 +1996,11 @@ impl LayoutCtx<'_> {
         // Disabled messages keep their colors; an overlay dims them.
         let text_color = colors.text;
 
+        // TextElement::addToContainer: the platform badge in place of the
+        // channel name element.
+        if self.platform_badge && msg.kind == MessageKind::Chat {
+            self.platform_badge(&mut lines);
+        }
         // MessageBuilder::appendChannelName, shown in /mentions.
         let own_channel_name = msg.words.iter().any(|w| matches!(w, Word::ChannelName(_)));
         if self.show_channel_name
@@ -2104,7 +2144,13 @@ impl LayoutCtx<'_> {
                 self.external_badge(lines, b, dim);
                 continue;
             }
-            let Some(image) = self.badges.get(self.channel, &badge.name, &badge.version) else {
+            // A multi-channel split's messages use their own channel's
+            // badges.
+            let channel = match msg.channel.trim_start_matches('#') {
+                from if self.channel.starts_with("/multi:") && !from.is_empty() => from,
+                _ => self.channel,
+            };
+            let Some(image) = self.badges.get(channel, &badge.name, &badge.version) else {
                 continue;
             };
             let image = image.clone();
@@ -2130,6 +2176,30 @@ impl LayoutCtx<'_> {
                 self.external_badge(lines, b, dim);
             }
         }
+    }
+
+    /// `getTwitchBadge`: the Twitch logo for multi-channel splits.
+    fn platform_badge(&mut self, lines: &mut Lines) {
+        let set = ImageSet::from_urls(
+            [
+                Some(crate::images::PLATFORM_TWITCH_18.to_owned()),
+                Some(crate::images::PLATFORM_TWITCH_36.to_owned()),
+                None,
+            ],
+            [18.0, 18.0],
+        );
+        let Some((url, size)) = self.image(&set) else {
+            return;
+        };
+        let item = Item::Image {
+            rect: Rect::NOTHING,
+            layers: vec![(url, size)],
+            tooltip: vec![(None, "Twitch".to_owned())],
+            dim: false,
+            background: None,
+            menu: Vec::new(),
+        };
+        lines.add(size, false, true, item, (String::new(), true));
     }
 
     /// `BadgeElement` (and `FfzBadgeElement`, `ModBadgeElement` with their
