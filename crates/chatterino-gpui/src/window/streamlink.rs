@@ -93,7 +93,7 @@ impl ChatWindow {
                     );
                 }
                 (
-                    "Chatterino - select stream quality",
+                    "Rusterino - select stream quality",
                     div().flex().flex_col().gap(px(8.0)).child(list).child(
                         div().flex().justify_end().child(
                             button("streamlink-cancel", "Cancel").on_click(
@@ -104,7 +104,7 @@ impl ChatWindow {
                 )
             }
             Popup::Error { url, output } => (
-                "Chatterino - streamlink error",
+                "Rusterino - streamlink error",
                 div()
                     .flex()
                     .flex_col()
@@ -131,7 +131,7 @@ impl ChatWindow {
                     .child(div().flex().justify_end().child(ok)),
             ),
             Popup::NotFound { use_custom_path } => (
-                "Chatterino - streamlink not found",
+                "Rusterino - streamlink not found",
                 div()
                     .flex()
                     .flex_col()

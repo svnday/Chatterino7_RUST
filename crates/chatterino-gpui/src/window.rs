@@ -631,6 +631,7 @@ impl Render for ChatWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.style.pixels_per_point = window.scale_factor();
         self.window_handle = Some(window.window_handle());
+        self.track_focused_split(window, cx);
         if std::mem::take(&mut self.focus_prompt) {
             self.focus_prompt(window, cx);
             self.focus_input = false;
@@ -684,6 +685,8 @@ impl Render for ChatWindow {
             .bg(theme_color(self.theme.splits.background))
             .relative()
             .capture_key_down(cx.listener(Self::hotkey_down))
+            .capture_action(cx.listener(Self::modal_send))
+            .capture_action(cx.listener(Self::modal_cancel))
             .child(self.tab_bar(cx))
             .child(body)
             .children(self.prompt_overlay(cx))

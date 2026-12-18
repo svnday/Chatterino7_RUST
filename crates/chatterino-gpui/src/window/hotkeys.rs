@@ -9,7 +9,7 @@ use chatterino_session::split_menu::{change_multichannel_context, split_channel_
 use chatterino_session::streamer_mode;
 use chatterino_settings::hotkeys::{Hotkey, Hotkeys};
 use chatterino_settings::keys;
-use gpui::{Context, FollowMode, KeyDownEvent, ListOffset, Window, point, px};
+use gpui::{Context, Focusable, FollowMode, KeyDownEvent, ListOffset, Window, point, px};
 
 use super::ChatWindow;
 use super::manage::PromptKind;
@@ -116,6 +116,63 @@ impl ChatWindow {
             self.window_action(action, cx);
         }
         cx.notify();
+    }
+
+    /// Enter in a focused input while a popup or the menu is open: the
+    /// input binds it, so it arrives as its action. Like Qt's modal
+    /// dialogs, the popup takes it: OK on the quality popup opens the
+    /// first (selected) quality.
+    pub(super) fn modal_send(
+        &mut self,
+        _: &crate::input::Send,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(popup) = self.streamlink_popups.first() {
+            if let chatterino_session::streamlink::Popup::Qualities { url, options } = popup
+                && let Some(quality) = options.first()
+            {
+                chatterino_session::streamlink::open_with_quality(
+                    &self.session.settings,
+                    url,
+                    quality,
+                );
+            }
+            self.streamlink_popups.remove(0);
+        } else if self.split_menu.is_none() {
+            return;
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Escape in a focused input closes the popup or the menu first.
+    pub(super) fn modal_cancel(
+        &mut self,
+        _: &crate::input::Cancel,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.streamlink_popups.is_empty() {
+            self.streamlink_popups.remove(0);
+        } else if self.split_menu.take().is_none() {
+            return;
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Keeps `focus_split` on the split whose input has the keys, so
+    /// split hotkeys and the header colors follow clicks.
+    pub(super) fn track_focused_split(&mut self, window: &Window, cx: &Context<Self>) {
+        let focused = self
+            .inputs
+            .iter()
+            .find(|(_, split)| split.input.focus_handle(cx).is_focused(window))
+            .map(|(id, _)| *id);
+        if focused.is_some() {
+            self.focus_split = focused;
+        }
     }
 
     /// The split hotkeys act on: the one typing goes to in the shown tab.

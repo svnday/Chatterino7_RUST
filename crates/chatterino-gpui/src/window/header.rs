@@ -99,6 +99,16 @@ impl ChatWindow {
                             this.open_prompt(PromptKind::ChangeChannel(split_id), cx);
                         }
                     }))
+                    // `SplitHeader::mousePressEvent`: a click focuses the
+                    // split.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.focus_split = Some(split_id);
+                            this.focus_input = true;
+                            cx.notify();
+                        }),
+                    )
                     // A right click opens the main menu.
                     .on_mouse_down(
                         MouseButton::Right,
