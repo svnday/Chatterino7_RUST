@@ -7,8 +7,10 @@ use std::time::Instant;
 
 use chatterino_core::commands::Execution;
 use chatterino_core::layout::{
-    Direction, Ids, Rect, ResizeHandle, Split, SplitId, SplitTree, Tab, Window, WindowLayout,
+    Direction, Ids, MultiSpec, Rect, ResizeHandle, Split, SplitId, SplitTree, Tab, Window,
+    WindowLayout,
 };
+use chatterino_core::multi_channel::{IndicatorMode, MultiChannel};
 use chatterino_core::paths::Paths;
 use chatterino_core::send::{SendLimiter, SendRefused, prepare_message};
 use chatterino_core::theme::{self, AutoReload, Theme, ThemeDescriptor, available_themes};
@@ -102,8 +104,15 @@ struct ChannelDialog {
     /// A new split is removed again if the dialog is cancelled.
     new_split: bool,
     text: String,
-    /// `twitch`, `whispers` or `mentions`: the dialog's channel types.
+    /// `twitch`, `whispers`, `mentions`, `live`, `automod` or `multi`.
     kind: &'static str,
+    /// The "Multi" page: channels, the one picked in the list, the
+    /// channel being typed, the indicator and the context to keep.
+    multi: Vec<String>,
+    multi_selected: Option<usize>,
+    multi_text: String,
+    indicator: IndicatorMode,
+    multi_active: usize,
     /// Frames the dialog has been shown. The field asks for focus for the
     /// first few: the window's first frame is an invisible sizing pass.
     frames: u8,
@@ -113,6 +122,8 @@ struct ChannelDialog {
 enum SplitAction {
     Close(SplitId),
     ChangeChannel(SplitId),
+    /// "Set Context" in a multi-channel split: the channel at this index.
+    SetContext(SplitId, usize),
     /// "Set filters…" (`Split::setFiltersDialog`).
     SetFilters(SplitId),
     /// "Search…" (`Split::showSearch(true)`).
@@ -307,6 +318,9 @@ pub struct ChatterinoApp {
     saved_layout: String,
     /// Each split's input box.
     inputs: HashMap<SplitId, SplitInput>,
+    /// Multi-channel splits' merged messages (chatterino7's
+    /// `MultiChannel`), by split.
+    multi: HashMap<SplitId, MultiChannel>,
     commands: Commands,
     /// `/emotes/favouriteEmotes`, written back to the settings store on save.
     favourite_emotes: Vec<String>,
@@ -481,6 +495,7 @@ impl ChatterinoApp {
             layout_path,
             saved_layout: String::new(),
             inputs: HashMap::new(),
+            multi: HashMap::new(),
             commands: commands::load(),
             user_data: settings_dir()
                 .map(|d| chatterino_core::user_data::UserDataStore::load(d.join("user-data.json")))
@@ -1033,6 +1048,11 @@ impl ChatterinoApp {
                     WindowAction::OpenTab(target) => self.open_tab_by(&target),
                     WindowAction::HistoryBack => self.select_history(false),
                     WindowAction::HistoryForward => self.select_history(true),
+                    WindowAction::ChangeMultichannelContext(arg) => {
+                        if let Some(id) = self.focused {
+                            self.change_multichannel_context(id, arg.as_deref());
+                        }
+                    }
                 }
             }
         }
@@ -1102,7 +1122,14 @@ impl ChatterinoApp {
             .flat_map(|w| &w.tabs)
             .flat_map(|t| t.splits.splits())
             .chain(self.split_drag.as_ref().map(|d| &d.split))
-            .filter_map(|s| s.twitch_channel().map(|c| Channel::new(c).name))
+            .flat_map(|s| {
+                // A multi-channel split joins each of its channels.
+                let multi = s.multi.iter().filter(|_| s.kind == "multi");
+                s.twitch_channel()
+                    .map(|c| Channel::new(c).name)
+                    .into_iter()
+                    .chain(multi.flat_map(|m| m.children.iter().cloned()))
+            })
             .collect();
         let mut i = 0;
         while i < self.state.channels.len() {
@@ -1157,14 +1184,25 @@ impl ChatterinoApp {
             Some("mentions") => "mentions",
             Some("automod") => "automod",
             Some("live") => "live",
+            Some("multi") => "multi",
             _ => "twitch",
         };
+        let spec = current
+            .and_then(|s| s.multi.clone())
+            .filter(|_| kind == "multi")
+            .unwrap_or_default();
+        let text = if kind == "multi" { String::new() } else { text };
         self.channel_dialog = Some(ChannelDialog {
             split,
             title,
             new_split,
             text,
             kind,
+            multi: spec.children,
+            multi_selected: None,
+            multi_text: String::new(),
+            indicator: spec.indicator,
+            multi_active: spec.active,
             frames: 0,
         });
     }
@@ -1298,6 +1336,11 @@ impl ChatterinoApp {
                     .on_hover_text(
                         "Shows when AutoMod catches a message in any channel you moderate.",
                     );
+                // chatterino7's "Multi" page.
+                ui.radio_value(&mut dialog.kind, "multi", "Multi");
+                if dialog.kind == "multi" {
+                    multi_channel_page(ui, dialog);
+                }
                 if dialog.frames < 3 && dialog.kind == "twitch" {
                     field.request_focus();
                     dialog.frames += 1;
@@ -1322,16 +1365,35 @@ impl ChatterinoApp {
         };
         let dialog = self.channel_dialog.take().expect("open");
         let name = dialog.text.trim().trim_start_matches('#').to_lowercase();
-        if ok && dialog.kind != "twitch" {
+        if ok && dialog.kind == "multi" {
+            let spec = MultiSpec {
+                children: dialog.multi,
+                indicator: dialog.indicator,
+                active: dialog.multi_active,
+            };
+            if let Some(split) = self.split_mut(dialog.split) {
+                *split = Split {
+                    filters: std::mem::take(&mut split.filters),
+                    moderation_mode: split.moderation_mode,
+                    check_spelling: split.check_spelling,
+                    flex_h: split.flex_h,
+                    flex_v: split.flex_v,
+                    ..Split::multi(split.id, spec)
+                };
+            }
+            self.sync_channels();
+        } else if ok && dialog.kind != "twitch" {
             if let Some(split) = self.split_mut(dialog.split) {
                 split.kind = dialog.kind.to_owned();
                 split.channel = String::new();
+                split.multi = None;
             }
             self.sync_channels();
         } else if ok && !name.is_empty() && !name.contains(char::is_whitespace) {
             if let Some(split) = self.split_mut(dialog.split) {
                 split.kind = "twitch".to_owned();
                 split.channel = name;
+                split.multi = None;
             }
             self.sync_channels();
         } else if dialog.new_split {
@@ -1721,12 +1783,81 @@ impl ChatterinoApp {
         self.find_split(split).and_then(split_channel_name)
     }
 
-    /// `ChannelView::setInputReply`: the split's box replies to the
-    /// message `id`, from the channel or a thread that keeps it.
-    fn set_input_reply(&mut self, split: SplitId, id: &str) {
-        let Some(name) = self.split_channel(split) else {
+    /// Keeps each multi-channel split's merged messages up to date with
+    /// its channels, and forgets those of closed splits.
+    fn sync_multi_channels(&mut self) {
+        let specs: Vec<(SplitId, MultiSpec)> = self
+            .layout
+            .windows
+            .iter()
+            .flat_map(|w| &w.tabs)
+            .flat_map(|t| t.splits.splits())
+            .filter(|s| s.kind == "multi")
+            .filter_map(|s| Some((s.id, s.multi.clone()?)))
+            .collect();
+        self.multi
+            .retain(|id, _| specs.iter().any(|(split, _)| split == id));
+        for (id, spec) in specs {
+            let multi = self
+                .multi
+                .entry(id)
+                .or_insert_with(|| MultiChannel::new(Vec::new(), spec.indicator, 0));
+            if multi.children != spec.children || multi.indicator != spec.indicator {
+                *multi = MultiChannel::new(spec.children.clone(), spec.indicator, spec.active);
+            }
+            multi.set_active(spec.active);
+            let state = &self.state;
+            multi.sync(|name| state.channel(name));
+        }
+    }
+
+    /// `changeMultichannelContext` and "Set Context": picks the channel a
+    /// multi-channel split sends to.
+    fn change_multichannel_context(&mut self, split: SplitId, arg: Option<&str>) {
+        let Some(spec) = self.split_mut(split).and_then(|s| s.multi.as_mut()) else {
             return;
         };
+        let mut multi = MultiChannel::new(spec.children.clone(), spec.indicator, spec.active);
+        match multi.change_context(arg) {
+            Ok(()) => spec.active = multi.active_index(),
+            Err(err) => tracing::warn!(%err, "changeMultichannelContext"),
+        }
+    }
+
+    /// The channel a message action in a split is about: in a
+    /// multi-channel split, the channel holding message `id`
+    /// (`ChannelView::inferChannel`).
+    fn split_channel_with(&self, split: SplitId, id: &str) -> Option<String> {
+        let multi = self.find_split(split).and_then(|s| s.multi.as_ref());
+        if let Some(multi) =
+            multi.filter(|_| self.find_split(split).is_some_and(|s| s.kind == "multi"))
+        {
+            let has = |name: &&String| {
+                self.state.channel(name).is_some_and(|c| {
+                    c.threads.contains_key(id)
+                        || c.messages.iter().any(|m| m.id.as_deref() == Some(id))
+                })
+            };
+            if let Some(found) = multi.children.iter().find(has) {
+                return Some(found.clone());
+            }
+        }
+        self.split_channel(split)
+    }
+
+    /// `ChannelView::setInputReply`: the split's box replies to the
+    /// message `id`, from the channel or a thread that keeps it. In a
+    /// multi-channel split the message's channel becomes the context, so
+    /// the reply goes where its parent is.
+    fn set_input_reply(&mut self, split: SplitId, id: &str) {
+        let Some(name) = self.split_channel_with(split, id) else {
+            return;
+        };
+        if let Some(spec) = self.split_mut(split).and_then(|s| s.multi.as_mut())
+            && let Some(index) = spec.children.iter().position(|c| *c == name)
+        {
+            spec.active = index;
+        }
         let Some(channel) = self.state.channel(&name) else {
             return;
         };
@@ -1775,7 +1906,7 @@ impl ChatterinoApp {
 
     /// `ChannelView::showReplyThreadPopup`.
     fn show_reply_thread_popup(&mut self, split: SplitId, root_id: &str) {
-        let Some(name) = self.split_channel(split) else {
+        let Some(name) = self.split_channel_with(split, root_id) else {
             return;
         };
         let Some(channel) = self.state.channel(&name) else {
@@ -2036,6 +2167,7 @@ impl ChatterinoApp {
             Vec::new()
         };
 
+        self.sync_multi_channels();
         let mut actions = Vec::new();
         for (id, r) in &placement.splits {
             if let Some(action) = self.split_ui(ui, *id, to_egui(*r)) {
@@ -2161,6 +2293,9 @@ impl ChatterinoApp {
                 SplitAction::Close(id) => self.close_split(id),
                 SplitAction::ChangeChannel(id) => {
                     self.open_channel_dialog(id, "Change channel", false)
+                }
+                SplitAction::SetContext(id, index) => {
+                    self.change_multichannel_context(id, Some(&index.to_string()));
                 }
                 SplitAction::Search(id) => self.show_search(Some(id)),
                 SplitAction::ChatterList(id) => self.open_chatter_list(id),
@@ -2338,6 +2473,24 @@ impl ChatterinoApp {
                 action = Some(SplitAction::ChangeChannel(id));
                 ui.close();
             }
+            // SplitInput's "Set Context" menu for multi-channel splits.
+            if let Some(multi) = split
+                .multi
+                .as_ref()
+                .filter(|m| split.kind == "multi" && !m.children.is_empty())
+            {
+                ui.menu_button("Set Context", |ui| {
+                    for (i, child) in multi.children.iter().enumerate() {
+                        if ui
+                            .radio(multi.active == i, format!("{child} (Twitch)"))
+                            .clicked()
+                        {
+                            action = Some(SplitAction::SetContext(id, i));
+                            ui.close();
+                        }
+                    }
+                });
+            }
             if let Some(channel) = split.twitch_channel() {
                 let channel = Channel::new(channel).name;
                 let muted = self.settings.get(&keys::MUTED_CHANNELS);
@@ -2409,6 +2562,9 @@ impl ChatterinoApp {
         );
         let hint = if name.starts_with('/') {
             String::new()
+        } else if split.kind == "multi" {
+            // Split::updateInputPlaceholder
+            format!("Send message in {name}...")
         } else if self.account.is_some() {
             format!("Send message to #{name}")
         } else {
@@ -2447,7 +2603,14 @@ impl ChatterinoApp {
             egui::pos2(rect.min.x, body_top),
             egui::pos2(rect.max.x, rect.max.y - input_height),
         );
-        if let Some(channel) = self.state.channel(&name) {
+        let merged = (split.kind == "multi")
+            .then(|| self.multi.get(&id))
+            .flatten();
+        let shown = match merged {
+            Some(multi) => Some(&multi.channel),
+            None => self.state.channel(&name),
+        };
+        if let Some(channel) = shown {
             let mut chat_ui = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(chat_rect)
@@ -2458,7 +2621,15 @@ impl ChatterinoApp {
             let records = &self.filter_records;
             let exclude_self = self.settings.get(&keys::EXCLUDE_USER_MESSAGES_FROM_FILTER);
             let me = self.account.as_ref().map(|a| a.login.clone());
-            let live = channel.live.status.live;
+            // A multi-channel split filters with its context channel's
+            // live status.
+            let live = self
+                .state
+                .channel(&name)
+                .unwrap_or(channel)
+                .live
+                .status
+                .live;
             let include = |m: &chatterino_core::Message| {
                 passes_split_filters(
                     records,
@@ -2479,6 +2650,7 @@ impl ChatterinoApp {
             };
             let filter: Option<crate::chat_view::MessageFilter<'_>> =
                 (!split.filters.is_empty()).then_some((&include, generation));
+            self.chat_view.multi = merged.map(|m| m.indicator);
             let chat_actions = self.chat_view.show(
                 &mut chat_ui,
                 id,
@@ -2488,6 +2660,7 @@ impl ChatterinoApp {
                 self.emotes.badge_generation,
                 filter,
             );
+            self.chat_view.multi = None;
             if let Some(chat) = chat_actions.into_iter().next() {
                 action = Some(SplitAction::Chat(id, chat));
             }
@@ -3256,9 +3429,104 @@ fn toggle_muted_channel(muted: &mut Vec<String>, channel: &str) {
     }
 }
 
-/// The channel a split shows messages from.
+/// `SelectChannelDialog`'s "Multi" page: the channels in one split, in
+/// order, and how messages show where they're from.
+fn multi_channel_page(ui: &mut egui::Ui, dialog: &mut ChannelDialog) {
+    ui.indent("multi-page", |ui| {
+        ui.set_max_width(260.0);
+        ui.label(
+            "Show multiple channels in one split. From the input box, you can select an \
+             active/context channel to send messages in.",
+        );
+        let mut add = false;
+        ui.horizontal(|ui| {
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut dialog.multi_text)
+                    .hint_text("channel name")
+                    .desired_width(150.0),
+            );
+            if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                add = true;
+                field.request_focus();
+            }
+            add |= ui.button("Add").clicked();
+            if ui
+                .add_enabled(dialog.multi_selected.is_some(), egui::Button::new("Remove"))
+                .clicked()
+                && let Some(i) = dialog.multi_selected.take()
+                && i < dialog.multi.len()
+            {
+                dialog.multi.remove(i);
+            }
+        });
+        let name = dialog
+            .multi_text
+            .trim()
+            .trim_start_matches('#')
+            .to_lowercase();
+        if add && !name.is_empty() && !name.contains(char::is_whitespace) {
+            dialog.multi.push(name);
+            dialog.multi_text.clear();
+        }
+        // The list can be reordered (InternalMove in the C++ list).
+        let mut swap = None;
+        let count = dialog.multi.len();
+        for (i, child) in dialog.multi.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if ui
+                    .selectable_label(
+                        dialog.multi_selected == Some(i),
+                        format!("{child} (Twitch)"),
+                    )
+                    .clicked()
+                {
+                    dialog.multi_selected = Some(i);
+                }
+                if ui
+                    .add_enabled(i > 0, egui::Button::new("↑").small())
+                    .clicked()
+                {
+                    swap = Some((i - 1, i));
+                }
+                if ui
+                    .add_enabled(i + 1 < count, egui::Button::new("↓").small())
+                    .clicked()
+                {
+                    swap = Some((i, i + 1));
+                }
+            });
+        }
+        if let Some((a, b)) = swap {
+            dialog.multi.swap(a, b);
+            dialog.multi_selected = match dialog.multi_selected {
+                Some(i) if i == a => Some(b),
+                Some(i) if i == b => Some(a),
+                other => other,
+            };
+        }
+        ui.label("Channel indicator:");
+        egui::ComboBox::from_id_salt("multi-indicator")
+            .selected_text(dialog.indicator.label())
+            .show_ui(ui, |ui| {
+                for mode in IndicatorMode::ALL {
+                    ui.selectable_value(&mut dialog.indicator, mode, mode.label());
+                }
+            });
+    });
+}
+
+/// The channel a split shows messages from; for a multi-channel split,
+/// its context channel (`Split::getSelectedChannel`).
 fn split_channel_name(split: &Split) -> Option<String> {
     match split.kind.as_str() {
+        "multi" => split
+            .multi
+            .as_ref()
+            .and_then(|m| {
+                m.children
+                    .get(m.active.min(m.children.len().saturating_sub(1)))
+            })
+            .cloned(),
         "mentions" => Some(MENTIONS_CHANNEL.to_owned()),
         "automod" => Some(AUTOMOD_CHANNEL.to_owned()),
         "live" => Some(LIVE_CHANNEL.to_owned()),

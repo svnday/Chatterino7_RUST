@@ -1,0 +1,378 @@
+//! chatterino7's multi-channel split (`util/MultiChannel.cpp`): one split
+//! that shows several channels' messages merged, and sends to the one
+//! picked as its context.
+//!
+//! The C++ `MultiChannel` reposts every message its children add. Here a
+//! [`MultiChannel`] keeps its own [`Channel`] holding the children's
+//! `Arc<Message>`s (no copies) and catches up from their [`MessageLog`]s
+//! when [`MultiChannel::sync`] runs: new messages are appended, and any
+//! other change (history, timeouts, deletions) merges the children again.
+//! Message numbers are unique across channels, so views keep their cached
+//! layouts through a merge.
+
+use std::sync::Arc;
+
+use crate::{Channel, Message, MessageLog};
+
+/// How a multi-channel split marks where a message is from
+/// (`MultiChannelIndicatorMode`). Stored by its C++ enum name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IndicatorMode {
+    None,
+    /// A platform badge on messages from another platform than the
+    /// context channel's. Every channel here is on Twitch, so it shows
+    /// nothing.
+    #[default]
+    PlatformBadgeIfUnselected,
+    /// A platform badge on every message.
+    PlatformBadgeAlways,
+    /// `#channel` in front of every message.
+    ChannelName,
+}
+
+impl IndicatorMode {
+    pub const ALL: [Self; 4] = [
+        Self::None,
+        Self::PlatformBadgeIfUnselected,
+        Self::PlatformBadgeAlways,
+        Self::ChannelName,
+    ];
+
+    /// The name saved in `window-layout.json` (`qmagicenum::enumName`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::PlatformBadgeIfUnselected => "PlatformBadgeIfUnselected",
+            Self::PlatformBadgeAlways => "PlatformBadgeAlways",
+            Self::ChannelName => "ChannelName",
+        }
+    }
+
+    /// Reads a saved name; unknown ones fall back to the default, like
+    /// `SplitDescriptor::loadFromJSON`.
+    pub fn from_name(name: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|m| m.name() == name)
+            .unwrap_or_default()
+    }
+
+    /// The label in the channel dialog (`SelectChannelDialog`).
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::PlatformBadgeIfUnselected => "Platform badge if unselected",
+            Self::PlatformBadgeAlways => "Platform badge",
+            Self::ChannelName => "Channel name",
+        }
+    }
+}
+
+/// `makeChannelName`: the children's names without duplicates, sorted
+/// ignoring case, joined by `,` (`, ` for display).
+pub fn channel_name<'a>(children: impl IntoIterator<Item = &'a str>, space: bool) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for name in children {
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            names.push(name);
+        }
+    }
+    if names.is_empty() {
+        return "Multichannel[empty]".to_owned();
+    }
+    names.sort_by_key(|n| n.to_lowercase());
+    names.join(if space { ", " } else { "," })
+}
+
+/// The name of the channel a multi-channel split's messages live in. It
+/// starts with `/` like the other channels that aren't joined.
+pub fn merged_name(children: &[String]) -> String {
+    format!(
+        "/multi:{}",
+        channel_name(children.iter().map(String::as_str), false)
+    )
+}
+
+/// One multi-channel split's merged messages and context channel.
+#[derive(Debug)]
+pub struct MultiChannel {
+    /// The channels, lowercase without `#`, in the order picked.
+    pub children: Vec<String>,
+    pub indicator: IndicatorMode,
+    active: usize,
+    /// The merged messages. Its name is [`merged_name`].
+    pub channel: Channel,
+    /// Each child's message log at the last sync.
+    seen: Vec<Option<MessageLog>>,
+}
+
+impl MultiChannel {
+    pub fn new(children: Vec<String>, indicator: IndicatorMode, active: usize) -> Self {
+        let children: Vec<String> = children
+            .iter()
+            .map(|c| Channel::new(c).name)
+            .filter(|c| !c.is_empty())
+            .collect();
+        let mut channel = Channel::new("");
+        channel.name = merged_name(&children);
+        let mut multi = Self {
+            seen: vec![None; children.len()],
+            children,
+            indicator,
+            active: 0,
+            channel,
+        };
+        multi.set_active(active);
+        multi
+    }
+
+    /// `getDisplayName`: the children, `a, b, c`; `empty` without any.
+    pub fn display_name(&self) -> String {
+        if self.children.is_empty() {
+            return "empty".to_owned();
+        }
+        channel_name(self.children.iter().map(String::as_str), true)
+    }
+
+    /// The context channel's index (`activeChannelIndex`).
+    pub fn active_index(&self) -> usize {
+        self.active
+    }
+
+    /// The context channel: where messages are sent and whose room modes
+    /// and live status the header shows (`activeChannel`).
+    pub fn active(&self) -> Option<&str> {
+        self.children.get(self.active).map(String::as_str)
+    }
+
+    /// `setActiveChannelIndex`, kept inside the list.
+    pub fn set_active(&mut self, index: usize) {
+        self.active = index.min(self.children.len().saturating_sub(1));
+    }
+
+    /// The `changeMultichannelContext` hotkey: `next`, `prev` or an index.
+    /// Returns an error to show, like the C++ action.
+    pub fn change_context(&mut self, arg: Option<&str>) -> Result<(), String> {
+        let Some(arg) = arg else {
+            return Err("Expected at least one argument".to_owned());
+        };
+        let len = self.children.len();
+        if len == 0 {
+            return Ok(());
+        }
+        let next = match arg {
+            "next" => (self.active + 1) % len,
+            "prev" => (self.active + len - 1) % len,
+            n => n
+                .parse::<usize>()
+                .map_err(|_| "Failed to parse argument as integer".to_owned())?,
+        };
+        self.set_active(next);
+        Ok(())
+    }
+
+    /// `ChannelView::inferChannel`: the child a message is from, the
+    /// context channel first, falling back to the context channel.
+    pub fn channel_of(&self, msg: &Message) -> Option<&str> {
+        let from = msg.channel.trim_start_matches('#');
+        if let Some(active) = self.active()
+            && active.eq_ignore_ascii_case(from)
+        {
+            return Some(active);
+        }
+        self.children
+            .iter()
+            .find(|c| c.eq_ignore_ascii_case(from))
+            .map(String::as_str)
+            .or_else(|| self.active())
+    }
+
+    /// Catches up with the children. `lookup` finds a joined channel.
+    pub fn sync<'a>(&mut self, lookup: impl Fn(&str) -> Option<&'a Channel>) {
+        let children: Vec<Option<&Channel>> = self.children.iter().map(|c| lookup(c)).collect();
+        let mut appended: Vec<Arc<Message>> = Vec::new();
+        let mut remerge = false;
+        for (child, seen) in children.iter().zip(&self.seen) {
+            let log = child.map(|c| c.message_log());
+            match (seen, log, child) {
+                (None, None, _) => {}
+                (Some(seen), Some(log), Some(child))
+                    if seen.channel == log.channel && seen.structure == log.structure =>
+                {
+                    let new = (log.pushed - seen.pushed) as usize;
+                    if new > child.messages.len() {
+                        remerge = true;
+                    } else {
+                        appended
+                            .extend(child.messages.range(child.messages.len() - new..).cloned());
+                    }
+                }
+                _ => remerge = true,
+            }
+        }
+        if remerge {
+            // Cheap: only the pointers are copied.
+            let sources: Vec<Vec<Arc<Message>>> = children
+                .iter()
+                .flatten()
+                .map(|c| c.messages.iter().cloned().collect())
+                .collect();
+            let sources: Vec<&[Arc<Message>]> = sources.iter().map(Vec::as_slice).collect();
+            let merged = merge_newest(&sources, self.channel.limit());
+            self.channel.set_shared(merged);
+        } else if !appended.is_empty() {
+            // Messages that arrived in the same frame go in time order.
+            appended.sort_by_key(|m| m.time);
+            for msg in appended {
+                self.channel.push_shared(msg);
+            }
+        }
+        self.seen = children
+            .iter()
+            .map(|c| c.map(Channel::message_log))
+            .collect();
+    }
+}
+
+/// `Channel::mergeFrom`: takes the newest message of all sources until
+/// `limit` are taken, and returns them oldest first. Ties go to the
+/// earlier source.
+fn merge_newest(sources: &[&[Arc<Message>]], limit: usize) -> Vec<Arc<Message>> {
+    let mut ends: Vec<usize> = sources.iter().map(|s| s.len()).collect();
+    let mut out = Vec::new();
+    while out.len() < limit {
+        let mut best: Option<usize> = None;
+        for (i, src) in sources.iter().enumerate() {
+            if ends[i] == 0 {
+                continue;
+            }
+            let time = src[ends[i] - 1].time;
+            if best.is_none_or(|b| time > sources[b][ends[b] - 1].time) {
+                best = Some(i);
+            }
+        }
+        let Some(i) = best else {
+            break;
+        };
+        ends[i] -= 1;
+        out.push(sources[i][ends[i]].clone());
+    }
+    out.reverse();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::{Duration, Local};
+
+    use super::*;
+
+    fn msg(channel: &str, text: &str, secs: i64) -> Message {
+        let mut m = Message::system(text);
+        m.channel = crate::intern::str(channel);
+        m.time = Local::now() - Duration::seconds(100 - secs);
+        m
+    }
+
+    fn texts(c: &Channel) -> Vec<String> {
+        c.messages.iter().map(|m| m.text.to_string()).collect()
+    }
+
+    #[test]
+    fn names_like_make_channel_name() {
+        assert_eq!(channel_name(["b", "A", "a"], false), "A,b");
+        assert_eq!(channel_name(["forsen", "Pajlada"], true), "forsen, Pajlada");
+        assert_eq!(channel_name([], true), "Multichannel[empty]");
+        let multi = MultiChannel::new(vec![], IndicatorMode::None, 3);
+        assert_eq!(multi.display_name(), "empty");
+        assert_eq!(multi.active(), None);
+    }
+
+    #[test]
+    fn merges_children_by_time_then_follows_them() {
+        let mut a = Channel::new("a");
+        let mut b = Channel::new("b");
+        a.push(msg("a", "a1", 1));
+        b.push(msg("b", "b2", 2));
+        a.push(msg("a", "a3", 3));
+        let mut multi =
+            MultiChannel::new(vec!["a".into(), "B".into()], IndicatorMode::default(), 0);
+        multi.sync(|n| [&a, &b].into_iter().find(|c| c.name == n));
+        assert_eq!(texts(&multi.channel), ["a1", "b2", "a3"]);
+        // Shared, not copied.
+        assert!(Arc::ptr_eq(&multi.channel.messages[0], &a.messages[0]));
+
+        b.push(msg("b", "b4", 4));
+        a.push(msg("a", "a5", 5));
+        let log = multi.channel.message_log();
+        multi.sync(|n| [&a, &b].into_iter().find(|c| c.name == n));
+        assert_eq!(texts(&multi.channel), ["a1", "b2", "a3", "b4", "a5"]);
+        assert_eq!(
+            multi.channel.message_log().structure,
+            log.structure,
+            "appended only"
+        );
+
+        // A deletion in a child merges again and keeps the numbers.
+        let seqs: Vec<u64> = multi.channel.messages.iter().map(|m| m.seq).collect();
+        Arc::make_mut(&mut b.messages[0]).deleted = true;
+        b.structure_changed();
+        multi.sync(|n| [&a, &b].into_iter().find(|c| c.name == n));
+        assert!(multi.channel.messages[1].deleted);
+        let after: Vec<u64> = multi.channel.messages.iter().map(|m| m.seq).collect();
+        assert_eq!(seqs, after);
+    }
+
+    #[test]
+    fn merging_keeps_the_newest_up_to_the_limit() {
+        let a: Vec<Arc<Message>> = (0..5)
+            .map(|i| Arc::new(msg("a", &format!("a{i}"), i * 2)))
+            .collect();
+        let b: Vec<Arc<Message>> = (0..5)
+            .map(|i| Arc::new(msg("b", &format!("b{i}"), i * 2 + 1)))
+            .collect();
+        let merged = merge_newest(&[&a, &b], 4);
+        let texts: Vec<&str> = merged.iter().map(|m| &*m.text).collect();
+        assert_eq!(texts, ["a3", "b3", "a4", "b4"]);
+    }
+
+    #[test]
+    fn context_follows_hotkey_arguments() {
+        let mut multi = MultiChannel::new(
+            vec!["a".into(), "b".into(), "c".into()],
+            IndicatorMode::ChannelName,
+            1,
+        );
+        assert_eq!(multi.active(), Some("b"));
+        multi.change_context(Some("next")).unwrap();
+        multi.change_context(Some("next")).unwrap();
+        assert_eq!(multi.active(), Some("a"));
+        multi.change_context(Some("prev")).unwrap();
+        assert_eq!(multi.active(), Some("c"));
+        multi.change_context(Some("1")).unwrap();
+        assert_eq!(multi.active(), Some("b"));
+        multi.change_context(Some("9")).unwrap();
+        assert_eq!(multi.active(), Some("c"), "kept in the list");
+        assert!(multi.change_context(Some("x")).is_err());
+        assert!(multi.change_context(None).is_err());
+    }
+
+    #[test]
+    fn infers_the_channel_of_a_message() {
+        let multi = MultiChannel::new(vec!["a".into(), "b".into()], IndicatorMode::None, 0);
+        assert_eq!(multi.channel_of(&msg("b", "x", 0)), Some("b"));
+        assert_eq!(multi.channel_of(&msg("#B", "x", 0)), Some("b"));
+        assert_eq!(multi.channel_of(&msg("zzz", "x", 0)), Some("a"));
+    }
+
+    #[test]
+    fn indicator_names_round_trip() {
+        for mode in IndicatorMode::ALL {
+            assert_eq!(IndicatorMode::from_name(mode.name()), mode);
+        }
+        assert_eq!(
+            IndicatorMode::from_name("bogus"),
+            IndicatorMode::PlatformBadgeIfUnselected
+        );
+    }
+}

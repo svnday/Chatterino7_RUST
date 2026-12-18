@@ -12,6 +12,8 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::multi_channel::{self, IndicatorMode};
+
 /// Identifies a split while the app runs. Not saved.
 pub type SplitId = u64;
 
@@ -19,10 +21,12 @@ pub type SplitId = u64;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Split {
     pub id: SplitId,
-    /// `twitch`, `mentions`, `watching`, `whispers`, `live`, `automod`
-    /// or `misc`; empty for a split with no channel yet.
+    /// `twitch`, `mentions`, `watching`, `whispers`, `live`, `automod`,
+    /// `multi` or `misc`; empty for a split with no channel yet.
     pub kind: String,
     pub channel: String,
+    /// A `multi` split's channels (chatterino7's `MultiChannel`).
+    pub multi: Option<MultiSpec>,
     pub moderation_mode: bool,
     pub filters: Vec<String>,
     pub check_spelling: Option<bool>,
@@ -40,6 +44,7 @@ impl Split {
                 "twitch".to_owned()
             },
             channel: channel.to_owned(),
+            multi: None,
             moderation_mode: false,
             filters: Vec::new(),
             check_spelling: None,
@@ -48,10 +53,31 @@ impl Split {
         }
     }
 
+    /// A multi-channel split (`SplitDescriptor` with type `multi`).
+    pub fn multi(id: SplitId, spec: MultiSpec) -> Self {
+        let mut split = Self::twitch(id, "");
+        split.kind = "multi".to_owned();
+        split.channel =
+            multi_channel::channel_name(spec.children.iter().map(String::as_str), false);
+        split.multi = Some(spec);
+        split
+    }
+
     /// The Twitch channel this split shows, if it shows one.
     pub fn twitch_channel(&self) -> Option<&str> {
         (self.kind == "twitch" && !self.channel.is_empty()).then_some(self.channel.as_str())
     }
+}
+
+/// What a multi-channel split shows: `children`, `indicatorMode` and
+/// `activeIndex` in its `data`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MultiSpec {
+    /// Twitch channels, lowercase, in the order picked. Kick children of a
+    /// chatterino7 layout are dropped: Kick isn't supported.
+    pub children: Vec<String>,
+    pub indicator: IndicatorMode,
+    pub active: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -174,10 +200,17 @@ impl SplitTree {
 
     /// `refreshTabTitle`: the channel names, or "empty".
     pub fn title(&self) -> String {
-        let names: Vec<&str> = self
+        // A multi-channel split's `getLocalizedName` is `a, b`.
+        let names: Vec<String> = self
             .splits()
             .iter()
-            .map(|s| s.channel.as_str())
+            .map(|s| match &s.multi {
+                Some(m) if s.kind == "multi" && m.children.is_empty() => "empty".to_owned(),
+                Some(m) if s.kind == "multi" => {
+                    multi_channel::channel_name(m.children.iter().map(String::as_str), true)
+                }
+                _ => s.channel.clone(),
+            })
             .filter(|c| !c.is_empty())
             .collect();
         if names.is_empty() {
@@ -766,10 +799,13 @@ fn parse_split(obj: &Map<String, Value>, ids: &mut Ids) -> Split {
     } else {
         data_str("name")
     };
+    let kind = data_str("type");
+    let multi = (kind == "multi").then(|| parse_multi(data));
     Split {
         id: ids.next_id(),
-        kind: data_str("type"),
+        kind,
         channel,
+        multi,
         moderation_mode: obj
             .get("moderationMode")
             .and_then(Value::as_bool)
@@ -786,6 +822,32 @@ fn parse_split(obj: &Map<String, Value>, ids: &mut Ids) -> Split {
         check_spelling: obj.get("checkSpelling").and_then(Value::as_bool),
         flex_h: flex(obj, "flexh"),
         flex_v: flex(obj, "flexv"),
+    }
+}
+
+/// `SplitDescriptor::loadFromJSON`'s `multi` part.
+fn parse_multi(data: Option<&Map<String, Value>>) -> MultiSpec {
+    let get = |k: &str| data.and_then(|d| d.get(k));
+    let children = get("children")
+        .and_then(Value::as_array)
+        .map(|children| {
+            children
+                .iter()
+                .filter(|c| c.get("platform").and_then(Value::as_str) == Some("Twitch"))
+                .filter_map(|c| c.get("channel").and_then(Value::as_str))
+                .map(|c| c.trim().trim_start_matches('#').to_lowercase())
+                .filter(|c| !c.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    MultiSpec {
+        children,
+        indicator: IndicatorMode::from_name(
+            get("indicatorMode")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        ),
+        active: get("activeIndex").and_then(Value::as_u64).unwrap_or(0) as usize,
     }
 }
 
@@ -851,6 +913,16 @@ fn encode_split(s: &Split) -> Value {
     data.insert("type".into(), json!(s.kind));
     if !s.channel.is_empty() {
         data.insert("name".into(), json!(s.channel));
+    }
+    if let Some(multi) = s.multi.as_ref().filter(|_| s.kind == "multi") {
+        let children: Vec<Value> = multi
+            .children
+            .iter()
+            .map(|c| json!({"platform": "Twitch", "channel": c}))
+            .collect();
+        data.insert("children".into(), json!(children));
+        data.insert("indicatorMode".into(), json!(multi.indicator.name()));
+        data.insert("activeIndex".into(), json!(multi.active));
     }
     let mut obj = Map::new();
     obj.insert("type".into(), json!("split"));
@@ -1005,6 +1077,31 @@ mod tests {
             l
         };
         assert_eq!(strip(&again), strip(&layout));
+    }
+
+    #[test]
+    fn multi_channel_splits_round_trip() {
+        // A chatterino7 multi split with a Kick child.
+        let text = r#"{"windows":[{"type":"main","tabs":[{"splits2":{"type":"split","moderationMode":false,"data":{"type":"multi","name":"a,b","children":[{"platform":"Twitch","channel":"B"},{"platform":"Kick","channel":"k"},{"platform":"Twitch","channel":"a"}],"indicatorMode":"ChannelName","activeIndex":1},"filters":[],"flexh":1,"flexv":1}}]}]}"#;
+        let mut ids = Ids::default();
+        let layout = WindowLayout::parse(text, &mut ids).unwrap();
+        let splits = layout.windows[0].tabs[0].splits.splits();
+        let multi = splits[0].multi.as_ref().unwrap();
+        assert_eq!(multi.children, ["b", "a"]);
+        assert_eq!(multi.indicator, IndicatorMode::ChannelName);
+        assert_eq!(multi.active, 1);
+
+        let again = WindowLayout::parse(&layout.to_json(), &mut ids).unwrap();
+        let split = again.windows[0].tabs[0].splits.splits()[0].clone();
+        assert_eq!(split.kind, "multi");
+        assert_eq!(split.channel, "a,b");
+        assert_eq!(split.multi.as_ref(), Some(multi));
+        let json = layout.to_json();
+        assert!(json.contains(r#""platform": "Twitch""#), "{json}");
+
+        let made = Split::multi(9, multi.clone());
+        assert_eq!(made.channel, "a,b");
+        assert!(made.twitch_channel().is_none());
     }
 
     #[test]

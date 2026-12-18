@@ -27,6 +27,7 @@ mod message;
 pub mod message_json;
 pub mod message_view;
 pub mod moderation;
+pub mod multi_channel;
 pub mod notifications;
 pub mod paths;
 pub mod personal_emotes;
@@ -59,6 +60,24 @@ pub use words::{Button, EmoteSets, Layers, Mention, Word, WordAction};
 
 /// The sequence number of a channel's first live message.
 const FIRST_SEQ: u64 = 1 << 40;
+
+/// Numbers messages so views can cache their layout. Appended messages
+/// count up from `FIRST_SEQ`; history added at the start counts down from
+/// it, so a channel's front has its lowest numbers. The counters are shared
+/// by every channel, so a message's number is unique in the whole app and
+/// a multi-channel split can show the same `Arc<Message>` as its source.
+static NEXT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(FIRST_SEQ);
+static PREV_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(FIRST_SEQ);
+
+/// The number for a message added at the end or in place of another.
+pub(crate) fn next_seq() -> u64 {
+    NEXT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The number for history added at the start.
+pub(crate) fn prev_seq() -> u64 {
+    PREV_SEQ.fetch_sub(1, std::sync::atomic::Ordering::Relaxed) - 1
+}
 
 /// How many messages a channel keeps. Chatterino's default.
 pub const DEFAULT_MESSAGE_LIMIT: usize = 1000;
@@ -223,11 +242,6 @@ pub struct Channel {
     pub find_all_usernames: bool,
     /// Reply threads by root message id (`TwitchChannel::threads_`).
     pub threads: std::collections::HashMap<String, threads::MessageThread>,
-    /// Numbers messages so views can cache their layout. Appended
-    /// messages count up from `FIRST_SEQ`; history added at the start
-    /// counts down from it, so the front always has the lowest number.
-    next_seq: u64,
-    prev_seq: u64,
     limit: usize,
     /// How the message list changed, for views that follow it
     /// incrementally ([`message_view::MessageIndex`]).
@@ -299,8 +313,6 @@ impl Channel {
             user_colors: std::collections::HashMap::new(),
             find_all_usernames: false,
             threads: std::collections::HashMap::new(),
-            next_seq: FIRST_SEQ,
-            prev_seq: FIRST_SEQ,
             limit: limit.max(1),
             log: MessageLog::new(),
             logger: None,
@@ -363,8 +375,7 @@ impl Channel {
             self.user_colors
                 .insert(login.to_string(), message.name_color);
         }
-        message.seq = self.next_seq;
-        self.next_seq += 1;
+        message.seq = next_seq();
         message.shrink();
         if self.messages.len() == self.limit
             && let Some(removed) = self.messages.pop_front()
@@ -374,6 +385,30 @@ impl Channel {
         }
         self.messages.push_back(Arc::new(message));
         self.log.pushed += 1;
+    }
+
+    /// Adds a message another channel holds, keeping its number
+    /// (`MessageContext::Repost`): not logged, no name color noted.
+    pub fn push_shared(&mut self, message: Arc<Message>) {
+        if self.messages.len() == self.limit {
+            self.messages.pop_front();
+            self.log.popped += 1;
+        }
+        self.messages.push_back(message);
+        self.log.pushed += 1;
+    }
+
+    /// Replaces every message with ones other channels hold, keeping the
+    /// newest `limit`.
+    pub fn set_shared(&mut self, messages: Vec<Arc<Message>>) {
+        let skip = messages.len().saturating_sub(self.limit);
+        self.messages = messages.into_iter().skip(skip).collect();
+        self.structure_changed();
+    }
+
+    /// How many messages the channel keeps.
+    pub fn limit(&self) -> usize {
+        self.limit
     }
 
     /// How the message list changed; see [`MessageLog`].

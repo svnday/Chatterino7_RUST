@@ -411,6 +411,31 @@ static POPUP_ACTIONS: &[(&str, ActionDefinition)] = &[
 
 static SPLIT_ACTIONS: &[(&str, ActionDefinition)] = &[
     ("changeChannel", simple("Change channel")),
+    (
+        "changeMultichannelContext",
+        picker(
+            "Change multi channel context",
+            "[{index} or next or prev. default: next]",
+            1,
+            1,
+            &[
+                ("Next", &["next"]),
+                ("Previous", &["prev"]),
+                ("1st channel", &["0"]),
+                ("2nd channel", &["1"]),
+                ("3rd channel", &["2"]),
+                ("4th channel", &["3"]),
+                ("5th channel", &["4"]),
+                ("6th channel", &["5"]),
+                ("7th channel", &["6"]),
+                ("8th channel", &["7"]),
+                ("9th channel", &["8"]),
+                ("10th channel", &["9"]),
+            ],
+            "Action:",
+            "Direction or index to change context to",
+        ),
+    ),
     ("clearMessages", simple("Clear messages")),
     ("createClip", simple("Create a clip")),
     ("debug", simple("Show debug popup")),
@@ -838,6 +863,13 @@ pub fn defaults() -> Vec<Hotkey> {
         "toggleOverlayInertia",
         &["all"],
         "toggle overlay click-through",
+    );
+    add(
+        Split,
+        "Ctrl+F6",
+        "changeMultichannelContext",
+        &["next"],
+        "select next multi channel context",
     );
 
     // split input

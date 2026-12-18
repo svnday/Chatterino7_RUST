@@ -1,5 +1,6 @@
 //! The window hotkeys that switch tabs: `openTab`, `openQuickSwitcher`
-//! and `selectTabHistoryBack`/`Forward` (`Window::addShortcuts`), read
+//! and `selectTabHistoryBack`/`Forward` (`Window::addShortcuts`), plus the
+//! split hotkey `changeMultichannelContext` for the focused split, read
 //! from the stored hotkeys so rebinding them in Settings works.
 
 use chatterino_settings::hotkeys::{Category, Hotkey, Hotkeys};
@@ -14,6 +15,9 @@ pub enum WindowAction {
     OpenTab(String),
     HistoryBack,
     HistoryForward,
+    /// `changeMultichannelContext`: `next`, `prev` or an index; `None`
+    /// when the hotkey has no argument.
+    ChangeMultichannelContext(Option<String>),
 }
 
 /// The window hotkeys that are bound to one key press.
@@ -21,15 +25,17 @@ pub fn load(hotkeys: &Hotkeys) -> Vec<Hotkey> {
     hotkeys
         .all()
         .iter()
-        .filter(|h| h.category == Category::Window && h.key_sequence.0.len() == 1)
-        .filter(|h| {
-            matches!(
+        .filter(|h| h.key_sequence.0.len() == 1)
+        .filter(|h| match h.category {
+            Category::Window => matches!(
                 h.action.as_str(),
                 "openQuickSwitcher"
                     | "openTab"
                     | "selectTabHistoryBack"
                     | "selectTabHistoryForward"
-            )
+            ),
+            Category::Split => h.action == "changeMultichannelContext",
+            _ => false,
         })
         .cloned()
         .collect()
@@ -44,6 +50,9 @@ fn action_of(hotkey: &Hotkey) -> Option<WindowAction> {
             .map(|a| WindowAction::OpenTab(a.clone())),
         "selectTabHistoryBack" => Some(WindowAction::HistoryBack),
         "selectTabHistoryForward" => Some(WindowAction::HistoryForward),
+        "changeMultichannelContext" => Some(WindowAction::ChangeMultichannelContext(
+            hotkey.arguments.first().cloned(),
+        )),
         _ => None,
     }
 }
