@@ -256,15 +256,17 @@ pub fn pin(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         app.add_system_message(&ctx.channel, PIN_HELP);
         return String::new();
     }
-    let helix = app.helix.clone();
+    let helix = app.session.helix.clone();
     if ctx.words.len() <= 1 {
         // showCurrentlyPinnedMessage
         let colors = app
+            .session
             .state
             .channel(&ctx.channel)
             .map(|c| c.user_colors.clone())
             .unwrap_or_default();
-        app.services
+        app.session
+            .services
             .spawn_command_message(ctx.channel.clone(), async move {
                 Some(match helix.get_pinned_chat_message(&room, &me).await {
                     Ok(Some(pin)) => current_pinned_message(&pin, &colors, Utc::now()),
@@ -283,8 +285,9 @@ pub fn pin(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
             return String::new();
         }
     };
-    let (notifier, channel) = (app.services.pinned_notifier(), ctx.channel.clone());
-    app.services
+    let (notifier, channel) = (app.session.services.pinned_notifier(), ctx.channel.clone());
+    app.session
+        .services
         .spawn_command_message(ctx.channel.clone(), async move {
             let message = match action {
                 PinAction::Id { id, duration } => {
@@ -323,20 +326,25 @@ pub fn pin(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
 /// failures only go to the log.
 pub fn unpin_current(app: &mut ChatterinoApp, channel: &str) {
     let (Some(room), Some(me), Some(pin)) = (
-        app.state
+        app.session
+            .state
             .channel(channel)
             .and_then(|c| c.room_state.room_id.clone()),
         my_user_id(app),
-        app.services.pinned(channel).map(|p| p.message_id.clone()),
+        app.session
+            .services
+            .pinned(channel)
+            .map(|p| p.message_id.clone()),
     ) else {
         return;
     };
     let (helix, notifier, channel) = (
-        app.helix.clone(),
-        app.services.pinned_notifier(),
+        app.session.helix.clone(),
+        app.session.services.pinned_notifier(),
         channel.to_owned(),
     );
-    app.services
+    app.session
+        .services
         .spawn_command_message(channel.clone(), async move {
             match helix.unpin_chat_message(&room, &me, &pin).await {
                 Ok(()) => notifier.clear(&channel),
@@ -350,20 +358,22 @@ pub fn unpin_current(app: &mut ChatterinoApp, channel: &str) {
 /// until the stream ends.
 pub fn update_pinned(app: &mut ChatterinoApp, channel: &str, duration: Option<i64>) {
     let (Some(room), Some(me), Some(pin)) = (
-        app.state
+        app.session
+            .state
             .channel(channel)
             .and_then(|c| c.room_state.room_id.clone()),
         my_user_id(app),
-        app.services.pinned(channel).cloned(),
+        app.session.services.pinned(channel).cloned(),
     ) else {
         return;
     };
     let (helix, notifier, name) = (
-        app.helix.clone(),
-        app.services.pinned_notifier(),
+        app.session.helix.clone(),
+        app.session.services.pinned_notifier(),
         channel.to_owned(),
     );
-    app.services
+    app.session
+        .services
         .spawn_command_message(channel.to_owned(), async move {
             let message = pin_by_id(
                 &helix,
@@ -392,10 +402,11 @@ pub fn unpin(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         app.add_system_message(&ctx.channel, "You must be logged in to unpin messages!");
         return String::new();
     };
-    let helix = app.helix.clone();
+    let helix = app.session.helix.clone();
     let given = ctx.words.get(1).cloned();
-    let (notifier, channel) = (app.services.pinned_notifier(), ctx.channel.clone());
-    app.services
+    let (notifier, channel) = (app.session.services.pinned_notifier(), ctx.channel.clone());
+    app.session
+        .services
         .spawn_command_message(ctx.channel.clone(), async move {
             let id = match given {
                 Some(id) => id,

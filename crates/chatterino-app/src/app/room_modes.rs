@@ -97,6 +97,7 @@ impl ChatterinoApp {
     /// Runs what was picked in the room mode menu.
     pub(super) fn room_mode_picked(&mut self, split: SplitId, channel: &str, mode: RoomMode) {
         let on = self
+            .session
             .state
             .channel(channel)
             .is_some_and(|c| mode.is_on(&c.room_state));

@@ -96,7 +96,7 @@ fn start(
         ctx,
         &format!("The {command} command only works in Twitch channels"),
     )?;
-    if app.account.is_none() {
+    if app.session.account.is_none() {
         app.add_system_message(&ctx.channel, anonymous);
         return None;
     }
@@ -118,28 +118,30 @@ pub fn create_poll(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
             return String::new();
         }
     };
-    if app.account.is_none() {
+    if app.session.account.is_none() {
         app.add_system_message(&ctx.channel, "You must be logged in to create a poll!");
         return String::new();
     }
-    let helix = app.helix.clone();
-    app.services.spawn_command(ctx.channel.clone(), async move {
-        Some(
-            match helix
-                .create_poll(
-                    &room_id,
-                    &poll.title,
-                    &poll.choices,
-                    poll.duration_secs,
-                    poll.points_per_vote,
-                )
-                .await
-            {
-                Ok(()) => format!("Created poll: '{}'", poll.title),
-                Err(e) => format!("Failed to create poll - {}", e.message),
-            },
-        )
-    });
+    let helix = app.session.helix.clone();
+    app.session
+        .services
+        .spawn_command(ctx.channel.clone(), async move {
+            Some(
+                match helix
+                    .create_poll(
+                        &room_id,
+                        &poll.title,
+                        &poll.choices,
+                        poll.duration_secs,
+                        poll.points_per_vote,
+                    )
+                    .await
+                {
+                    Ok(()) => format!("Created poll: '{}'", poll.title),
+                    Err(e) => format!("Failed to create poll - {}", e.message),
+                },
+            )
+        });
     String::new()
 }
 
@@ -184,25 +186,27 @@ fn end_poll(app: &mut ChatterinoApp, ctx: &CommandContext, cancel: bool) -> Stri
     let Some(room_id) = start(app, ctx, command, anonymous) else {
         return String::new();
     };
-    let helix = app.helix.clone();
-    app.services.spawn_command(ctx.channel.clone(), async move {
-        let polls = match helix.get_polls(&room_id, 1).await {
-            Ok(polls) => polls,
-            Err(e) => return Some(format!("Failed to query polls - {}", e.message)),
-        };
-        let Some(poll) = polls.first() else {
-            return Some("Failed to find any polls".to_owned());
-        };
-        if poll.status != "ACTIVE" {
-            return Some("Could not find an active poll".to_owned());
-        }
-        Some(match helix.end_poll(&room_id, &poll.id, cancel).await {
-            Ok(data) if cancel => format!("Canceled poll: '{}'", data.title),
-            Ok(data) => poll_ended_text(&data),
-            Err(e) if cancel => format!("Failed to cancel the poll - {}", e.message),
-            Err(e) => format!("Failed to end the poll - {}", e.message),
-        })
-    });
+    let helix = app.session.helix.clone();
+    app.session
+        .services
+        .spawn_command(ctx.channel.clone(), async move {
+            let polls = match helix.get_polls(&room_id, 1).await {
+                Ok(polls) => polls,
+                Err(e) => return Some(format!("Failed to query polls - {}", e.message)),
+            };
+            let Some(poll) = polls.first() else {
+                return Some("Failed to find any polls".to_owned());
+            };
+            if poll.status != "ACTIVE" {
+                return Some("Could not find an active poll".to_owned());
+            }
+            Some(match helix.end_poll(&room_id, &poll.id, cancel).await {
+                Ok(data) if cancel => format!("Canceled poll: '{}'", data.title),
+                Ok(data) => poll_ended_text(&data),
+                Err(e) if cancel => format!("Failed to cancel the poll - {}", e.message),
+                Err(e) => format!("Failed to end the poll - {}", e.message),
+            })
+        });
     String::new()
 }
 
@@ -231,25 +235,27 @@ pub fn create_prediction(app: &mut ChatterinoApp, ctx: &CommandContext) -> Strin
             return String::new();
         }
     };
-    if app.account.is_none() {
+    if app.session.account.is_none() {
         app.add_system_message(
             &ctx.channel,
             "You must be logged in to create a prediction!",
         );
         return String::new();
     }
-    let helix = app.helix.clone();
-    app.services.spawn_command(ctx.channel.clone(), async move {
-        Some(
-            match helix
-                .create_prediction(&room_id, &data.title, &data.choices, data.duration_secs)
-                .await
-            {
-                Ok(()) => format!("Created prediction: '{}'", data.title),
-                Err(e) => format!("Failed to create prediction - {}", e.message),
-            },
-        )
-    });
+    let helix = app.session.helix.clone();
+    app.session
+        .services
+        .spawn_command(ctx.channel.clone(), async move {
+            Some(
+                match helix
+                    .create_prediction(&room_id, &data.title, &data.choices, data.duration_secs)
+                    .await
+                {
+                    Ok(()) => format!("Created prediction: '{}'", data.title),
+                    Err(e) => format!("Failed to create prediction - {}", e.message),
+                },
+            )
+        });
     String::new()
 }
 
@@ -275,40 +281,42 @@ pub fn lock_prediction(app: &mut ChatterinoApp, ctx: &CommandContext) -> String 
     ) else {
         return String::new();
     };
-    let helix = app.helix.clone();
-    app.services.spawn_command(ctx.channel.clone(), async move {
-        let predictions = match helix.get_predictions(&room_id, 1).await {
-            Ok(p) => p,
-            Err(e) => return Some(format!("Failed to query predictions - {}", e.message)),
-        };
-        let Some(prediction) = predictions.first() else {
-            return Some("Failed to find any predictions".to_owned());
-        };
-        if prediction.status == "LOCKED" {
-            return Some(format!(
-                "The current prediction is already locked: {}",
-                prediction.title
-            ));
-        }
-        if prediction.status != "ACTIVE" {
-            return Some("Could not find an active prediction".to_owned());
-        }
-        Some(
-            match helix
-                .end_prediction(&room_id, &prediction.id, false, "")
-                .await
-            {
-                Ok(data) => {
-                    let (points, users) = totals(&data);
-                    format!(
-                        "Locked prediction with {points} points wagered by {users} users: '{}'",
-                        data.title
-                    )
-                }
-                Err(e) => format!("Failed to lock prediction - {}", e.message),
-            },
-        )
-    });
+    let helix = app.session.helix.clone();
+    app.session
+        .services
+        .spawn_command(ctx.channel.clone(), async move {
+            let predictions = match helix.get_predictions(&room_id, 1).await {
+                Ok(p) => p,
+                Err(e) => return Some(format!("Failed to query predictions - {}", e.message)),
+            };
+            let Some(prediction) = predictions.first() else {
+                return Some("Failed to find any predictions".to_owned());
+            };
+            if prediction.status == "LOCKED" {
+                return Some(format!(
+                    "The current prediction is already locked: {}",
+                    prediction.title
+                ));
+            }
+            if prediction.status != "ACTIVE" {
+                return Some("Could not find an active prediction".to_owned());
+            }
+            Some(
+                match helix
+                    .end_prediction(&room_id, &prediction.id, false, "")
+                    .await
+                {
+                    Ok(data) => {
+                        let (points, users) = totals(&data);
+                        format!(
+                            "Locked prediction with {points} points wagered by {users} users: '{}'",
+                            data.title
+                        )
+                    }
+                    Err(e) => format!("Failed to lock prediction - {}", e.message),
+                },
+            )
+        });
     String::new()
 }
 
@@ -321,34 +329,36 @@ pub fn cancel_prediction(app: &mut ChatterinoApp, ctx: &CommandContext) -> Strin
     ) else {
         return String::new();
     };
-    let helix = app.helix.clone();
-    app.services.spawn_command(ctx.channel.clone(), async move {
-        let predictions = match helix.get_predictions(&room_id, 1).await {
-            Ok(p) => p,
-            Err(e) => return Some(format!("Failed to query predictions - {}", e.message)),
-        };
-        let Some(prediction) = predictions.first() else {
-            return Some("Failed to find any predictions".to_owned());
-        };
-        if prediction.status != "ACTIVE" && prediction.status != "LOCKED" {
-            return Some("Could not find an open prediction".to_owned());
-        }
-        Some(
-            match helix
-                .end_prediction(&room_id, &prediction.id, true, "")
-                .await
-            {
-                Ok(data) => {
-                    let (points, users) = totals(&data);
-                    format!(
-                        "Refunded {points} points to {users} users for prediction: '{}'",
-                        data.title
-                    )
-                }
-                Err(e) => format!("Failed to cancel prediction - {}", e.message),
-            },
-        )
-    });
+    let helix = app.session.helix.clone();
+    app.session
+        .services
+        .spawn_command(ctx.channel.clone(), async move {
+            let predictions = match helix.get_predictions(&room_id, 1).await {
+                Ok(p) => p,
+                Err(e) => return Some(format!("Failed to query predictions - {}", e.message)),
+            };
+            let Some(prediction) = predictions.first() else {
+                return Some("Failed to find any predictions".to_owned());
+            };
+            if prediction.status != "ACTIVE" && prediction.status != "LOCKED" {
+                return Some("Could not find an open prediction".to_owned());
+            }
+            Some(
+                match helix
+                    .end_prediction(&room_id, &prediction.id, true, "")
+                    .await
+                {
+                    Ok(data) => {
+                        let (points, users) = totals(&data);
+                        format!(
+                            "Refunded {points} points to {users} users for prediction: '{}'",
+                            data.title
+                        )
+                    }
+                    Err(e) => format!("Failed to cancel prediction - {}", e.message),
+                },
+            )
+        });
     String::new()
 }
 
@@ -448,37 +458,39 @@ pub fn complete_prediction(app: &mut ChatterinoApp, ctx: &CommandContext) -> Str
             return String::new();
         }
     };
-    let helix = app.helix.clone();
-    app.services.spawn_command(ctx.channel.clone(), async move {
-        let predictions = match helix.get_predictions(&room_id, 1).await {
-            Ok(p) => p,
-            Err(e) => {
-                return Some(format!(
-                    "Failed to query predictions to complete - {}",
-                    e.message
-                ));
+    let helix = app.session.helix.clone();
+    app.session
+        .services
+        .spawn_command(ctx.channel.clone(), async move {
+            let predictions = match helix.get_predictions(&room_id, 1).await {
+                Ok(p) => p,
+                Err(e) => {
+                    return Some(format!(
+                        "Failed to query predictions to complete - {}",
+                        e.message
+                    ));
+                }
+            };
+            let Some(prediction) = predictions.first() else {
+                return Some("You must start a prediction before you can complete one".to_owned());
+            };
+            if prediction.status != "ACTIVE" && prediction.status != "LOCKED" {
+                return Some("Could not find an open prediction to complete".to_owned());
             }
-        };
-        let Some(prediction) = predictions.first() else {
-            return Some("You must start a prediction before you can complete one".to_owned());
-        };
-        if prediction.status != "ACTIVE" && prediction.status != "LOCKED" {
-            return Some("Could not find an open prediction to complete".to_owned());
-        }
-        let winner_id = match find_winner(prediction, &winner) {
-            Ok(id) => id,
-            Err(text) => return Some(text),
-        };
-        Some(
-            match helix
-                .end_prediction(&room_id, &prediction.id, false, &winner_id)
-                .await
-            {
-                Ok(result) => completed_text(&result),
-                Err(e) => format!("Failed to complete prediction - {}", e.message),
-            },
-        )
-    });
+            let winner_id = match find_winner(prediction, &winner) {
+                Ok(id) => id,
+                Err(text) => return Some(text),
+            };
+            Some(
+                match helix
+                    .end_prediction(&room_id, &prediction.id, false, &winner_id)
+                    .await
+                {
+                    Ok(result) => completed_text(&result),
+                    Err(e) => format!("Failed to complete prediction - {}", e.message),
+                },
+            )
+        });
     String::new()
 }
 

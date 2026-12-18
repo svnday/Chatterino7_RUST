@@ -9,6 +9,7 @@ use crate::app::ChatterinoApp;
 /// this channel.
 pub fn send_reply(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
     let is_twitch = app
+        .session
         .state
         .channel(&ctx.channel)
         .is_some_and(|c| !c.is_special());
@@ -24,7 +25,7 @@ pub fn send_reply(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         return String::new();
     }
     let username = strip_channel_name(&ctx.words[1]);
-    let Some(channel) = app.state.channel(&ctx.channel) else {
+    let Some(channel) = app.session.state.channel(&ctx.channel) else {
         return String::new();
     };
     let found = channel

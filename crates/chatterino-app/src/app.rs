@@ -8,28 +8,21 @@ mod windows;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
 use chatterino_core::commands::Execution;
 use chatterino_core::layout::{
-    Direction, Ids, MultiSpec, Rect, ResizeHandle, Split, SplitId, SplitTree, Tab, Window,
-    WindowLayout,
+    Direction, MultiSpec, Rect, ResizeHandle, Split, SplitId, SplitTree, Tab,
 };
 use chatterino_core::multi_channel::{IndicatorMode, MultiChannel};
 use chatterino_core::paths::Paths;
-use chatterino_core::send::{SendLimiter, SendRefused, prepare_message};
 use chatterino_core::theme::{self, AutoReload, Theme, ThemeDescriptor, available_themes};
 use chatterino_core::{
-    AUTOMOD_CHANNEL, Channel, ChatState, LIVE_CHANNEL, MENTIONS_CHANNEL, Message, WHISPERS_CHANNEL,
+    AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, Message, WHISPERS_CHANNEL,
 };
 use chatterino_providers::cache::DiskCache;
-use chatterino_providers::twitch::HelixAuth;
 use chatterino_settings::{Settings, keys};
-use chatterino_twitch::{
-    ClientConfig, ClientEvent, Credentials, ReadMode, RoomState, TokenStatus, TwitchClient,
-    TwitchEvent,
-};
+use chatterino_twitch::RoomState;
 use eframe::egui::{self, Align2, FontId, Sense, vec2};
 use tokio::runtime::Handle;
 
@@ -38,7 +31,6 @@ use crate::chat_view::{
     BadgeOptions, ChatAction, ChatView, HeaderOptions, ReplyViewOptions, theme_color as rgba,
 };
 use crate::crash::LastRunCrashDialog;
-use crate::emotes::EmoteLoader;
 use crate::fonts::{self, FontSettings};
 use crate::images::ImageStore;
 use crate::quick_switcher::{self, QuickSwitcher};
@@ -47,13 +39,13 @@ use crate::search_popup::{SearchPopups, Source, SourceMessages};
 use crate::settings_dialog::view::PageContext;
 use crate::settings_dialog::{Preference, SettingsDialog};
 use crate::split_input::{CompletionInput, InputAction, ReplyTarget, SplitInput};
-use crate::twitch_services::TwitchServices;
 use crate::user_card::{CardAction, CardEnv, UserCards};
 use crate::window_hotkeys::{self, WindowAction};
 use chatterino_core::highlights::HighlightSettings;
 use chatterino_core::ignores::{IgnoreSettings, ShowBlockedUsersMessages};
 use chatterino_core::split_header::{self, HeaderSettings};
 use chatterino_core::split_menu::MenuAction;
+use chatterino_session::{Legacy, Session, TokenNotice, moderation_options, settings_dir};
 use commands::{CommandContext, Commands};
 
 const TABS_KEY: &str = "tabs";
@@ -61,8 +53,6 @@ const TABS_KEY: &str = "tabs";
 /// read once to carry them over.
 const OLD_HIGHLIGHTS_KEY: &str = "highlighting";
 const OLD_IGNORE_PHRASES_KEY: &str = "ignore/phrases";
-/// `WindowManager::WINDOW_LAYOUT_FILENAME`.
-const WINDOW_LAYOUT_FILENAME: &str = "window-layout.json";
 const HEADER_HEIGHT: f32 = 26.0;
 const INPUT_HEIGHT: f32 = 30.0;
 /// Extra room for the "Replying to" bar (`scaledMaxHeight` grows from
@@ -311,9 +301,6 @@ enum OverlayButton {
     Down,
 }
 
-/// A token check's result for an account login.
-type TokenCheck = (String, TokenStatus);
-
 /// Pasted or dropped files waiting for the upload confirmation.
 struct PendingUpload {
     split: SplitId,
@@ -322,28 +309,13 @@ struct PendingUpload {
 }
 
 pub struct ChatterinoApp {
-    runtime: Handle,
+    /// What is shared with the other renderer: the connection, the chat
+    /// state, the settings and the tabs and splits of every window.
+    session: Session,
     ctx: egui::Context,
-    client: TwitchClient,
-    events: Receiver<ClientEvent>,
-    /// Results of the hourly token check (`next_token_check`).
-    token_checks: (Sender<TokenCheck>, Receiver<TokenCheck>),
-    next_token_check: Instant,
-    token_warned: bool,
-    /// `None` when reading anonymously.
-    account: Option<Account>,
-    state: ChatState,
     login: LoginDialog,
-    limiter: SendLimiter,
     images: ImageStore,
-    emotes: EmoteLoader,
     chat_view: ChatView,
-    /// Tabs and splits of every window; only the main window is shown.
-    layout: WindowLayout,
-    ids: Ids,
-    /// Where `layout` is saved, and what was last written there.
-    layout_path: Option<PathBuf>,
-    saved_layout: String,
     /// Each split's input box.
     inputs: HashMap<SplitId, SplitInput>,
     /// Uploads pasted and dropped images (`ImageUploader`).
@@ -367,8 +339,6 @@ pub struct ChatterinoApp {
     pinned_banners: HashMap<SplitId, chatterino_core::pinned::PinnedBanner>,
     dragging: Option<ResizeHandle>,
     split_drag: Option<SplitDrag>,
-    /// Every setting, saved in `settings.json` next to the layout.
-    settings: Settings,
     /// The settings generation highlights and ignores were last built
     /// from (`HighlightController::rebuildChecks` on change).
     applied_settings_generation: Option<u64>,
@@ -385,10 +355,6 @@ pub struct ChatterinoApp {
     /// The `AccountSwitchPopup` is open.
     account_popup: bool,
     settings_dialog: SettingsDialog,
-    /// The Helix API as the current account (`getHelix()`).
-    helix: chatterino_helix::Helix,
-    /// Live status, message history and live emote updates.
-    services: TwitchServices,
     /// Open user cards (`UserInfoPopup`).
     user_cards: UserCards,
     /// `user-data.json`: notes and colors by user ID.
@@ -463,36 +429,24 @@ impl ChatterinoApp {
             .and_then(|s| eframe::get_value(s, TABS_KEY))
             .unwrap_or_default();
         egui_extras::install_image_loaders(&cc.egui_ctx);
-        crate::streamer_mode::start(&cc.egui_ctx);
         crate::streamlink::start(&cc.egui_ctx);
-        let mut settings = match settings_dir() {
-            Some(dir) => {
-                carry_over_settings_file(&dir);
-                let (settings, err) = Settings::load(&dir);
-                if let Some(err) = err {
-                    tracing::warn!("settings.json: {err}");
-                }
-                settings
-            }
-            None => Settings::in_memory(),
-        };
-        migrate_highlight_settings(&mut settings, cc.storage);
-        crate::sound::init(
-            settings.get(&keys::SOUND_BACKEND),
-            settings.get(&keys::SOUND_MINIAUDIO_KEEP_ENGINE_ALIVE),
-        );
-        // TwitchAccountManager::load: the current account from settings.
-        if let Some(login) = saved.account.as_deref() {
-            accounts::migrate_single_account(&mut settings, login);
-        }
-        let current_username = accounts::current_username(&settings);
-        let account = accounts::from_env().or_else(|| accounts::load_current(&settings));
-
-        let read_mode = read_mode(&settings);
-        let (client, events) = start_client(&runtime, &cc.egui_ctx, account.as_ref(), read_mode);
+        let repaint = repaint_handle(&cc.egui_ctx);
         let http = chatterino_providers::http_client();
-        let helix = chatterino_helix::Helix::new(http.clone());
-        update_helix(&helix, account.as_ref());
+        let legacy = Legacy {
+            channels: saved.channels,
+            selected: saved.selected,
+            account: saved.account,
+            settings_dir: old_settings_dir(),
+        };
+        let mut session = Session::new(
+            runtime.clone(),
+            repaint,
+            http.clone(),
+            extra_channels,
+            &legacy,
+        );
+        migrate_highlight_settings(&mut session.settings, cc.storage);
+        let current_username = accounts::current_username(&session.settings);
         crate::link_info::init(runtime.clone(), http.clone(), cc.egui_ctx.clone());
         let images = ImageStore::new(
             runtime.clone(),
@@ -500,48 +454,9 @@ impl ChatterinoApp {
             cc.egui_ctx.clone(),
             disk_cache(&runtime),
         );
-        let repaint = repaint_handle(&cc.egui_ctx);
-        let mut emotes = EmoteLoader::new(runtime.clone(), http.clone(), repaint.clone());
-        emotes.set_auth(account.as_ref().and_then(helix_auth));
-        emotes.load_globals();
-
-        let mut services = TwitchServices::new(
-            runtime.clone(),
-            http.clone(),
-            helix.clone(),
-            repaint,
-            &settings,
-        );
-        services.set_account(
-            account.as_ref().map_or("", |a| a.user_id.as_str()),
-            account.as_ref().map_or("", |a| a.login.as_str()),
-        );
-
-        let mut ids = Ids::default();
-        let layout_path = settings_dir().map(|d| d.join(WINDOW_LAYOUT_FILENAME));
-        let mut layout = load_layout(layout_path.as_ref(), &saved, &mut ids);
-        {
-            let window = layout.main_window_mut();
-            for channel in extra_channels {
-                let mut tree = SplitTree::default();
-                tree.insert(
-                    Split::twitch(ids.next_id(), channel),
-                    None,
-                    Direction::Right,
-                );
-                window.tabs.push(Tab::new(tree));
-            }
-            if window.tabs.is_empty() {
-                window.tabs.push(Tab::new(SplitTree::default()));
-            }
-            if !window.tabs.iter().any(|t| t.selected) {
-                window.tabs[0].selected = true;
-            }
-        }
-        // Popup windows from the saved layout get a tab too.
-        layout.ensure_tabs();
-        let active_window = layout.main_index().unwrap_or(0);
-        let selected_window = layout.windows[active_window].uid.0;
+        let helix = session.helix.clone();
+        let active_window = session.layout.main_index().unwrap_or(0);
+        let selected_window = session.layout.windows[active_window].uid.0;
 
         let user_cards = UserCards::new(
             runtime.clone(),
@@ -549,7 +464,7 @@ impl ChatterinoApp {
             helix.clone(),
             cc.egui_ctx.clone(),
         );
-        let logger = chatterino_core::logging::Logger::new(log_settings(&settings));
+        let logger = chatterino_core::logging::Logger::new(log_settings(&session.settings));
         let uploader = crate::image_uploader::ImageUploader::new(
             runtime.clone(),
             http.clone(),
@@ -558,29 +473,10 @@ impl ChatterinoApp {
         let mut app = Self {
             uploader,
             upload_prompt: None,
-            runtime,
             ctx: cc.egui_ctx.clone(),
-            client,
-            events,
-            token_checks: channel(),
-            next_token_check: Instant::now() + std::time::Duration::from_secs(3),
-            token_warned: false,
-            account,
-            state: {
-                let mut state = ChatState::default();
-                state.status = "Connecting...".to_owned();
-                state.paints = emotes.badges.paints.clone();
-                state
-            },
             login: LoginDialog::default(),
-            limiter: SendLimiter::default(),
             images,
-            emotes,
             chat_view: ChatView::pausable(),
-            layout,
-            ids,
-            layout_path,
-            saved_layout: String::new(),
             inputs: HashMap::new(),
             multi: HashMap::new(),
             commands: commands::load(),
@@ -588,14 +484,13 @@ impl ChatterinoApp {
                 .map(|d| chatterino_core::user_data::UserDataStore::load(d.join("user-data.json")))
                 .unwrap_or_default(),
             command_items: Vec::new(),
-            favourite_emotes: settings.get(&keys::FAVOURITE_EMOTES),
+            favourite_emotes: session.settings.get(&keys::FAVOURITE_EMOTES),
             focused: None,
             channel_dialog: None,
             room_mode_prompt: None,
             pinned_banners: HashMap::new(),
             dragging: None,
             split_drag: None,
-            settings,
             applied_settings_generation: None,
             filter_records: Vec::new(),
             select_filters: None,
@@ -610,8 +505,6 @@ impl ChatterinoApp {
             followed_channels: Default::default(),
             streamlink: Default::default(),
             thread_popups: ReplyThreadPopups::default(),
-            helix,
-            services,
             theme: Theme::default(),
             themes: Vec::new(),
             theme_reload: None,
@@ -637,8 +530,9 @@ impl ChatterinoApp {
             window_order: vec![selected_window],
             window_icon: crate::window_icon(),
             applied_hotkeys_generation: None,
+            session,
         };
-        app.state.set_logger(Some(app.logger.clone()));
+        app.session.state.set_logger(Some(app.logger.clone()));
         app.command_items = commands::completion_items(&app.commands);
         app.load_theme();
         app.load_appearance();
@@ -651,7 +545,7 @@ impl ChatterinoApp {
     pub fn load_theme(&mut self) {
         let paths = Paths::new(None).ok();
         self.themes = available_themes(paths.as_ref().map(|p| p.themes.as_path()));
-        let s = &self.settings;
+        let s = &self.session.settings;
         let name = s.get(&keys::THEME_NAME);
         let light = s.get(&keys::LIGHT_SYSTEM_THEME_NAME);
         let dark = s.get(&keys::DARK_SYSTEM_THEME_NAME);
@@ -663,7 +557,7 @@ impl ChatterinoApp {
     /// Installs the chat font and applies the `uiScale` zoom and the
     /// always-on-top setting, each only when it changed.
     pub fn load_appearance(&mut self) {
-        let s = &self.settings;
+        let s = &self.session.settings;
         let font_settings = FontSettings {
             family: s.get(&keys::CHAT_FONT_FAMILY),
             size: s.get(&keys::CHAT_FONT_SIZE),
@@ -700,12 +594,12 @@ impl ChatterinoApp {
 
     /// Re-applies theme and appearance after the settings changed.
     fn apply_appearance_settings(&mut self) {
-        let generation = self.settings.generation();
+        let generation = self.session.settings.generation();
         if self.applied_appearance_generation == Some(generation) {
             return;
         }
         self.applied_appearance_generation = Some(generation);
-        let s = &self.settings;
+        let s = &self.session.settings;
         let os_light = self.ctx.system_theme().map(|t| t == egui::Theme::Light);
         let key = theme::current_key(
             &s.get(&keys::THEME_NAME),
@@ -718,11 +612,13 @@ impl ChatterinoApp {
             self.load_theme();
         }
         self.load_appearance();
-        chatterino_providers::seventv::set_allow_avif(self.settings.get(&keys::ALLOW_AVIF_IMAGES));
+        chatterino_providers::seventv::set_allow_avif(
+            self.session.settings.get(&keys::ALLOW_AVIF_IMAGES),
+        );
         // `Emojis::loadEmojiSet`: the image set for emojis in new messages.
-        if let Some(style) =
-            chatterino_core::emoji::Style::from_name(self.settings.get(&keys::EMOJI_SET).name())
-        {
+        if let Some(style) = chatterino_core::emoji::Style::from_name(
+            self.session.settings.get(&keys::EMOJI_SET).name(),
+        ) {
             chatterino_core::emoji::set_style(style);
         }
     }
@@ -742,24 +638,7 @@ impl ChatterinoApp {
     }
 
     fn switch_account(&mut self, account: Option<Account>) {
-        self.client.shutdown();
-        let read_mode = read_mode(&self.settings);
-        let (client, events) = start_client(&self.runtime, &self.ctx, account.as_ref(), read_mode);
-        self.client = client;
-        self.events = events;
-        self.emotes.set_auth(account.as_ref().and_then(helix_auth));
-        update_helix(&self.helix, account.as_ref());
-        self.services.set_account(
-            account.as_ref().map_or("", |a| a.user_id.as_str()),
-            account.as_ref().map_or("", |a| a.login.as_str()),
-        );
-        self.account = account;
-        self.next_token_check = Instant::now();
-        self.state.connected = false;
-        self.state.status = "Connecting...".to_owned();
-        for channel in &self.state.channels {
-            let _ = self.client.join(&channel.name);
-        }
+        self.session.switch_account(account);
     }
 
     /// Stores the account and switches to it, like `logInWithCredentials`
@@ -790,10 +669,10 @@ impl ChatterinoApp {
             client_id: client_id.trim().to_owned(),
             token: chatterino_twitch::auth::clean_token(oauth_token),
         };
-        accounts::add(&mut self.settings, &account).map_err(|err| {
+        accounts::add(&mut self.session.settings, &account).map_err(|err| {
             format!("Could not save the account in the credential manager: {err}")
         })?;
-        self.settings.save();
+        self.session.settings.save();
         Ok(())
     }
 
@@ -835,12 +714,12 @@ impl ChatterinoApp {
     /// Follows `/accounts/current`: switching in the account popup, adding
     /// an account or removing the current one changes it.
     fn follow_current_account(&mut self) {
-        let current = accounts::current_username(&self.settings);
+        let current = accounts::current_username(&self.session.settings);
         if current == self.current_username {
             return;
         }
         self.current_username = current;
-        self.switch_account(accounts::load_current(&self.settings));
+        self.switch_account(accounts::load_current(&self.session.settings));
     }
 
     fn login_window(&mut self) {
@@ -961,12 +840,13 @@ impl ChatterinoApp {
     /// opens the settings on the Accounts page.
     fn account_button(&mut self, ui: &mut egui::Ui) {
         let label = self
+            .session
             .account
             .as_ref()
             .map_or("Log in".to_owned(), |a| a.login.clone());
         let button = ui.button(label);
         if button.clicked() {
-            if accounts::list(&self.settings).is_empty() && self.account.is_none() {
+            if accounts::list(&self.session.settings).is_empty() && self.session.account.is_none() {
                 self.login.open = true;
             } else {
                 self.account_popup = !self.account_popup;
@@ -976,7 +856,7 @@ impl ChatterinoApp {
             return;
         }
         // Open away from the window edge the button sits on.
-        let (popup_pos, popup_pivot) = match self.settings.get(&keys::TAB_DIRECTION) {
+        let (popup_pos, popup_pivot) = match self.session.settings.get(&keys::TAB_DIRECTION) {
             chatterino_settings::enums::NotebookTabLocation::Bottom => {
                 (button.rect.left_top(), egui::Align2::RIGHT_BOTTOM)
             }
@@ -985,7 +865,7 @@ impl ChatterinoApp {
             }
             _ => (button.rect.left_bottom(), egui::Align2::RIGHT_TOP),
         };
-        let current = self.account.as_ref().map(|a| a.login.clone());
+        let current = self.session.account.as_ref().map(|a| a.login.clone());
         let mut chosen = None;
         let mut manage = false;
         let area = egui::Area::new(egui::Id::unique("account-switch-popup"))
@@ -1005,7 +885,7 @@ impl ChatterinoApp {
                             {
                                 chosen = Some(String::new());
                             }
-                            for account in accounts::list(&self.settings) {
+                            for account in accounts::list(&self.session.settings) {
                                 let selected = current
                                     .as_deref()
                                     .is_some_and(|c| c.eq_ignore_ascii_case(&account.username));
@@ -1025,8 +905,8 @@ impl ChatterinoApp {
             self.account_popup = false;
         }
         if let Some(name) = chosen {
-            accounts::set_current(&mut self.settings, &name);
-            self.settings.save();
+            accounts::set_current(&mut self.session.settings, &name);
+            self.session.settings.save();
             self.account_popup = false;
         }
         if manage {
@@ -1178,10 +1058,10 @@ impl ChatterinoApp {
 
     /// Window hotkeys, then the quick switcher popup.
     fn tab_switching_ui(&mut self, ctx: &egui::Context) {
-        let generation = self.settings.generation();
+        let generation = self.session.settings.generation();
         if self.applied_hotkeys_generation != Some(generation) {
             self.applied_hotkeys_generation = Some(generation);
-            self.hotkeys = chatterino_settings::hotkeys::Hotkeys::load(&mut self.settings);
+            self.hotkeys = chatterino_settings::hotkeys::Hotkeys::load(&mut self.session.settings);
             self.window_hotkeys = window_hotkeys::load(&self.hotkeys);
             self.search_hotkeys = crate::split_input::SearchHotkey::load(&self.hotkeys).into();
         }
@@ -1240,11 +1120,14 @@ impl ChatterinoApp {
                     }
                     WindowAction::Popup(arg) => self.popup_hotkey(arg.as_deref(), hotkey_split),
                     WindowAction::ToggleLocalR9K => {
-                        let hide = self.settings.get(&keys::HIDE_SIMILAR);
-                        self.settings.set(&keys::HIDE_SIMILAR, !hide);
+                        let hide = self.session.settings.get(&keys::HIDE_SIMILAR);
+                        self.session.settings.set(&keys::HIDE_SIMILAR, !hide);
                     }
                     WindowAction::SetStreamerMode(arg) => {
-                        crate::streamer_mode::apply_hotkey(&mut self.settings, arg.as_deref());
+                        crate::streamer_mode::apply_hotkey(
+                            &mut self.session.settings,
+                            arg.as_deref(),
+                        );
                     }
                     WindowAction::ChangeMultichannelContext(arg) => {
                         if let Some(id) = hotkey_split {
@@ -1309,7 +1192,7 @@ impl ChatterinoApp {
     fn new_tab_with_channel(&mut self, channel: &str) {
         let mut tree = SplitTree::default();
         tree.insert(
-            Split::twitch(self.ids.next_id(), channel),
+            Split::twitch(self.session.ids.next_id(), channel),
             None,
             Direction::Right,
         );
@@ -1326,7 +1209,8 @@ impl ChatterinoApp {
     }
 
     fn find_split(&self, id: SplitId) -> Option<&Split> {
-        self.layout
+        self.session
+            .layout
             .windows
             .iter()
             .flat_map(|w| &w.tabs)
@@ -1335,7 +1219,8 @@ impl ChatterinoApp {
     }
 
     fn split_mut(&mut self, id: SplitId) -> Option<&mut Split> {
-        self.layout
+        self.session
+            .layout
             .windows
             .iter_mut()
             .flat_map(|w| &mut w.tabs)
@@ -1345,39 +1230,17 @@ impl ChatterinoApp {
     /// Joins channels a split shows and leaves ones none shows any more,
     /// like `TwitchIrcServer` does as channels are created and released.
     fn sync_channels(&mut self) {
-        let wanted: HashSet<String> = self
-            .layout
-            .windows
-            .iter()
-            .flat_map(|w| &w.tabs)
-            .flat_map(|t| t.splits.splits())
-            .chain(self.split_drag.as_ref().map(|d| &d.split))
-            // An overlay keeps its channel after its split closes.
-            .chain(self.overlays.splits())
-            .flat_map(|s| {
-                // A multi-channel split joins each of its channels.
-                let multi = s.multi.iter().filter(|_| s.kind == "multi");
-                s.twitch_channel()
-                    .map(|c| Channel::new(c).name)
-                    .into_iter()
-                    .chain(multi.flat_map(|m| m.children.iter().cloned()))
-            })
-            .collect();
-        let mut i = 0;
-        while i < self.state.channels.len() {
-            if wanted.contains(&self.state.channels[i].name) {
-                i += 1;
-            } else if let Some(channel) = self.state.close(i) {
-                let _ = self.client.part(&channel.name);
-            }
-        }
-        for name in &wanted {
-            if self.state.channel(name).is_none() {
-                self.state.open(name);
-                let _ = self.client.join(name);
-            }
-        }
+        // A dragged split is in no tab until it is dropped, and an
+        // overlay keeps its channel after its split closes.
+        let extra = self
+            .split_drag
+            .as_ref()
+            .map(|d| &d.split)
+            .into_iter()
+            .chain(self.overlays.splits());
+        self.session.sync_channels(extra);
         let live: HashSet<SplitId> = self
+            .session
             .layout
             .windows
             .iter()
@@ -1400,7 +1263,7 @@ impl ChatterinoApp {
     /// `insertSplitRequested`: a new split next to another one (or added
     /// to the tab), with the channel picker open.
     fn insert_new_split(&mut self, relative: Option<(SplitId, Direction)>) {
-        let id = self.ids.next_id();
+        let id = self.session.ids.next_id();
         let (relative, direction) =
             relative.map_or((None, Direction::Right), |(r, d)| (Some(r), d));
         self.selected_tree()
@@ -1443,7 +1306,7 @@ impl ChatterinoApp {
     }
 
     fn close_split(&mut self, id: SplitId) {
-        for window in &mut self.layout.windows {
+        for window in &mut self.session.layout.windows {
             for tab in &mut window.tabs {
                 tab.splits.remove(id);
             }
@@ -1697,63 +1560,8 @@ impl ChatterinoApp {
         self.send_reply(channel_name, message, None);
     }
 
-    /// `sendMessage`, or `sendReply` when `reply_to` is a message id: the
-    /// same checks, then the message goes out with `reply-parent-msg-id`.
     pub(crate) fn send_reply(&mut self, channel_name: &str, message: &str, reply_to: Option<&str>) {
-        let Some(channel) = self.state.channel_mut(channel_name) else {
-            return;
-        };
-        if channel.is_special() {
-            // CommandController::execCommand: nothing but commands can be
-            // typed in the whispers channel.
-            if channel.name == WHISPERS_CHANNEL && !message.trim().is_empty() {
-                channel.push(Message::system("Use /w <username> <message> to whisper"));
-            }
-            return;
-        }
-        let Some(login) = self.account.as_ref().map(|a| &a.login) else {
-            if !message.is_empty() {
-                channel.push(Message::system(
-                    "You need to log in to send messages. Use \"Log in\" at the top right.",
-                ));
-            }
-            return;
-        };
-        let high_rate_limit = channel.has_high_rate_limit(login);
-        let text = prepare_message(
-            message,
-            &channel.last_sent_message,
-            high_rate_limit,
-            self.settings.get(&keys::ALLOW_DUPLICATE_MESSAGES),
-        );
-        if text.is_empty() {
-            return;
-        }
-        match self.limiter.check(high_rate_limit, Instant::now()) {
-            Ok(()) => {}
-            Err(SendRefused::Show(warning)) => {
-                channel.push(Message::system(warning));
-                return;
-            }
-            Err(SendRefused::Quiet) => return,
-        }
-        let sent = match reply_to {
-            Some(parent) => self.client.reply(&channel.name, parent, &text),
-            // Technorino's `fakeWebChat`.
-            None if self.settings.get(&keys::FAKE_WEB_CHAT) => {
-                self.client.send_message_as_webchat(&channel.name, &text)
-            }
-            None => self.client.send_message(&channel.name, &text),
-        };
-        // sendMessage (not sendReply) reports our activity.
-        if reply_to.is_none() {
-            self.services
-                .on_message_sent(channel.room_state.room_id.as_deref(), &self.settings);
-        }
-        match sent {
-            Ok(()) => channel.last_sent_message = text,
-            Err(err) => channel.push(Message::system(&format!("Could not send: {err}"))),
-        }
+        self.session.send_reply(channel_name, message, reply_to);
     }
 
     /// `actuallyTriggerHighlights`: play the highlight's sound and flash
@@ -1761,19 +1569,23 @@ impl ChatterinoApp {
     /// muted. The sound plays while Chatterino is focused only with
     /// "Play highlight sound even when Chatterino is focused".
     fn trigger_highlights(&mut self) {
-        if self.state.alerts.is_empty() {
+        if self.session.state.alerts.is_empty() {
             return;
         }
         let mute_mentions =
-            crate::streamer_mode::hides(&self.settings, &keys::STREAMER_MODE_MUTE_MENTIONS);
-        let muted = self.settings.get(&keys::MUTED_CHANNELS);
+            crate::streamer_mode::hides(&self.session.settings, &keys::STREAMER_MODE_MUTE_MENTIONS);
+        let muted = self.session.settings.get(&keys::MUTED_CHANNELS);
         // Any of the app's windows (`QApplication::focusWidget`).
         let focused = self
             .ctx
             .input(|i| i.raw.viewports.values().any(|v| v.focused == Some(true)));
-        let play = !focused || self.settings.get(&keys::HIGHLIGHT_ALWAYS_PLAY_SOUND);
+        let play = !focused
+            || self
+                .session
+                .settings
+                .get(&keys::HIGHLIGHT_ALWAYS_PLAY_SOUND);
         let mut alert = false;
-        for a in self.state.alerts.drain(..) {
+        for a in self.session.state.alerts.drain(..) {
             if mute_mentions || is_muted_channel(&muted, &a.channel) {
                 continue;
             }
@@ -1798,6 +1610,7 @@ impl ChatterinoApp {
             Some(id) => vec![id],
             // The main window's splits (`Split::showSearch`).
             None => self
+                .session
                 .layout
                 .windows
                 .iter()
@@ -1810,13 +1623,16 @@ impl ChatterinoApp {
         };
         let mut popups = std::mem::take(&mut self.search_popups);
         let records = &self.filter_records;
-        let exclude_self = self.settings.get(&keys::EXCLUDE_USER_MESSAGES_FROM_FILTER);
-        let me = self.account.as_ref().map(|a| a.login.as_str());
+        let exclude_self = self
+            .session
+            .settings
+            .get(&keys::EXCLUDE_USER_MESSAGES_FROM_FILTER);
+        let me = self.session.account.as_ref().map(|a| a.login.as_str());
         let sources: Vec<Source<'_>> = ids
             .iter()
             .filter_map(|id| {
                 let split = self.find_split(*id)?;
-                let channel = self.state.channel(&split_channel_name(split)?)?;
+                let channel = self.session.state.channel(&split_channel_name(split)?)?;
                 let live = channel.live.status.live;
                 Some(Source {
                     split: *id,
@@ -1856,7 +1672,7 @@ impl ChatterinoApp {
         else {
             return;
         };
-        let Some(channel) = self.state.channel(&name) else {
+        let Some(channel) = self.session.state.channel(&name) else {
             return;
         };
         let Some(room_id) = channel.room_state.room_id.clone() else {
@@ -1866,6 +1682,7 @@ impl ChatterinoApp {
             channel: name,
             room_id,
             my_user_id: self
+                .session
                 .account
                 .as_ref()
                 .map(|a| a.user_id.clone())
@@ -1874,8 +1691,12 @@ impl ChatterinoApp {
             has_mod_rights: channel.has_mod_rights(),
             split,
         };
-        self.chatter_lists
-            .open(&self.runtime, &self.helix, &self.ctx, request);
+        self.chatter_lists.open(
+            &self.session.runtime,
+            &self.session.helix,
+            &self.ctx,
+            request,
+        );
     }
 
     /// Draws the chatter lists; a double click opens the user's card.
@@ -1893,14 +1714,14 @@ impl ChatterinoApp {
 
     /// The followed channels window (`openFollowedChannels`).
     fn followed_channels_ui(&mut self, ctx: &egui::Context) {
-        let custom_scheme = self.settings.get(&keys::CUSTOM_URI_SCHEME);
+        let custom_scheme = self.session.settings.get(&keys::CUSTOM_URI_SCHEME);
         let env = crate::followed_channels::Env {
-            runtime: &self.runtime,
-            helix: &self.helix,
-            user_id: self.account.as_ref().map(|a| a.user_id.as_str()),
+            runtime: &self.session.runtime,
+            helix: &self.session.helix,
+            user_id: self.session.account.as_ref().map(|a| a.user_id.as_str()),
             custom_scheme: &custom_scheme,
             hide_viewer_count_and_duration: crate::streamer_mode::hides(
-                &self.settings,
+                &self.session.settings,
                 &keys::STREAMER_MODE_HIDE_VIEWER_COUNT_AND_DURATION,
             ),
         };
@@ -1920,7 +1741,7 @@ impl ChatterinoApp {
     /// Streamlink's requests and popups; "Opening … in Streamlink ..."
     /// goes to the selected split (`openStreamlinkForChannelOrUrl`).
     fn streamlink_ui(&mut self, ctx: &egui::Context) {
-        let messages = self.streamlink.show(ctx, &self.settings);
+        let messages = self.streamlink.show(ctx, &self.session.settings);
         if messages.is_empty() {
             return;
         }
@@ -1935,8 +1756,8 @@ impl ChatterinoApp {
         let actions = self.search_popups.show(
             ctx,
             &mut self.images,
-            &self.emotes.badges,
-            self.emotes.badge_generation,
+            &self.session.emotes.badges,
+            self.session.emotes.badge_generation,
         );
         for (split, action) in actions {
             self.chat_action(split, action);
@@ -1946,39 +1767,42 @@ impl ChatterinoApp {
     /// Whether user cards hide notes: streamer mode with
     /// `/streamerMode/hideUserNotes`.
     fn hide_user_notes(&self) -> bool {
-        crate::streamer_mode::hides(&self.settings, &keys::STREAMER_MODE_HIDE_USER_NOTES)
+        crate::streamer_mode::hides(&self.session.settings, &keys::STREAMER_MODE_HIDE_USER_NOTES)
     }
 
     /// Draws the open user cards and does what they ask.
     fn user_cards_ui(&mut self, ctx: &egui::Context) {
-        let timeout_buttons = self.settings.get(&keys::TIMEOUT_BUTTONS);
-        let blacklist = self.state.highlight_settings().blacklist.clone();
-        let logs_url = self.settings.get(&keys::LOGS_URL);
+        let timeout_buttons = self.session.settings.get(&keys::TIMEOUT_BUTTONS);
+        let blacklist = self.session.state.highlight_settings().blacklist.clone();
+        let logs_url = self.session.settings.get(&keys::LOGS_URL);
         let env = CardEnv {
-            state: &self.state,
-            my_login: self.account.as_ref().map(|a| a.login.as_str()),
+            state: &self.session.state,
+            my_login: self.session.account.as_ref().map(|a| a.login.as_str()),
             timeout_buttons: &timeout_buttons,
-            auto_close: self.settings.get(&keys::AUTO_CLOSE_USER_POPUP),
+            auto_close: self.session.settings.get(&keys::AUTO_CLOSE_USER_POPUP),
             blacklist: &blacklist,
-            blocked_user_ids: &self.state.ignores().blocked_user_ids,
+            blocked_user_ids: &self.session.state.ignores().blocked_user_ids,
             user_data: &self.user_data,
             hide_notes: self.hide_user_notes(),
             hide_avatar: crate::streamer_mode::hides(
-                &self.settings,
+                &self.session.settings,
                 &keys::STREAMER_MODE_HIDE_USERCARD_AVATARS,
             ),
-            show_pronouns: self.settings.get(&keys::SHOW_PRONOUNS),
-            show_seventv_avatar: self.settings.get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
-            seventv_button: self.settings.get(&keys::STV_USERCARD_BUTTON),
+            show_pronouns: self.session.settings.get(&keys::SHOW_PRONOUNS),
+            show_seventv_avatar: self
+                .session
+                .settings
+                .get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
+            seventv_button: self.session.settings.get(&keys::STV_USERCARD_BUTTON),
             logs_url: &logs_url,
-            hide_similar: self.settings.get(&keys::HIDE_SIMILAR),
+            hide_similar: self.session.settings.get(&keys::HIDE_SIMILAR),
         };
         let actions = self.user_cards.show(
             ctx,
             &env,
             &mut self.images,
-            &self.emotes.badges,
-            self.emotes.badge_generation,
+            &self.session.emotes.badges,
+            self.session.emotes.badge_generation,
         );
         for action in actions {
             self.card_action(action);
@@ -2012,7 +1836,7 @@ impl ChatterinoApp {
                 }
             }
             CardAction::IgnoreHighlights { user, ignore } => {
-                let mut settings = self.state.highlight_settings().clone();
+                let mut settings = self.session.state.highlight_settings().clone();
                 if ignore {
                     settings
                         .blacklist
@@ -2023,10 +1847,10 @@ impl ChatterinoApp {
                 } else {
                     settings.blacklist.retain(|b| b.pattern != user);
                 }
-                self.state.set_highlight_settings(settings);
+                self.session.state.set_highlight_settings(settings);
             }
             CardAction::Blocked { id, login, blocked } => {
-                let mut ignores = self.state.ignores().clone();
+                let mut ignores = self.session.state.ignores().clone();
                 if blocked {
                     ignores.blocked_user_ids.insert(id);
                     ignores.blocked_user_logins.insert(login);
@@ -2034,10 +1858,10 @@ impl ChatterinoApp {
                     ignores.blocked_user_ids.remove(&id);
                     ignores.blocked_user_logins.remove(&login);
                 }
-                self.state.set_ignores(ignores);
+                self.session.state.set_ignores(ignores);
             }
             CardAction::SystemMessage { channel, text } => {
-                if let Some(channel) = self.state.channel_mut(&channel) {
+                if let Some(channel) = self.session.state.channel_mut(&channel) {
                     channel.push(Message::system(&text));
                 }
             }
@@ -2056,7 +1880,8 @@ impl ChatterinoApp {
         if let Some(id) = self.focused.filter(|id| shows(*id)) {
             return Some(id);
         }
-        self.layout
+        self.session
+            .layout
             .windows
             .iter()
             .flat_map(|w| &w.tabs)
@@ -2075,6 +1900,7 @@ impl ChatterinoApp {
     /// its channels, and forgets those of closed splits.
     fn sync_multi_channels(&mut self) {
         let specs: Vec<(SplitId, MultiSpec)> = self
+            .session
             .layout
             .windows
             .iter()
@@ -2095,8 +1921,10 @@ impl ChatterinoApp {
                 *multi = MultiChannel::new(spec.children.clone(), spec.indicator, spec.active);
             }
             multi.set_active(spec.active);
-            multi.channel.set_limit(self.state.scrollback_limit());
-            let state = &self.state;
+            multi
+                .channel
+                .set_limit(self.session.state.scrollback_limit());
+            let state = &self.session.state;
             multi.sync(|name| state.channel(name));
         }
     }
@@ -2110,11 +1938,12 @@ impl ChatterinoApp {
             return;
         };
         if arg != Some("subscriber") {
-            self.emotes
+            self.session
+                .emotes
                 .reload_channel_emotes(&channel, std::time::Instant::now());
         }
         if !matches!(arg, Some("channel" | "subscriber")) {
-            self.emotes.reload_global_badges(&channel);
+            self.session.emotes.reload_global_badges(&channel);
         }
     }
 
@@ -2140,7 +1969,8 @@ impl ChatterinoApp {
             multi.filter(|_| self.find_split(split).is_some_and(|s| s.kind == "multi"))
         {
             let has = |name: &&String| {
-                self.state
+                self.session
+                    .state
                     .channel(name)
                     .is_some_and(|c| c.threads.contains_key(id) || c.find_message(id).is_some())
             };
@@ -2164,7 +1994,7 @@ impl ChatterinoApp {
         {
             spec.active = index;
         }
-        let Some(channel) = self.state.channel(&name) else {
+        let Some(channel) = self.session.state.channel(&name) else {
             return;
         };
         let message = channel
@@ -2184,7 +2014,7 @@ impl ChatterinoApp {
         let Some(name) = self.split_channel(split) else {
             return;
         };
-        let Some(channel) = self.state.channel(&name) else {
+        let Some(channel) = self.session.state.channel(&name) else {
             return;
         };
         if channel.is_special() {
@@ -2211,7 +2041,7 @@ impl ChatterinoApp {
         let Some(name) = self.split_channel_with(split, root_id) else {
             return;
         };
-        let Some(channel) = self.state.channel(&name) else {
+        let Some(channel) = self.session.state.channel(&name) else {
             return;
         };
         if let Some(thread) = channel.threads.get(root_id) {
@@ -2223,26 +2053,26 @@ impl ChatterinoApp {
     /// Draws the reply thread popups and does what they ask.
     fn thread_popups_ui(&mut self, ctx: &egui::Context) {
         self.thread_popups
-            .set_input_style(input_style(&self.settings, &self.theme));
-        let state = &self.state;
+            .set_input_style(input_style(&self.session.settings, &self.theme));
+        let state = &self.session.state;
         let channel_of = |name: &str| state.channel(name);
         let events = self.thread_popups.show(
             ctx,
             PopupContext {
                 channel_of: &channel_of,
                 commands: &self.command_items,
-                completion: completion_settings(&self.settings),
+                completion: completion_settings(&self.session.settings),
                 images: &mut self.images,
                 favourites: &mut self.favourite_emotes,
-                badges: &self.emotes.badges,
-                badge_generation: self.emotes.badge_generation,
-                login: self.account.as_ref().map(|a| a.login.as_str()),
+                badges: &self.session.emotes.badges,
+                badge_generation: self.session.emotes.badge_generation,
+                login: self.session.account.as_ref().map(|a| a.login.as_str()),
                 subscribe_checkbox: state
                     .highlight_settings()
                     .subscribed_thread_highlight_enabled(),
-                auto_close: self.settings.get(&keys::AUTO_CLOSE_THREAD_POPUP),
-                replies: reply_view_options(&self.settings),
-                hide_similar: self.settings.get(&keys::HIDE_SIMILAR),
+                auto_close: self.session.settings.get(&keys::AUTO_CLOSE_THREAD_POPUP),
+                replies: reply_view_options(&self.session.settings),
+                hide_similar: self.session.settings.get(&keys::HIDE_SIMILAR),
             },
         );
         for event in events {
@@ -2257,6 +2087,7 @@ impl ChatterinoApp {
                     subscribed,
                 } => {
                     if let Some(thread) = self
+                        .session
                         .state
                         .channel_mut(&channel)
                         .and_then(|c| c.get_or_create_thread(&root))
@@ -2274,23 +2105,26 @@ impl ChatterinoApp {
 
     /// Opens a user card (`UserInfoPopup::setData`).
     pub(crate) fn open_user_card(&mut self, split: SplitId, user: &str, channel: &str) {
-        let blacklist = self.state.highlight_settings().blacklist.clone();
-        let logs_url = self.settings.get(&keys::LOGS_URL);
+        let blacklist = self.session.state.highlight_settings().blacklist.clone();
+        let logs_url = self.session.settings.get(&keys::LOGS_URL);
         let env = CardEnv {
-            state: &self.state,
-            my_login: self.account.as_ref().map(|a| a.login.as_str()),
+            state: &self.session.state,
+            my_login: self.session.account.as_ref().map(|a| a.login.as_str()),
             timeout_buttons: &[],
             auto_close: false,
             blacklist: &blacklist,
-            blocked_user_ids: &self.state.ignores().blocked_user_ids,
+            blocked_user_ids: &self.session.state.ignores().blocked_user_ids,
             user_data: &self.user_data,
             hide_notes: false,
             hide_avatar: false,
-            show_pronouns: self.settings.get(&keys::SHOW_PRONOUNS),
-            show_seventv_avatar: self.settings.get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
-            seventv_button: self.settings.get(&keys::STV_USERCARD_BUTTON),
+            show_pronouns: self.session.settings.get(&keys::SHOW_PRONOUNS),
+            show_seventv_avatar: self
+                .session
+                .settings
+                .get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
+            seventv_button: self.session.settings.get(&keys::STV_USERCARD_BUTTON),
             logs_url: &logs_url,
-            hide_similar: self.settings.get(&keys::HIDE_SIMILAR),
+            hide_similar: self.session.settings.get(&keys::HIDE_SIMILAR),
         };
         self.user_cards.open(user, channel, split, &env);
     }
@@ -2298,7 +2132,7 @@ impl ChatterinoApp {
     /// A click in a split's messages, or in a popup (user card, search…)
     /// opened from it: acts in the split's window.
     fn chat_action(&mut self, split: SplitId, action: ChatAction) {
-        match self.layout.windows.iter().position(|w| {
+        match self.session.layout.windows.iter().position(|w| {
             w.tabs
                 .iter()
                 .any(|t| t.splits.splits().iter().any(|s| s.id == split))
@@ -2347,7 +2181,7 @@ impl ChatterinoApp {
                 name,
                 new_tab: false,
             } => {
-                let id = self.ids.next_id();
+                let id = self.session.ids.next_id();
                 self.selected_tree()
                     .insert(Split::twitch(id, &name), None, Direction::Right);
                 self.focused = Some(id);
@@ -2362,7 +2196,7 @@ impl ChatterinoApp {
                 window.tabs.push(Tab::new(SplitTree::default()));
                 let index = window.tabs.len() - 1;
                 self.select_tab(index);
-                let id = self.ids.next_id();
+                let id = self.session.ids.next_id();
                 self.selected_tree()
                     .insert(Split::twitch(id, &name), None, Direction::Right);
                 self.focused = Some(id);
@@ -2370,11 +2204,11 @@ impl ChatterinoApp {
             }
             // TwitchAccount::autoModAllow / autoModDeny
             ChatAction::AutoMod { allow, id, channel } => {
-                let Some(user_id) = self.account.as_ref().map(|a| a.user_id.clone()) else {
+                let Some(user_id) = self.session.account.as_ref().map(|a| a.user_id.clone()) else {
                     return;
                 };
-                let helix = self.helix.clone();
-                self.services.spawn_command(channel, async move {
+                let helix = self.session.helix.clone();
+                self.session.services.spawn_command(channel, async move {
                     let action = if allow { "ALLOW" } else { "DENY" };
                     let error = helix
                         .manage_automod_messages(&user_id, &id, action)
@@ -2412,52 +2246,11 @@ impl ChatterinoApp {
     /// Twitch requires of apps, and tells the user once it stops (Helix
     /// calls would otherwise just fail) or is about to.
     fn check_token(&mut self) {
-        const HOUR: std::time::Duration = std::time::Duration::from_secs(3600);
-        const WARN_DAYS: u64 = 7;
-        if Instant::now() >= self.next_token_check {
-            self.next_token_check = Instant::now() + HOUR;
-            if let Some(account) = &self.account {
-                let (login, token) = (account.login.clone(), account.token.clone());
-                let (tx, ctx) = (self.token_checks.0.clone(), self.ctx.clone());
-                self.runtime.spawn(async move {
-                    let result = chatterino_twitch::validate_token(&token).await;
-                    let _ = tx.send((login, TokenStatus::from_result(&result)));
-                    ctx.request_repaint();
-                });
-            }
-        }
-        self.ctx.request_repaint_after(
-            self.next_token_check
-                .saturating_duration_since(Instant::now()),
-        );
-        while let Ok((login, status)) = self.token_checks.1.try_recv() {
-            if self.account.as_ref().is_none_or(|a| a.login != login) {
-                continue;
-            }
-            match status {
-                TokenStatus::Expired => {
-                    if !self.login.open {
-                        self.login.open = true;
-                        self.login.error = Some(
-                            "Your saved login has expired or was revoked. Please log in again."
-                                .to_owned(),
-                        );
-                    }
-                }
-                other => {
-                    if let Some(days) = other.days_left_within(WARN_DAYS) {
-                        // Once per run; the hourly check would repeat it.
-                        if !std::mem::replace(&mut self.token_warned, true) {
-                            let text = format!(
-                                "Your login token expires in {days} day(s). Log in again from the account menu to keep using Twitch features."
-                            );
-                            for channel in &mut self.state.channels {
-                                channel.push(Message::system(&text));
-                            }
-                        }
-                    }
-                }
-            }
+        if self.session.check_token() == Some(TokenNotice::Expired) && !self.login.open {
+            self.login.open = true;
+            self.login.error = Some(
+                "Your saved login has expired or was revoked. Please log in again.".to_owned(),
+            );
         }
     }
 
@@ -2465,10 +2258,11 @@ impl ChatterinoApp {
     /// tabs that aren't selected show new messages and mentions.
     fn update_tab_highlights(&mut self) {
         use chatterino_core::tab_highlight::HighlightState;
-        let highlight_mentions = self.settings.get(&keys::HIGHLIGHT_MENTIONS);
+        let highlight_mentions = self.session.settings.get(&keys::HIGHLIGHT_MENTIONS);
         // Every window's tabs; a channel shown in any window's selected
         // tab counts as seen.
         let tabs: Vec<(u64, bool, bool, Vec<String>)> = self
+            .session
             .layout
             .windows
             .iter()
@@ -2495,7 +2289,7 @@ impl ChatterinoApp {
             if scanned.contains_key(name.as_str()) {
                 continue;
             }
-            let state = match self.state.channel(name) {
+            let state = match self.session.state.channel(name) {
                 Some(channel) => self.tab_highlights.scan(channel, highlight_mentions),
                 None => HighlightState::None,
             };
@@ -2697,7 +2491,7 @@ impl ChatterinoApp {
         }
 
         if let Some((node, direction)) = add_at {
-            let id = self.ids.next_id();
+            let id = self.session.ids.next_id();
             self.selected_tree()
                 .insert_at(Split::twitch(id, ""), node.as_deref(), direction);
             self.focused = Some(id);
@@ -2763,6 +2557,7 @@ impl ChatterinoApp {
             return;
         };
         let window = self
+            .session
             .layout
             .windows
             .iter_mut()
@@ -2808,7 +2603,9 @@ impl ChatterinoApp {
                     .map(|name| self.update_pinned_banner(id, name))
             })
             .flatten();
-        let channel = channel_name.as_deref().and_then(|c| self.state.channel(c));
+        let channel = channel_name
+            .as_deref()
+            .and_then(|c| self.session.state.channel(c));
         // SplitHeader::updateChannelText
         let (title, tooltip) = channel.map_or_else(
             || ("<empty>".to_owned(), String::new()),
@@ -2816,12 +2613,12 @@ impl ChatterinoApp {
                 split_header::header_text(
                     c,
                     HeaderSettings {
-                        uptime: self.settings.get(&keys::HEADER_UPTIME),
-                        viewer_count: self.settings.get(&keys::HEADER_VIEWER_COUNT),
-                        game: self.settings.get(&keys::HEADER_GAME),
-                        stream_title: self.settings.get(&keys::HEADER_STREAM_TITLE),
+                        uptime: self.session.settings.get(&keys::HEADER_UPTIME),
+                        viewer_count: self.session.settings.get(&keys::HEADER_VIEWER_COUNT),
+                        game: self.session.settings.get(&keys::HEADER_GAME),
+                        stream_title: self.session.settings.get(&keys::HEADER_STREAM_TITLE),
                         hide_viewer_count_and_duration: crate::streamer_mode::hides(
-                            &self.settings,
+                            &self.session.settings,
                             &keys::STREAMER_MODE_HIDE_VIEWER_COUNT_AND_DURATION,
                         ),
                     },
@@ -3048,16 +2845,20 @@ impl ChatterinoApp {
             egui::pos2(rect.max.x - 4.0, rect.max.y - 3.0),
         );
         // Split::updateInputPlaceholder, with Technorino's channel name.
-        let hint =
-            if name.starts_with('/') || !self.settings.get(&keys::SHOW_TEXT_INPUT_PLACEHOLDER) {
-                String::new()
-            } else if split.kind == "multi" {
-                format!("Send message in {name}...")
-            } else if let Some(account) = &self.account {
-                format!("Send message as {} in {name}...", account.login)
-            } else {
-                "Log in to send messages...".to_owned()
-            };
+        let hint = if name.starts_with('/')
+            || !self
+                .session
+                .settings
+                .get(&keys::SHOW_TEXT_INPUT_PLACEHOLDER)
+        {
+            String::new()
+        } else if split.kind == "multi" {
+            format!("Send message in {name}...")
+        } else if let Some(account) = &self.session.account {
+            format!("Send message as {} in {name}...", account.login)
+        } else {
+            "Log in to send messages...".to_owned()
+        };
         let mut input_ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(input_rect)
@@ -3065,19 +2866,23 @@ impl ChatterinoApp {
         );
         let input_id = input_ui.make_persistent_id(("split-input-text", id));
         let input = self.inputs.entry(id).or_default();
-        input.style = input_style(&self.settings, &self.theme);
+        input.style = input_style(&self.session.settings, &self.theme);
         input.search_hotkeys = self.search_hotkeys.clone();
-        let completion = self.state.channel(&name).map(|channel| CompletionInput {
-            channel,
-            commands: &self.command_items,
-            settings: completion_settings(&self.settings),
-            images: &mut self.images,
-            favourites: &mut self.favourite_emotes,
-        });
+        let completion = self
+            .session
+            .state
+            .channel(&name)
+            .map(|channel| CompletionInput {
+                channel,
+                commands: &self.command_items,
+                settings: completion_settings(&self.session.settings),
+                images: &mut self.images,
+                favourites: &mut self.favourite_emotes,
+            });
         // `ResizingTextEdit::insertFromMimeData` and `Split::dropEvent`:
         // with the uploader on, a pasted or dropped image is uploaded.
-        let uploads =
-            self.settings.get(&keys::IMAGE_UPLOADER_ENABLED) && self.upload_prompt.is_none();
+        let uploads = self.session.settings.get(&keys::IMAGE_UPLOADER_ENABLED)
+            && self.upload_prompt.is_none();
         let pasted = uploads
             && input_ui.ctx().memory(|m| m.has_focus(input_id))
             && crate::image_uploader::paste_pressed(input_ui.ctx());
@@ -3136,7 +2941,7 @@ impl ChatterinoApp {
             .flatten();
         let shown = match merged {
             Some(multi) => Some(&multi.channel),
-            None => self.state.channel(&name),
+            None => self.session.state.channel(&name),
         };
         if let Some(channel) = shown {
             let mut chat_ui = ui.new_child(
@@ -3147,11 +2952,15 @@ impl ChatterinoApp {
             chat_ui.set_clip_rect(chat_rect);
             // ChannelView::shouldIncludeMessage
             let records = &self.filter_records;
-            let exclude_self = self.settings.get(&keys::EXCLUDE_USER_MESSAGES_FROM_FILTER);
-            let me = self.account.as_ref().map(|a| a.login.clone());
+            let exclude_self = self
+                .session
+                .settings
+                .get(&keys::EXCLUDE_USER_MESSAGES_FROM_FILTER);
+            let me = self.session.account.as_ref().map(|a| a.login.clone());
             // A multi-channel split filters with its context channel's
             // live status.
             let live = self
+                .session
                 .state
                 .channel(&name)
                 .unwrap_or(channel)
@@ -3159,7 +2968,7 @@ impl ChatterinoApp {
                 .status
                 .live;
             // MessageLayout: `hideSimilar` skips similar messages.
-            let hide_similar = self.settings.get(&keys::HIDE_SIMILAR);
+            let hide_similar = self.session.settings.get(&keys::HIDE_SIMILAR);
             let include = |m: &chatterino_core::Message| {
                 !(hide_similar && m.similar)
                     && passes_split_filters(
@@ -3186,7 +2995,7 @@ impl ChatterinoApp {
             // ChannelView::getFlags: ModeratorTools in moderation mode.
             self.chat_view.moderation_mode = split.moderation_mode;
             self.chat_view
-                .set_my_login(self.account.as_ref().map(|a| a.login.as_str()));
+                .set_my_login(self.session.account.as_ref().map(|a| a.login.as_str()));
             self.chat_view.reply_target = self
                 .inputs
                 .get(&id)
@@ -3197,8 +3006,8 @@ impl ChatterinoApp {
                 id,
                 channel,
                 &mut self.images,
-                &self.emotes.badges,
-                self.emotes.badge_generation,
+                &self.session.emotes.badges,
+                self.session.emotes.badge_generation,
                 filter,
             );
             self.chat_view.multi = None;
@@ -3214,6 +3023,7 @@ impl ChatterinoApp {
     fn has_mod_rights(&self, channel: &Channel) -> bool {
         channel.is_mod
             || self
+                .session
                 .account
                 .as_ref()
                 .is_some_and(|a| a.login.eq_ignore_ascii_case(&channel.name))
@@ -3224,19 +3034,19 @@ impl ChatterinoApp {
         self.settings_dialog
             .set_commands(self.commands.custom_commands().to_vec());
         self.settings_dialog
-            .show_dialog(&mut self.settings, preference);
+            .show_dialog(&mut self.session.settings, preference);
     }
 
     /// `NotificationController::notifyTwitchChannelLive`'s effects: a
     /// toast, the notification sound and a flashing taskbar button.
     fn send_live_notifications(&mut self) {
-        for alert in self.services.take_alerts() {
-            let s = &self.settings;
+        for alert in self.session.services.take_alerts() {
+            let s = &self.session.settings;
             if alert.outcome.toast {
                 crate::toasts::send(
-                    &self.runtime,
+                    &self.session.runtime,
                     chatterino_providers::http_client(),
-                    self.helix.clone(),
+                    self.session.helix.clone(),
                     crate::toasts::Toast {
                         channel: alert.channel.clone(),
                         title: alert.title.clone(),
@@ -3261,22 +3071,11 @@ impl ChatterinoApp {
 
     /// `WindowManager::save`, whenever the layout changed.
     fn save_layout(&mut self) {
-        let Some(path) = &self.layout_path else {
-            return;
-        };
         // A dragged split isn't in any tab until it is dropped.
         if self.split_drag.is_some() {
             return;
         }
-        let json = self.layout.to_json();
-        if json == self.saved_layout {
-            return;
-        }
-        if let Err(err) = write_atomically(path, &json) {
-            tracing::warn!(path = %path.display(), %err, "could not save the window layout");
-            return;
-        }
-        self.saved_layout = json;
+        self.session.save_layout();
     }
 }
 
@@ -3284,12 +3083,13 @@ impl ChatterinoApp {
     /// Hands the `/logging` settings to the logger when they change
     /// (`Logging` and `LoggingChannel` listen to them).
     fn apply_logging_settings(&mut self) {
-        let generation = self.settings.generation();
+        let generation = self.session.settings.generation();
         if self.applied_logging_generation == Some(generation) {
             return;
         }
         self.applied_logging_generation = Some(generation);
-        self.logger.set_settings(log_settings(&self.settings));
+        self.logger
+            .set_settings(log_settings(&self.session.settings));
     }
 
     /// Rebuilds highlights and ignores when their settings change
@@ -3298,20 +3098,21 @@ impl ChatterinoApp {
     fn apply_highlight_settings(&mut self) {
         // Streamer mode turning on or off (also when detected) changes
         // what is applied here, like a settings change.
-        let generation = self.settings.generation() << 1
-            | u64::from(crate::streamer_mode::is_active(&self.settings));
+        let generation = self.session.settings.generation() << 1
+            | u64::from(crate::streamer_mode::is_active(&self.session.settings));
         if self.applied_settings_generation == Some(generation) {
             return;
         }
         self.applied_settings_generation = Some(generation);
-        let s = &self.settings;
-        self.state
+        let s = &self.session.settings;
+        self.session
+            .state
             .set_highlight_settings(HighlightSettings::from_values(
                 s.get_raw(HighlightSettings::HIGHLIGHTS_PATH),
                 s.get_raw(HighlightSettings::BLACKLIST_PATH),
             ));
-        let old = self.state.ignores();
-        self.state.set_ignores(IgnoreSettings {
+        let old = self.session.state.ignores();
+        self.session.state.set_ignores(IgnoreSettings {
             phrases: s.get_serde(keys::IGNORED_MESSAGES),
             enable_twitch_blocked_users: s.get(&keys::ENABLE_TWITCH_BLOCKED_USERS),
             show_blocked_users_messages: ShowBlockedUsersMessages::from_setting(i64::from(
@@ -3321,20 +3122,26 @@ impl ChatterinoApp {
             blocked_user_logins: old.blocked_user_logins.clone(),
         });
         // IrcMessageHandler: `streamerModeSuppressInlineWhispers`.
-        self.state.inline_whispers = s.get(&keys::INLINE_WHISPERS)
+        self.session.state.inline_whispers = s.get(&keys::INLINE_WHISPERS)
             && !crate::streamer_mode::hides(s, &keys::STREAMER_MODE_SUPPRESS_INLINE_WHISPERS);
-        self.services.set_notify_options(notify_options(s));
-        self.state
+        self.session.services.set_notify_options(notify_options(s));
+        self.session
+            .state
             .set_find_all_usernames(s.get(&keys::FIND_ALL_USERNAMES));
-        self.state.set_channel_links(s.get(&keys::CHANNEL_LINKS));
-        self.state.set_abnormal_nonces(
+        self.session
+            .state
+            .set_channel_links(s.get(&keys::CHANNEL_LINKS));
+        self.session.state.set_abnormal_nonces(
             s.get(&keys::CLIENT_DETECTION) && s.get(&keys::ABNORMAL_NONCE_DETECTION),
         );
-        self.state.set_markdown(s.get(&keys::MARKDOWN_PARSING));
-        self.state.set_stack_bits(s.get(&keys::STACK_BITS));
-        self.state
+        self.session
+            .state
+            .set_markdown(s.get(&keys::MARKDOWN_PARSING));
+        self.session.state.set_stack_bits(s.get(&keys::STACK_BITS));
+        self.session
+            .state
             .set_scrollback_limit(s.get(&keys::SCROLLBACK_SPLIT_LIMIT).max(1) as usize);
-        if let Ok(mut personal) = self.state.personal_emotes.write() {
+        if let Ok(mut personal) = self.session.state.personal_emotes.write() {
             personal.set_enabled(s.get(&keys::ENABLE_SEVEN_TV_PERSONAL_EMOTES));
         }
         self.filter_records = chatterino_core::filters::records_from_json(
@@ -3488,7 +3295,7 @@ impl ChatterinoApp {
             channel: channel.to_owned(),
             files,
         };
-        if self.settings.get(&keys::ASK_ON_IMAGE_UPLOAD) {
+        if self.session.settings.get(&keys::ASK_ON_IMAGE_UPLOAD) {
             self.upload_prompt = Some(pending);
         } else {
             self.run_upload(pending);
@@ -3500,7 +3307,7 @@ impl ChatterinoApp {
             pending.files,
             pending.split,
             pending.channel,
-            uploader_settings(&self.settings),
+            uploader_settings(&self.session.settings),
         );
     }
 
@@ -3547,7 +3354,7 @@ impl ChatterinoApp {
         }
         if let (Some(dont_ask), Some(pending)) = (choice, pending) {
             if dont_ask {
-                self.settings.set(&keys::ASK_ON_IMAGE_UPLOAD, false);
+                self.session.settings.set(&keys::ASK_ON_IMAGE_UPLOAD, false);
             }
             self.run_upload(pending);
         }
@@ -3570,7 +3377,7 @@ impl ChatterinoApp {
                     if let Some(input) = self.inputs.get_mut(&split) {
                         input.insert_text(&self.ctx, &format!("{link} "));
                     }
-                    if let Some(channel) = self.state.channel_mut(&channel) {
+                    if let Some(channel) = self.session.state.channel_mut(&channel) {
                         let mut message = chatterino_core::Message::system(&text);
                         message.no_notification = true;
                         channel.push(message);
@@ -3613,43 +3420,43 @@ impl eframe::App for ChatterinoApp {
         self.apply_logging_settings();
         self.apply_appearance_settings();
         crate::link_info::set_options(crate::link_info::TooltipOptions::from_settings(
-            &self.settings,
+            &self.session.settings,
         ));
-        self.chat_view.fade_history = self.settings.get(&keys::FADE_MESSAGE_HISTORY);
-        crate::chat_view::set_client_view(client_view(&self.settings));
-        self.chat_view.pause_on_hover = self.settings.get(&keys::PAUSE_ON_HOVER_DURATION);
-        self.chat_view.pause_modifier = self.settings.get(&keys::PAUSE_CHAT_MODIFIER);
-        self.chat_view.color_usernames = self.settings.get(&keys::COLOR_USERNAMES);
-        self.chat_view.bold_usernames = self.settings.get(&keys::BOLD_USERNAMES);
+        self.chat_view.fade_history = self.session.settings.get(&keys::FADE_MESSAGE_HISTORY);
+        crate::chat_view::set_client_view(client_view(&self.session.settings));
+        self.chat_view.pause_on_hover = self.session.settings.get(&keys::PAUSE_ON_HOVER_DURATION);
+        self.chat_view.pause_modifier = self.session.settings.get(&keys::PAUSE_CHAT_MODIFIER);
+        self.chat_view.color_usernames = self.session.settings.get(&keys::COLOR_USERNAMES);
+        self.chat_view.bold_usernames = self.session.settings.get(&keys::BOLD_USERNAMES);
         self.search_popups
             .set_fade_history(self.chat_view.fade_history);
         self.search_popups
-            .set_hide_similar(self.settings.get(&keys::HIDE_SIMILAR));
+            .set_hide_similar(self.session.settings.get(&keys::HIDE_SIMILAR));
         self.thread_popups
             .set_fade_history(self.chat_view.fade_history);
         self.chat_view
-            .set_reply_options(reply_view_options(&self.settings));
+            .set_reply_options(reply_view_options(&self.session.settings));
         let header_options = HeaderOptions {
-            announcement: self.settings.get(&keys::SHOW_ANNOUNCEMENT_HEADER),
-            subscription: self.settings.get(&keys::SHOW_SUBSCRIPTION_HEADER),
-            watch_streak: self.settings.get(&keys::SHOW_WATCH_STREAK_HEADER),
-            timestamps: self.settings.get(&keys::SHOW_HEADER_TIMESTAMPS),
+            announcement: self.session.settings.get(&keys::SHOW_ANNOUNCEMENT_HEADER),
+            subscription: self.session.settings.get(&keys::SHOW_SUBSCRIPTION_HEADER),
+            watch_streak: self.session.settings.get(&keys::SHOW_WATCH_STREAK_HEADER),
+            timestamps: self.session.settings.get(&keys::SHOW_HEADER_TIMESTAMPS),
         };
         self.chat_view.set_header_options(header_options);
         self.search_popups.set_header_options(header_options);
         self.thread_popups.set_header_options(header_options);
         self.user_cards.set_header_options(header_options);
         let hidden = crate::chat_view::HiddenMessages {
-            moderated: self.settings.get(&keys::HIDE_MODERATED),
+            moderated: self.session.settings.get(&keys::HIDE_MODERATED),
             // `hideModerationActions || shouldHideModActions()`.
-            moderation_actions: self.settings.get(&keys::HIDE_MODERATION_ACTIONS)
+            moderation_actions: self.session.settings.get(&keys::HIDE_MODERATION_ACTIONS)
                 || crate::streamer_mode::hides(
-                    &self.settings,
+                    &self.session.settings,
                     &keys::STREAMER_MODE_HIDE_MOD_ACTIONS,
                 ),
             // `shouldHideRestrictedUsers()`.
             restricted: crate::streamer_mode::hides(
-                &self.settings,
+                &self.session.settings,
                 &keys::STREAMER_MODE_HIDE_RESTRICTED_USERS,
             ),
         };
@@ -3657,45 +3464,33 @@ impl eframe::App for ChatterinoApp {
         self.search_popups.set_hidden_messages(hidden);
         self.thread_popups.set_hidden_messages(hidden);
         self.user_cards.set_hidden_messages(hidden);
-        let badge_options = badge_options(&self.settings);
+        let badge_options = badge_options(&self.session.settings);
         self.chat_view.set_badge_options(badge_options);
         self.search_popups.set_badge_options(badge_options);
         self.thread_popups.set_badge_options(badge_options);
         self.user_cards.set_badge_options(badge_options);
-        self.state.replies = chatterino_core::threads::ReplyOptions {
-            strip_reply_mention: self.settings.get(&keys::STRIP_REPLY_MENTION),
-            hide_reply_context: self.settings.get(&keys::HIDE_REPLY_CONTEXT),
+        self.session.state.replies = chatterino_core::threads::ReplyOptions {
+            strip_reply_mention: self.session.settings.get(&keys::STRIP_REPLY_MENTION),
+            hide_reply_context: self.session.settings.get(&keys::HIDE_REPLY_CONTEXT),
             auto_sub_to_participated_threads: self
+                .session
                 .settings
                 .get(&keys::AUTO_SUB_TO_PARTICIPATED_THREADS),
         };
-        self.state.moderation = moderation_options(&self.settings);
-        self.state.similarity = similarity_options(&self.settings);
+        self.session.state.moderation = moderation_options(&self.session.settings);
+        self.session.state.similarity = similarity_options(&self.session.settings);
         if let Some(dialog) = &self.crash_dialog
             && !dialog.show(&self.ctx)
         {
             self.crash_dialog = None;
         }
         self.check_token();
-        while let Ok(event) = self.events.try_recv() {
-            if let ClientEvent::AuthFailed { .. } = &event {
-                // The saved token stopped working (revoked or expired).
-                self.login.open = true;
-                self.login.error =
-                    Some("Your saved login no longer works. Please log in again.".to_owned());
-            }
-            // TwitchChannel::roomIdChanged: load the channel's emotes.
-            if let ClientEvent::Event(TwitchEvent::RoomState(room)) = &event
-                && let Some(room_id) = &room.room_id
-            {
-                self.emotes.load_channel(&room.channel, room_id);
-            }
-            self.services
-                .on_event(&event, &mut self.state, &self.settings);
-            self.state.apply(&event);
+        if self.session.pump().auth_failed {
+            // The saved token stopped working (revoked or expired).
+            self.login.open = true;
+            self.login.error =
+                Some("Your saved login no longer works. Please log in again.".to_owned());
         }
-        self.services
-            .poll(&mut self.state, &moderation_options(&self.settings));
         self.trigger_highlights();
         self.send_live_notifications();
         // GIFTimer: animations stop with `animateEmotes` off, and with
@@ -3704,11 +3499,11 @@ impl eframe::App for ChatterinoApp {
             .ctx
             .input(|i| i.focused || i.raw.viewports.values().any(|v| v.focused == Some(true)));
         self.images.set_playing(
-            self.settings.get(&keys::ANIMATE_EMOTES)
-                && (focused || !self.settings.get(&keys::ANIMATIONS_WHEN_FOCUSED)),
+            self.session.settings.get(&keys::ANIMATE_EMOTES)
+                && (focused || !self.session.settings.get(&keys::ANIMATIONS_WHEN_FOCUSED)),
         );
         self.images.poll();
-        let title = window_title(self.account.as_ref().map(|a| a.login.as_str()));
+        let title = window_title(self.session.account.as_ref().map(|a| a.login.as_str()));
         if title != self.title {
             self.ctx
                 .send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -3721,7 +3516,7 @@ impl eframe::App for ChatterinoApp {
             }
             self.ctx.request_repaint_after(theme::AUTO_RELOAD_INTERVAL);
         }
-        self.emotes.poll(&mut self.state);
+        self.session.emotes.poll(&mut self.session.state);
         self.poll_uploads();
         self.upload_prompt_window();
         if self.settings_dialog.take_login_request() {
@@ -3734,14 +3529,15 @@ impl eframe::App for ChatterinoApp {
             app_data_dir: Paths::new(None).ok().map(|p| p.root),
             cache_dir: Paths::new(None)
                 .ok()
-                .map(|p| p.cache_directory(&self.settings.get(&keys::CACHE_PATH))),
+                .map(|p| p.cache_directory(&self.session.settings.get(&keys::CACHE_PATH))),
             font_label: format!(
                 "{}, {}pt",
-                self.settings.get(&keys::CHAT_FONT_FAMILY),
-                self.settings.get(&keys::CHAT_FONT_SIZE)
+                self.session.settings.get(&keys::CHAT_FONT_FAMILY),
+                self.session.settings.get(&keys::CHAT_FONT_SIZE)
             ),
-            blocked_users: if self.account.is_some() {
-                self.state
+            blocked_users: if self.session.account.is_some() {
+                self.session
+                    .state
                     .ignores()
                     .blocked_user_logins
                     .iter()
@@ -3754,7 +3550,7 @@ impl eframe::App for ChatterinoApp {
         let ctx = ui.ctx().clone();
         let closed = self
             .settings_dialog
-            .show(&ctx, &mut self.settings, &page_ctx);
+            .show(&ctx, &mut self.session.settings, &page_ctx);
         // The Commands page edits the controller's list live
         // (`CommandController::items`); Ok writes `commands.json`.
         if let Some(edited) = self.settings_dialog.take_changed_commands() {
@@ -3768,7 +3564,7 @@ impl eframe::App for ChatterinoApp {
         self.track_selected_window(&ctx);
         self.update_drag_pointer(&ctx);
         self.update_tab_highlights();
-        self.active_window = self.layout.main_index().unwrap_or(0);
+        self.active_window = self.session.layout.main_index().unwrap_or(0);
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.notebook_ui(ui));
@@ -3803,10 +3599,11 @@ impl eframe::App for ChatterinoApp {
             account: None,
         };
         eframe::set_value(storage, TABS_KEY, &saved);
-        self.settings
+        self.session
+            .settings
             .set(&keys::FAVOURITE_EMOTES, self.favourite_emotes.clone());
         self.save_layout();
-        self.settings.save();
+        self.session.settings.save();
     }
 
     fn on_exit(&mut self) {
@@ -3849,105 +3646,10 @@ fn log_settings(settings: &Settings) -> chatterino_core::logging::LogSettings {
     }
 }
 
-/// Where our settings live: `Paths::settingsDirectory` under our own
-/// data folder (`Chatterino2-Rust`), named apart from a real Chatterino
-/// install so the two never overwrite each other.
-fn settings_dir() -> Option<PathBuf> {
-    Paths::new(None).ok().map(|p| p.settings)
-}
-
 /// The folder the first Rust builds kept the layout in, before
 /// `chatterino_core::paths`; read once so tabs carry over.
 fn old_settings_dir() -> Option<PathBuf> {
     eframe::storage_dir("Chatterino Rust").map(|d| d.join("Settings"))
-}
-
-/// Copies `settings.json` from the folder the first Rust builds used, once,
-/// so settings made there aren't lost.
-fn carry_over_settings_file(dir: &std::path::Path) {
-    let new = dir.join(chatterino_settings::FILE_NAME);
-    if new.exists() {
-        return;
-    }
-    if let Some(old) = old_settings_dir().map(|d| d.join(chatterino_settings::FILE_NAME))
-        && old.exists()
-    {
-        let _ = std::fs::create_dir_all(dir);
-        if let Err(err) = std::fs::copy(&old, &new) {
-            tracing::warn!(%err, "could not copy the old settings.json");
-        }
-    }
-}
-
-/// A real Chatterino install's `window-layout.json`, to bring its tabs
-/// over on first run. Only read, never written.
-fn chatterino_layout_path() -> Option<PathBuf> {
-    Paths::cpp_root().map(|r| r.join("Settings").join(WINDOW_LAYOUT_FILENAME))
-}
-
-/// Our layout file; else, on first run, a Chatterino install's; else the
-/// tabs saved before splits existed (one split per tab).
-fn load_layout(path: Option<&PathBuf>, saved: &SavedTabs, ids: &mut Ids) -> WindowLayout {
-    let mut read = |p: &PathBuf| -> Option<WindowLayout> {
-        let text = std::fs::read_to_string(p).ok()?;
-        match WindowLayout::parse(&text, ids) {
-            Ok(layout) => Some(layout),
-            Err(err) => {
-                tracing::warn!(path = %p.display(), %err, "could not read window layout");
-                None
-            }
-        }
-    };
-    if let Some(layout) = path.and_then(&mut read) {
-        return layout;
-    }
-    let old = old_settings_dir().map(|d| d.join(WINDOW_LAYOUT_FILENAME));
-    if let Some(layout) = old.as_ref().and_then(&mut read) {
-        return layout;
-    }
-    if let Some(layout) = chatterino_layout_path().as_ref().and_then(read) {
-        tracing::info!("imported tabs from Chatterino's window-layout.json");
-        return layout;
-    }
-    let tabs = saved
-        .channels
-        .iter()
-        .enumerate()
-        .map(|(i, channel)| {
-            let mut tree = SplitTree::default();
-            tree.insert(
-                Split::twitch(ids.next_id(), channel),
-                None,
-                Direction::Right,
-            );
-            let mut tab = Tab::new(tree);
-            tab.selected = i == saved.selected;
-            tab
-        })
-        .collect();
-    WindowLayout {
-        windows: vec![Window::main(tabs)],
-    }
-}
-
-/// Writes to a temporary file first so a crash can't leave half a layout.
-fn write_atomically(path: &PathBuf, contents: &str) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, contents)?;
-    std::fs::rename(&tmp, path)
-}
-
-/// Helix calls need the client ID the token was made for.
-/// `Helix::update` with the account's client ID and token; anonymous
-/// clears them.
-fn update_helix(helix: &chatterino_helix::Helix, account: Option<&Account>) {
-    match account {
-        Some(a) => helix.update(&a.client_id, &a.token),
-        None => helix.update("", ""),
-    }
 }
 
 /// The failure messages of `TwitchAccount::autoModAllow/Deny`.
@@ -3962,60 +3664,6 @@ fn automod_error_message(allow: bool, error: &chatterino_helix::Error) -> String
         _ => "an unknown error occurred.",
     };
     format!("Failed to {verb} AutoMod message - {reason}")
-}
-
-fn helix_auth(account: &Account) -> Option<HelixAuth> {
-    (!account.client_id.is_empty()).then(|| HelixAuth {
-        client_id: account.client_id.clone(),
-        token: account.token.clone(),
-    })
-}
-
-/// chatterino7's `twitchReadConnectionMode`, read when a client starts.
-fn read_mode(settings: &Settings) -> ReadMode {
-    use chatterino_settings::enums::TwitchReadConnectionMode as Mode;
-    match settings.get(&keys::TWITCH_READ_CONNECTION_MODE) {
-        Mode::Authenticated => ReadMode::Authenticated,
-        Mode::Anonymous => ReadMode::Anonymous,
-        Mode::AnonymousParallel => ReadMode::AnonymousParallel,
-    }
-}
-
-/// Connects a new client and forwards its events to the UI thread.
-fn start_client(
-    runtime: &Handle,
-    ctx: &egui::Context,
-    account: Option<&Account>,
-    read_mode: ReadMode,
-) -> (TwitchClient, Receiver<ClientEvent>) {
-    let credentials = match account {
-        Some(a) => Credentials::OAuth {
-            login: a.login.clone(),
-            token: a.token.clone(),
-        },
-        None => Credentials::Anonymous,
-    };
-    let mut config = ClientConfig {
-        credentials,
-        read_mode,
-        ..ClientConfig::default()
-    };
-    if let Ok(url) = std::env::var("CHATTERINO_IRC_URL") {
-        config.url = url;
-    }
-    let _guard = runtime.enter();
-    let (client, mut events) = TwitchClient::connect(config);
-    let (tx, rx) = channel();
-    let ctx = ctx.clone();
-    runtime.spawn(async move {
-        while let Some(event) = events.recv().await {
-            if tx.send(event).is_err() {
-                break;
-            }
-            ctx.request_repaint();
-        }
-    });
-    (client, rx)
 }
 
 /// `formatRoomModeUnclean` + `cleanRoomModeText`: e.g. "slow(30), sub",
@@ -4135,29 +3783,6 @@ fn similarity_options(settings: &Settings) -> chatterino_core::similarity::Simil
         percentage: settings.get(&keys::SIMILARITY_PERCENTAGE),
         max_delay: settings.get(&keys::HIDE_SIMILAR_MAX_DELAY),
         max_messages: settings.get(&keys::HIDE_SIMILAR_MAX_MESSAGES_TO_CHECK),
-    }
-}
-
-/// `timeoutStackStyle`, `hideDeletionActions` and
-/// `deletedMessageLengthLimit`, for the chat state.
-fn moderation_options(settings: &Settings) -> chatterino_core::moderation::ModerationOptions {
-    use chatterino_core::moderation::TimeoutStackStyle as Core;
-    use chatterino_settings::enums::TimeoutStackStyle as Setting;
-    chatterino_core::moderation::ModerationOptions {
-        stack_style: match settings.get(&keys::TIMEOUT_STACK_STYLE) {
-            Setting::StackHard => Core::StackHard,
-            Setting::DontStackBeyondUserMessage => Core::DontStackBeyondUserMessage,
-            Setting::DontStack => Core::DontStack,
-        },
-        show_deletions: !settings.get(&keys::HIDE_DELETION_ACTIONS),
-        deleted_message_length_limit: usize::try_from(
-            settings.get(&keys::DELETED_MESSAGE_LENGTH_LIMIT),
-        )
-        .unwrap_or(0),
-        hide_blocked_term_text: crate::streamer_mode::hides(
-            settings,
-            &keys::STREAMER_MODE_HIDE_BLOCKED_TERM_TEXT,
-        ),
     }
 }
 
@@ -4443,22 +4068,5 @@ mod tests {
         assert_eq!(format_duration_exact(90), "90s");
         assert_eq!(format_duration_exact(7200), "2h");
         assert_eq!(format_duration_exact(86_400 * 7), "7d");
-    }
-
-    #[test]
-    fn old_tabs_become_one_split_each() {
-        let saved = SavedTabs {
-            channels: vec!["a".into(), "b".into()],
-            selected: 1,
-            account: None,
-        };
-        let path = PathBuf::from("/nonexistent/window-layout.json");
-        let layout = load_layout(Some(&path), &saved, &mut Ids::default());
-        let tabs = &layout.windows[0].tabs;
-        // Unless a real Chatterino layout exists on this machine.
-        if tabs.len() == 2 && tabs[0].title() == "a" {
-            assert!(tabs[1].selected);
-            assert_eq!(tabs[1].title(), "b");
-        }
     }
 }

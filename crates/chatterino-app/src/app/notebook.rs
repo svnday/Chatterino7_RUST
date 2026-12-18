@@ -158,7 +158,7 @@ impl ChatterinoApp {
 
     /// The setting alone, which picks the `tabVisibilityFilter_`.
     fn filter_visibility(&self) -> Visibility {
-        match self.settings.get(&keys::TAB_VISIBILITY) {
+        match self.session.settings.get(&keys::TAB_VISIBILITY) {
             NotebookTabVisibility::LiveOnly => Visibility::LiveOnly,
             _ => Visibility::All,
         }
@@ -199,7 +199,7 @@ impl ChatterinoApp {
     /// The "Tab visibility" entries and the `setTabVisibility` hotkey.
     pub(super) fn set_tab_visibility(&mut self, choice: VisibilityChoice) {
         let hide = choice == VisibilityChoice::Hidden;
-        self.settings.set(
+        self.session.settings.set(
             &keys::TAB_VISIBILITY,
             if choice == VisibilityChoice::LiveOnly {
                 NotebookTabVisibility::LiveOnly
@@ -208,7 +208,12 @@ impl ChatterinoApp {
             },
         );
         // SplitNotebook::setShowTabs: a message when tabs get hidden.
-        if hide && self.settings.get(&keys::INFORM_ON_TAB_VISIBILITY_TOGGLE) {
+        if hide
+            && self
+                .session
+                .settings
+                .get(&keys::INFORM_ON_TAB_VISIBILITY_TOGGLE)
+        {
             self.notebook.hidden_info = true;
         }
         self.notebook.tabs_hidden = hide;
@@ -249,7 +254,8 @@ impl ChatterinoApp {
                     .into_iter()
                     .flat_map(split_channel_names);
                 let live = LiveStatus::of(names.filter_map(|name| {
-                    self.state
+                    self.session
+                        .state
                         .channel(&name)
                         .map(|c| (c.live.status.live, c.live.status.rerun))
                 }));
@@ -274,7 +280,7 @@ impl ChatterinoApp {
     pub(super) fn notebook_ui(&mut self, ui: &mut egui::Ui) {
         let area = ui.available_rect_before_wrap();
         ui.painter().rect_filled(area, 0.0, ui.visuals().panel_fill);
-        let location = tab_location(self.settings.get(&keys::TAB_DIRECTION));
+        let location = tab_location(self.session.settings.get(&keys::TAB_DIRECTION));
         let tabs = self.tab_infos();
         let visible = self.visible_tabs_of(&tabs);
         let menu = MenuInfo {
@@ -286,8 +292,8 @@ impl ChatterinoApp {
                 .hotkeys
                 .display_sequence(Category::Window, "popup", Some(&["window"]))
                 .to_string(),
-            locked: self.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT),
-            top_most: self.settings.get(&keys::WINDOW_TOP_MOST),
+            locked: self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT),
+            top_most: self.session.settings.get(&keys::WINDOW_TOP_MOST),
             visibility: self.tab_visibility(),
             visibility_shortcuts: ["on", "liveOnly", "off"].map(|arg| {
                 self.hotkeys
@@ -299,13 +305,16 @@ impl ChatterinoApp {
         };
         let style = TabStyleInfo {
             location,
-            show_x: self.settings.get(&keys::SHOW_TAB_CLOSE_BUTTON),
-            show_live: self.settings.get(&keys::SHOW_TAB_LIVE),
-            compact: self.settings.get(&keys::TAB_STYLE) == TabStyle::Compact,
+            show_x: self.session.settings.get(&keys::SHOW_TAB_CLOSE_BUTTON),
+            show_live: self.session.settings.get(&keys::SHOW_TAB_LIVE),
+            compact: self.session.settings.get(&keys::TAB_STYLE) == TabStyle::Compact,
             focused: ui.input(|i| i.viewport().focused.unwrap_or(true)),
             font: egui::TextStyle::Body.resolve(ui.style()),
         };
-        let rename_on_click = !self.settings.get(&keys::DISABLE_TAB_RENAMING_ON_CLICK);
+        let rename_on_click = !self
+            .session
+            .settings
+            .get(&keys::DISABLE_TAB_RENAMING_ON_CLICK);
         let dragging_split = self.dragging_split_here();
 
         // The shown tabs, measured (`minimumTabWidth`).
@@ -344,11 +353,12 @@ impl ChatterinoApp {
         // The notebook's own buttons: settings, then the account. Only the
         // main window has them (`Window::addCustomTitlebarButtons`).
         let main = self.window().main;
-        let show_settings = main && !self.settings.get(&keys::HIDE_PREFERENCES_BUTTON);
-        let show_user = main && !self.settings.get(&keys::HIDE_USER_BUTTON);
+        let show_settings = main && !self.session.settings.get(&keys::HIDE_PREFERENCES_BUTTON);
+        let show_user = main && !self.session.settings.get(&keys::HIDE_USER_BUTTON);
         let mut buttons = Vec::new();
         if show_user {
             let label = self
+                .session
                 .account
                 .as_ref()
                 .map_or("Log in".to_owned(), |a| a.login.clone());
@@ -362,7 +372,7 @@ impl ChatterinoApp {
         }
         // SplitNotebook's streamer mode icon, shown while streamer mode is
         // on (`updateStreamerModeIcon`).
-        let show_streamer = main && crate::streamer_mode::is_active(&self.settings);
+        let show_streamer = main && crate::streamer_mode::is_active(&self.session.settings);
         if show_streamer {
             buttons.push(TAB_HEIGHT);
         }
@@ -373,7 +383,10 @@ impl ChatterinoApp {
             tab_widths: &widths,
             buttons: &buttons,
             show_tabs: !self.notebook.tabs_hidden,
-            grow_lines: self.settings.get(&keys::GROW_WRAPPED_NOTEBOOK_LINES),
+            grow_lines: self
+                .session
+                .settings
+                .get(&keys::GROW_WRAPPED_NOTEBOOK_LINES),
         });
         let to_egui = |r: CoreRect| {
             Rect::from_min_size(pos2(area.left() + r.x, area.top() + r.y), vec2(r.w, r.h))
@@ -768,7 +781,8 @@ impl ChatterinoApp {
                 }
             }
             Event::CloseMany(uid, scope) => {
-                let vertical = tab_location(self.settings.get(&keys::TAB_DIRECTION)).is_vertical();
+                let vertical =
+                    tab_location(self.session.settings.get(&keys::TAB_DIRECTION)).is_vertical();
                 let (title, text) = scope.texts(vertical);
                 self.notebook.confirm = Some(Confirm {
                     title,
@@ -789,11 +803,11 @@ impl ChatterinoApp {
                 }
             }
             Event::Visibility(choice) => self.set_tab_visibility(choice),
-            Event::Lock(on) => self.settings.set(&keys::LOCK_NOTEBOOK_LAYOUT, on),
-            Event::TopMost(on) => self.settings.set(&keys::WINDOW_TOP_MOST, on),
+            Event::Lock(on) => self.session.settings.set(&keys::LOCK_NOTEBOOK_LAYOUT, on),
+            Event::TopMost(on) => self.session.settings.set(&keys::WINDOW_TOP_MOST, on),
             Event::Sort => {
                 // The menu entry is disabled while the layout is locked.
-                if !self.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
+                if !self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
                     nb::sort_alphabetically(&mut self.window_mut().tabs);
                 }
             }
@@ -818,7 +832,7 @@ impl ChatterinoApp {
 
     /// `Notebook::rearrangePage`: does nothing while the layout is locked.
     fn rearrange_tab(&mut self, from: usize, to: usize) {
-        if self.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
+        if self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
             return;
         }
         nb::move_item(&mut self.window_mut().tabs, from, to);
@@ -831,7 +845,7 @@ impl ChatterinoApp {
             return;
         };
         let original = self.window().tabs[index].clone();
-        let copy = nb::duplicate(&original, &mut self.ids);
+        let copy = nb::duplicate(&original, &mut self.session.ids);
         let new_uid = copy.uid.0;
         self.window_mut().tabs.insert(index + 1, copy);
         self.tab_highlights.copy_tab(uid, new_uid);
@@ -1066,7 +1080,8 @@ impl ChatterinoApp {
         if let Some(dont_show) = done {
             self.notebook.hidden_info = false;
             if dont_show {
-                self.settings
+                self.session
+                    .settings
                     .set(&keys::INFORM_ON_TAB_VISIBILITY_TOGGLE, false);
             }
         }
@@ -1307,7 +1322,10 @@ impl ChatterinoApp {
         events: &mut Vec<Event>,
     ) {
         let response = self.tab_ui(ui, group.info, rect, galley, style, events);
-        let rename_on_click = !self.settings.get(&keys::DISABLE_TAB_RENAMING_ON_CLICK);
+        let rename_on_click = !self
+            .session
+            .settings
+            .get(&keys::DISABLE_TAB_RENAMING_ON_CLICK);
         if response.double_clicked() && rename_on_click {
             events.push(Event::RenameGroup(group.name.to_owned()));
         }
@@ -1396,7 +1414,7 @@ impl ChatterinoApp {
             return;
         };
         // A locked layout keeps the tab where it is.
-        if self.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
+        if self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
             self.window_mut().tabs[index].group = group;
             return;
         }

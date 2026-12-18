@@ -198,7 +198,7 @@ pub fn completion_items(commands: &Commands) -> Vec<chatterino_core::completion:
 impl ChatterinoApp {
     /// The values custom command `{variables}` refer to.
     pub(super) fn command_env(&self, channel_name: &str) -> CommandEnv {
-        let channel = self.state.channel(channel_name);
+        let channel = self.session.state.channel(channel_name);
         CommandEnv {
             channel_name: channel_name.to_owned(),
             channel_id: channel.and_then(|c| c.room_state.room_id.clone()),
@@ -206,11 +206,13 @@ impl ChatterinoApp {
             stream_game: None,
             stream_title: None,
             my_id: self
+                .session
                 .account
                 .as_ref()
                 .map(|a| a.user_id.clone())
                 .unwrap_or_default(),
             my_name: self
+                .session
                 .account
                 .as_ref()
                 .map(|a| a.login.clone())
@@ -221,7 +223,7 @@ impl ChatterinoApp {
 
     /// Adds a system message to a channel (`Channel::addSystemMessage`).
     pub(super) fn add_system_message(&mut self, channel: &str, text: &str) {
-        if let Some(channel) = self.state.channel_mut(channel) {
+        if let Some(channel) = self.session.state.channel_mut(channel) {
             channel.push(chatterino_core::Message::system(text));
         }
     }

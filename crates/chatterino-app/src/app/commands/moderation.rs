@@ -240,7 +240,7 @@ list the VIPs of this channel."
 /// What `parseChannelAction` knows about the current channel: `None`
 /// without one, `Some(None)` when it isn't a Twitch channel.
 fn channel_context(app: &ChatterinoApp, name: &str) -> Option<Option<IncompleteUser>> {
-    let channel = app.state.channel(name)?;
+    let channel = app.session.state.channel(name)?;
     if channel.is_special() {
         return Some(None);
     }
@@ -293,7 +293,7 @@ pub(super) fn twitch_room_id_named(
 }
 
 pub(super) fn my_user_id(app: &ChatterinoApp) -> Option<String> {
-    app.account.as_ref().map(|a| a.user_id.clone())
+    app.session.account.as_ref().map(|a| a.user_id.clone())
 }
 
 /// Which kind of ban an action performs.
@@ -448,9 +448,10 @@ fn channel_action_command(
             app.add_system_message(&ctx.channel, "Failed to warn, you must specify a reason");
             break;
         }
-        let helix = app.helix.clone();
+        let helix = app.session.helix.clone();
         let source = source_user_id.clone();
-        app.services
+        app.session
+            .services
             .spawn_command(ctx.channel.clone(), perform(helix, kind, action, source));
     }
     String::new()
@@ -529,14 +530,16 @@ moderators.";
     };
     let target = ctx.words[1].clone();
     let reason = ctx.words[2..].join(" ");
-    let helix = app.helix.clone();
-    app.services.spawn_command(ctx.channel.clone(), async move {
-        helix
-            .ban_user(&room_id, &source, &target, None, &reason)
-            .await
-            .err()
-            .map(|e| format_ban_timeout_error("ban", &e, &target))
-    });
+    let helix = app.session.helix.clone();
+    app.session
+        .services
+        .spawn_command(ctx.channel.clone(), async move {
+            helix
+                .ban_user(&room_id, &source, &target, None, &reason)
+                .await
+                .err()
+                .map(|e| format_ban_timeout_error("ban", &e, &target))
+        });
     String::new()
 }
 
@@ -549,22 +552,24 @@ fn role_command(app: &mut ChatterinoApp, ctx: &CommandContext, change: RoleChang
         app.add_system_message(&ctx.channel, change.usage());
         return String::new();
     }
-    if app.account.is_none() {
+    if app.session.account.is_none() {
         app.add_system_message(&ctx.channel, change.anonymous());
         return String::new();
     }
     let target = strip_channel_name(&ctx.words[1]).to_owned();
-    let helix = app.helix.clone();
-    app.services.spawn_command(ctx.channel.clone(), async move {
-        let Ok(user) = helix.get_user_by_name(&target).await else {
-            // Equivalent error from IRC.
-            return Some(format!("Invalid username: {target}"));
-        };
-        Some(match change.apply(&helix, &room_id, &user.id).await {
-            Ok(()) => change.success(&user.display_name),
-            Err(error) => change.failure(&error, &user.display_name),
-        })
-    });
+    let helix = app.session.helix.clone();
+    app.session
+        .services
+        .spawn_command(ctx.channel.clone(), async move {
+            let Ok(user) = helix.get_user_by_name(&target).await else {
+                // Equivalent error from IRC.
+                return Some(format!("Invalid username: {target}"));
+            };
+            Some(match change.apply(&helix, &room_id, &user.id).await {
+                Ok(()) => change.success(&user.display_name),
+                Err(error) => change.failure(&error, &user.display_name),
+            })
+        });
     String::new()
 }
 
@@ -619,14 +624,16 @@ fn delete_messages(
         );
         return;
     };
-    let helix = app.helix.clone();
-    app.services.spawn_command(ctx.channel.clone(), async move {
-        helix
-            .delete_chat_messages(&room_id, &moderator, message_id.as_deref())
-            .await
-            .err()
-            .map(|e| format_delete_error(&e, message_id.as_deref().unwrap_or_default()))
-    });
+    let helix = app.session.helix.clone();
+    app.session
+        .services
+        .spawn_command(ctx.channel.clone(), async move {
+            helix
+                .delete_chat_messages(&room_id, &moderator, message_id.as_deref())
+                .await
+                .err()
+                .map(|e| format_delete_error(&e, message_id.as_deref().unwrap_or_default()))
+        });
 }
 
 /// `/clear`.
@@ -653,7 +660,7 @@ pub fn delete_one_message(app: &mut ChatterinoApp, ctx: &CommandContext) -> Stri
         app.add_system_message(&ctx.channel, &format!("Invalid msg-id: \"{message_id}\""));
         return String::new();
     }
-    if let Some(channel) = app.state.channel(&ctx.channel) {
+    if let Some(channel) = app.session.state.channel(&ctx.channel) {
         let broadcasters = channel.messages.iter().any(|m| {
             m.has_id(&message_id) && m.sender.login.as_deref() == Some(channel.name.as_str())
         });
@@ -682,19 +689,21 @@ fn toggle_shield_mode(app: &mut ChatterinoApp, ctx: &CommandContext, activate: b
         );
         return String::new();
     };
-    let helix = app.helix.clone();
-    app.services.spawn_command(ctx.channel.clone(), async move {
-        Some(
-            match helix
-                .update_shield_mode(&room_id, &moderator, activate)
-                .await
-            {
-                Ok(true) => "Shield mode was activated.".to_owned(),
-                Ok(false) => "Shield mode was deactivated.".to_owned(),
-                Err(error) => format_shield_error(&error),
-            },
-        )
-    });
+    let helix = app.session.helix.clone();
+    app.session
+        .services
+        .spawn_command(ctx.channel.clone(), async move {
+            Some(
+                match helix
+                    .update_shield_mode(&room_id, &moderator, activate)
+                    .await
+                {
+                    Ok(true) => "Shield mode was activated.".to_owned(),
+                    Ok(false) => "Shield mode was deactivated.".to_owned(),
+                    Err(error) => format_shield_error(&error),
+                },
+            )
+        });
     String::new()
 }
 
@@ -742,33 +751,35 @@ fn suspicious_treatment(
         return String::new();
     };
     let target = strip_channel_name(&ctx.words[1]).to_owned();
-    let helix = app.helix.clone();
-    app.services.spawn_command(ctx.channel.clone(), async move {
-        let Ok(user) = helix.get_user_by_name(&target).await else {
-            return Some(format!("Failed to query user to {command}"));
-        };
-        let result = match treatment {
-            Treatment::Monitor => {
-                helix
-                    .add_suspicious_user(&room_id, &moderator, &user.id, false)
-                    .await
-            }
-            Treatment::Restrict => {
-                helix
-                    .add_suspicious_user(&room_id, &moderator, &user.id, true)
-                    .await
-            }
-            Treatment::Remove => {
-                helix
-                    .remove_suspicious_user(&room_id, &moderator, &user.id)
-                    .await
-            }
-        };
-        // Success shows up through EventSub.
-        result
-            .err()
-            .map(|e| format!("Failed to {command} user - {}", e.message))
-    });
+    let helix = app.session.helix.clone();
+    app.session
+        .services
+        .spawn_command(ctx.channel.clone(), async move {
+            let Ok(user) = helix.get_user_by_name(&target).await else {
+                return Some(format!("Failed to query user to {command}"));
+            };
+            let result = match treatment {
+                Treatment::Monitor => {
+                    helix
+                        .add_suspicious_user(&room_id, &moderator, &user.id, false)
+                        .await
+                }
+                Treatment::Restrict => {
+                    helix
+                        .add_suspicious_user(&room_id, &moderator, &user.id, true)
+                        .await
+                }
+                Treatment::Remove => {
+                    helix
+                        .remove_suspicious_user(&room_id, &moderator, &user.id)
+                        .await
+                }
+            };
+            // Success shows up through EventSub.
+            result
+                .err()
+                .map(|e| format!("Failed to {command} user - {}", e.message))
+        });
     String::new()
 }
 

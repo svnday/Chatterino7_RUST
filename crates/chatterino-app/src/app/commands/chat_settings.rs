@@ -86,11 +86,11 @@ fn prepare(
     ctx: &CommandContext,
     command: &str,
 ) -> Option<(String, String, RoomState)> {
-    let Some(moderator) = app.account.as_ref().map(|a| a.user_id.clone()) else {
+    let Some(moderator) = app.session.account.as_ref().map(|a| a.user_id.clone()) else {
         app.add_system_message(&ctx.channel, NOT_LOGGED_IN);
         return None;
     };
-    let channel = app.state.channel(&ctx.channel)?;
+    let channel = app.session.state.channel(&ctx.channel)?;
     if channel.is_special() {
         app.add_system_message(
             &ctx.channel,
@@ -109,23 +109,25 @@ fn apply(
     moderator: String,
     change: Change,
 ) {
-    let helix = app.helix.clone();
+    let helix = app.session.helix.clone();
     let unit = if matches!(change, Change::Followers(Some(_))) {
         60
     } else {
         1
     };
-    app.services.spawn_command(ctx.channel.clone(), async move {
-        let (room, me) = (room_id.as_str(), moderator.as_str());
-        let result = match change {
-            Change::EmoteOnly(on) => helix.update_emote_mode(room, me, on).await,
-            Change::Subscribers(on) => helix.update_subscriber_mode(room, me, on).await,
-            Change::Slow(secs) => helix.update_slow_mode(room, me, secs).await,
-            Change::Followers(mins) => helix.update_follower_mode(room, me, mins).await,
-            Change::UniqueChat(on) => helix.update_unique_chat_mode(room, me, on).await,
-        };
-        result.err().map(|e| format_error(&e, unit))
-    });
+    app.session
+        .services
+        .spawn_command(ctx.channel.clone(), async move {
+            let (room, me) = (room_id.as_str(), moderator.as_str());
+            let result = match change {
+                Change::EmoteOnly(on) => helix.update_emote_mode(room, me, on).await,
+                Change::Subscribers(on) => helix.update_subscriber_mode(room, me, on).await,
+                Change::Slow(secs) => helix.update_slow_mode(room, me, secs).await,
+                Change::Followers(mins) => helix.update_follower_mode(room, me, mins).await,
+                Change::UniqueChat(on) => helix.update_unique_chat_mode(room, me, on).await,
+            };
+            result.err().map(|e| format_error(&e, unit))
+        });
 }
 
 /// The on/off commands: refuse when the room is already in that state.
