@@ -3,9 +3,12 @@
 //! Chosen with "Renderer" in the settings (restart to apply). It draws
 //! the main window's tabs, their splits and the chat from the same
 //! [`chatterino_session::Session`] the egui app uses. What isn't ported
-//! yet (typing, settings, popups, emote images) needs the egui renderer;
+//! yet (commands, settings, popups) needs the egui renderer;
 //! "Switch to egui" in the tab bar restarts into it.
 
+mod edit;
+mod images;
+mod input;
 mod message;
 mod wake;
 mod window;
@@ -30,6 +33,7 @@ pub fn run(
         return false;
     };
     gpui::Application::with_platform(platform).run(move |cx: &mut App| {
+        input::bind_keys(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

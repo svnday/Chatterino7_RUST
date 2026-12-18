@@ -214,9 +214,16 @@ struct Popup {
     selected: usize,
 }
 
+/// The tallest the input's text gets before it scrolls
+/// (`SplitInput::scaledMaxHeight`, less the space around the text).
+pub const MAX_TEXT_HEIGHT: f32 = 144.0;
+
 #[derive(Default)]
 pub struct SplitInput {
     pub text: String,
+    /// How tall the text was when last drawn; it wraps, and the box
+    /// around it grows (`ResizingTextEdit::heightForWidth`).
+    pub text_height: f32,
     history: InputHistory,
     /// A running Tab completion (`completionInProgress_`).
     tab: Option<TabCompletion>,
@@ -479,16 +486,36 @@ impl SplitInput {
                 let reserved = 28.0
                     + if style.show_send_button { 48.0 } else { 0.0 }
                     + if style.show_length { 36.0 } else { 0.0 };
-                let response = ui.add(
-                    egui::TextEdit::multiline(&mut self.text)
-                        .id(id)
-                        .hint_text(hint)
-                        .desired_rows(1)
-                        .desired_width(ui.available_width() - reserved)
-                        .layouter(&mut layouter)
-                        .lock_focus(true)
-                        .return_key(None),
-                );
+                let width = ui.available_width() - reserved;
+                let scrolls = self.text_height >= MAX_TEXT_HEIGHT;
+                let edit = egui::TextEdit::multiline(&mut self.text)
+                    .id(id)
+                    .hint_text(hint)
+                    .desired_rows(1)
+                    // A roomier box than egui's default.
+                    .margin(egui::Margin::symmetric(6, 7))
+                    .desired_width(width)
+                    .layouter(&mut layouter)
+                    .lock_focus(true)
+                    .return_key(None);
+                // Past the tallest the box gets, the text scrolls.
+                let response = if scrolls {
+                    egui::ScrollArea::vertical()
+                        .id_salt(id.with("scroll"))
+                        .max_height(MAX_TEXT_HEIGHT)
+                        .min_scrolled_height(MAX_TEXT_HEIGHT)
+                        .max_width(width)
+                        .show(ui, |ui| ui.add(edit))
+                        .inner
+                } else {
+                    ui.add(edit)
+                };
+                let text_height = response.rect.height().min(MAX_TEXT_HEIGHT);
+                if text_height != self.text_height {
+                    // The box around the text is sized from this next frame.
+                    self.text_height = text_height;
+                    ui.ctx().request_repaint();
+                }
                 // `ui_.textEditLength`: red past the limit.
                 let length = self.text.trim().chars().count();
                 if style.show_length && length > 0 {

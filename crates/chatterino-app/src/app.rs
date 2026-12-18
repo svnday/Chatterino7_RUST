@@ -20,7 +20,6 @@ use chatterino_core::theme::{self, AutoReload, Theme, ThemeDescriptor, available
 use chatterino_core::{
     AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, Message, WHISPERS_CHANNEL,
 };
-use chatterino_providers::cache::DiskCache;
 use chatterino_settings::{Settings, keys};
 use chatterino_twitch::RoomState;
 use eframe::egui::{self, Align2, FontId, Sense, vec2};
@@ -53,7 +52,12 @@ const TABS_KEY: &str = "tabs";
 const OLD_HIGHLIGHTS_KEY: &str = "highlighting";
 const OLD_IGNORE_PHRASES_KEY: &str = "ignore/phrases";
 const HEADER_HEIGHT: f32 = 26.0;
-const INPUT_HEIGHT: f32 = 30.0;
+/// The input box around one line of text.
+const INPUT_HEIGHT: f32 = 36.0;
+/// `SplitInput::scaledMaxHeight`.
+const INPUT_MAX_HEIGHT: f32 = 150.0;
+/// Space above and below the input's text box.
+const INPUT_PADDING: f32 = 3.0;
 /// Extra room for the "Replying to" bar (`scaledMaxHeight` grows from
 /// 150 to 250 while replying).
 const REPLY_BAR_HEIGHT: f32 = 48.0;
@@ -454,7 +458,7 @@ impl ChatterinoApp {
             runtime.clone(),
             http.clone(),
             cc.egui_ctx.clone(),
-            disk_cache(&runtime),
+            chatterino_session::disk_cache(&runtime),
         );
         let helix = session.helix.clone();
         let active_window = session.layout.main_index().unwrap_or(0);
@@ -2827,7 +2831,10 @@ impl ChatterinoApp {
         };
 
         // Input (`SplitInput`).
-        let input_height = INPUT_HEIGHT
+        // The box grows as the text wraps (`ResizingTextEdit`).
+        let text_height = self.inputs.get(&id).map_or(0.0, |input| input.text_height);
+        let input_height = (text_height + 2.0 * INPUT_PADDING)
+            .clamp(INPUT_HEIGHT, INPUT_MAX_HEIGHT)
             + if self.inputs.get(&id).is_some_and(SplitInput::has_reply_bar) {
                 REPLY_BAR_HEIGHT
             } else {
@@ -2839,8 +2846,8 @@ impl ChatterinoApp {
                 0.0
             };
         let input_rect = egui::Rect::from_min_max(
-            egui::pos2(rect.min.x + 4.0, rect.max.y - input_height + 3.0),
-            egui::pos2(rect.max.x - 4.0, rect.max.y - 3.0),
+            egui::pos2(rect.min.x + 4.0, rect.max.y - input_height + INPUT_PADDING),
+            egui::pos2(rect.max.x - 4.0, rect.max.y - INPUT_PADDING),
         );
         // Split::updateInputPlaceholder, with Technorino's channel name.
         let hint = if name.starts_with('/')
@@ -3167,28 +3174,6 @@ fn notification_sound(settings: &Settings) -> chatterino_core::highlights::Sound
     }
 }
 
-/// "Visible badges" (`WindowManager::updateWordTypeMask`).
-fn badge_options(settings: &Settings) -> BadgeOptions {
-    BadgeOptions {
-        global_authority: settings.get(&keys::SHOW_BADGES_GLOBAL_AUTHORITY),
-        predictions: settings.get(&keys::SHOW_BADGES_PREDICTIONS),
-        channel_authority: settings.get(&keys::SHOW_BADGES_CHANNEL_AUTHORITY),
-        subscription: settings.get(&keys::SHOW_BADGES_SUBSCRIPTION),
-        vanity: settings.get(&keys::SHOW_BADGES_VANITY),
-        chatterino: settings.get(&keys::SHOW_BADGES_CHATTERINO),
-        ffz: settings.get(&keys::SHOW_BADGES_FFZ),
-        bttv: settings.get(&keys::SHOW_BADGES_BTTV),
-        seventv: settings.get(&keys::SHOW_BADGES_SEVEN_TV),
-        custom_ffz_moderator: settings.get(&keys::USE_CUSTOM_FFZ_MODERATOR_BADGES),
-        custom_ffz_vip: settings.get(&keys::USE_CUSTOM_FFZ_VIP_BADGES),
-        animate_seventv: settings.get(&keys::ANIMATE_SEVEN_TV_BADGES),
-        animate_emotes: settings.get(&keys::ANIMATE_EMOTES),
-        paints: settings.get(&keys::DISPLAY_SEVEN_TV_PAINTS),
-        paint_shadows: settings.get(&keys::DISPLAY_SEVEN_TV_PAINT_SHADOWS),
-        large_paint_shadows: settings.get(&keys::LARGE_SEVEN_TV_PAINT_SHADOWS),
-    }
-}
-
 /// The `/external/imageUploader/*` settings for an upload.
 fn uploader_settings(settings: &Settings) -> crate::image_uploader::UploaderSettings {
     crate::image_uploader::UploaderSettings {
@@ -3393,7 +3378,7 @@ impl eframe::App for ChatterinoApp {
         self.search_popups.set_hidden_messages(hidden);
         self.thread_popups.set_hidden_messages(hidden);
         self.user_cards.set_hidden_messages(hidden);
-        let badge_options = badge_options(&self.session.settings);
+        let badge_options = BadgeOptions::from_settings(&self.session.settings);
         self.chat_view.set_badge_options(badge_options);
         self.search_popups.set_badge_options(badge_options);
         self.thread_popups.set_badge_options(badge_options);
@@ -3449,6 +3434,9 @@ impl eframe::App for ChatterinoApp {
         self.upload_prompt_window();
         if self.settings_dialog.take_login_request() {
             self.login.open = true;
+        }
+        if self.settings_dialog.take_restart_request() {
+            self.restart_into_gpui();
         }
         self.follow_current_account();
         self.login_window();
@@ -3542,6 +3530,33 @@ impl eframe::App for ChatterinoApp {
     fn auto_save_interval(&self) -> std::time::Duration {
         // `WindowManager::queueSave` waits a few seconds after a change.
         std::time::Duration::from_secs(10)
+    }
+}
+
+impl ChatterinoApp {
+    /// The renderer setting now says GPUI (and is saved): starts the app
+    /// again and closes this one.
+    fn restart_into_gpui(&mut self) {
+        self.save_layout();
+        let started = std::env::current_exe().and_then(|exe| {
+            // An override that picked egui for this run mustn't pick it
+            // for the next one too.
+            std::process::Command::new(exe)
+                .env_remove(chatterino_gpui::RENDERER_ENV)
+                .spawn()
+        });
+        match started {
+            Ok(_) => self
+                .ctx
+                .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close),
+            Err(err) => {
+                tracing::error!(%err, "could not restart into the GPUI renderer");
+                self.session
+                    .settings
+                    .set(&keys::RENDERER, chatterino_settings::enums::Renderer::Egui);
+                self.session.settings.save();
+            }
+        }
     }
 }
 
@@ -3647,36 +3662,6 @@ fn completion_settings(settings: &Settings) -> chatterino_core::completion::Comp
         use_smart_emote_completion: settings.get(&keys::USE_SMART_EMOTE_COMPLETION),
         mention_users_with_comma: settings.get(&keys::MENTION_USERS_WITH_COMMA),
     }
-}
-
-/// The image cache under the app-data folder, reading the C++
-/// Chatterino's cache too. Old files are deleted a minute after start, as
-/// in `RunGui.cpp`.
-fn disk_cache(runtime: &Handle) -> DiskCache {
-    let dir = match Paths::new(None) {
-        Ok(paths) => {
-            let settings = Settings::load(&paths.settings).0;
-            paths.cache_directory(&settings.get(&keys::CACHE_PATH))
-        }
-        Err(err) => {
-            tracing::warn!(%err, "no app data folder; caching in the temp folder");
-            std::env::temp_dir().join("chatterino-rust-cache")
-        }
-    };
-    let _ = std::fs::create_dir_all(&dir);
-    // Channels with a big scrollback limit keep their older messages in
-    // a file here instead of in memory; without it they keep them all.
-    if let Err(err) = chatterino_core::cold::enable(&dir.join("Scrollback")) {
-        tracing::warn!(%err, "can't keep scrollback on disk; keeping it in memory");
-    }
-    let cpp = Paths::cpp_root().map(|root| root.join("Cache"));
-    let cache = DiskCache::new(dir, cpp);
-    let old = cache.clone();
-    runtime.spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-        let _ = tokio::task::spawn_blocking(move || old.remove_old()).await;
-    });
-    cache
 }
 
 /// `Window::onAccountSelected`: `Version::fullVersion`, plus the account

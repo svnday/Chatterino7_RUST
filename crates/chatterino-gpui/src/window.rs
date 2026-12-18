@@ -1,5 +1,7 @@
 //! The main window: the tab bar, the selected tab's splits and their chat.
 
+mod manage;
+
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -14,16 +16,20 @@ use chatterino_session::{Legacy, Session, TokenNotice, streamer_mode};
 use chatterino_settings::enums::Renderer;
 use chatterino_settings::{SaveResult, keys};
 use gpui::{
-    AnyElement, Context, Div, FollowMode, ListAlignment, ListOffset, ListState, SharedString, Task,
-    Window, WindowAppearance, div, list, prelude::*, px,
+    AnyElement, Context, Div, Entity, Focusable, FollowMode, ListAlignment, ListOffset, ListState,
+    SharedString, Subscription, Task, Window, WindowAppearance, div, list, prelude::*, px,
 };
 use tokio::runtime::Handle;
 
-use crate::message::{Style, message_row, theme_color};
+use self::manage::PromptKind;
+use crate::images::Images;
+use crate::input::{ChatInput, InputColors, Submit};
+use crate::message::{Assets, Style, message_row, theme_color};
 
 const TAB_BAR_HEIGHT: f32 = 28.0;
 const HEADER_HEIGHT: f32 = 26.0;
-const NOTE_HEIGHT: f32 = 24.0;
+const INPUT_HEIGHT: f32 = 36.0;
+const INPUT_MAX_HEIGHT: f32 = 150.0;
 
 /// What a split shows of its channel.
 struct SplitView {
@@ -119,19 +125,30 @@ pub struct ChatWindow {
     applied: Option<u64>,
     /// Shown in every channel once: logging in again needs egui.
     login_warned: bool,
+    images: Images,
+    /// Each split's input, and what listens for its Enter.
+    inputs: HashMap<SplitId, (Entity<ChatInput>, Subscription)>,
+    /// The shown tab changed: its first split's input takes the keys.
+    focus_input: bool,
+    /// The one-line question that is open, if any.
+    prompt: Option<manage::Prompt>,
+    /// The split whose input gets the keys when focus is handed out.
+    focus_split: Option<SplitId>,
+    focus_prompt: bool,
     _wakes: Task<()>,
 }
 
 impl ChatWindow {
     pub fn new(runtime: Handle, extra_channels: &[String], cx: &mut Context<Self>) -> Self {
         let (repaint, mut wakes) = crate::wake::channel();
-        let session = Session::new(
-            runtime,
-            repaint,
-            chatterino_providers::http_client(),
-            extra_channels,
-            &Legacy::default(),
+        let http = chatterino_providers::http_client();
+        let images = Images::new(
+            runtime.clone(),
+            http.clone(),
+            chatterino_session::disk_cache(&runtime),
+            repaint.clone(),
         );
+        let session = Session::new(runtime, repaint, http, extra_channels, &Legacy::default());
         // Background work asks to draw through `repaint`; catch up here,
         // on the UI thread.
         let wakes = cx.spawn(async move |this, cx| {
@@ -158,6 +175,12 @@ impl ChatWindow {
             splits: HashMap::new(),
             applied: None,
             login_warned: false,
+            images,
+            inputs: HashMap::new(),
+            focus_input: true,
+            prompt: None,
+            focus_split: None,
+            focus_prompt: false,
             _wakes: wakes,
         };
         window.session.sync_channels(std::iter::empty());
@@ -185,10 +208,16 @@ impl ChatWindow {
             }
         }
         self.session.emotes.poll(&mut self.session.state);
+        // A loaded image can be another size than the space kept for it.
+        if self.images.poll(cx) {
+            for view in self.splits.values() {
+                view.list.remeasure();
+            }
+        }
         // Sounds, toasts and taskbar flashes aren't ported yet.
         self.session.state.alerts.clear();
         self.session.services.take_alerts();
-        self.sync_views();
+        self.sync_views(cx);
         cx.notify();
     }
 
@@ -213,10 +242,15 @@ impl ChatWindow {
         // Points to pixels, as Qt does at 96 DPI.
         let size = f64::from(s.get(&keys::CHAT_FONT_SIZE)) * 96.0 / 72.0;
         self.style = Style::new(&self.theme, &s.get(&keys::CHAT_FONT_FAMILY), size as f32);
+        let colors = self.input_colors();
+        for (input, _) in self.inputs.values() {
+            input.update(cx, |input, _| input.colors = colors);
+        }
         self.style.announcement_header = s.get(&keys::SHOW_ANNOUNCEMENT_HEADER);
         self.style.subscription_header = s.get(&keys::SHOW_SUBSCRIPTION_HEADER);
         self.style.watch_streak_header = s.get(&keys::SHOW_WATCH_STREAK_HEADER);
         self.style.header_timestamps = s.get(&keys::SHOW_HEADER_TIMESTAMPS);
+        self.style.badges = chatterino_session::BadgeOptions::from_settings(s);
         self.style.hide_moderated = s.get(&keys::HIDE_MODERATED);
         // `hideModerationActions || shouldHideModActions()`.
         self.style.hide_moderation_actions = s.get(&keys::HIDE_MODERATION_ACTIONS)
@@ -233,7 +267,7 @@ impl ChatWindow {
         tabs.iter().position(|t| t.selected).unwrap_or(0)
     }
 
-    fn select_tab(&mut self, index: usize) {
+    fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         for (i, tab) in self
             .session
             .layout
@@ -245,11 +279,12 @@ impl ChatWindow {
             tab.selected = i == index;
         }
         self.session.save_layout();
-        self.sync_views();
+        self.focus_input = true;
+        self.sync_views(cx);
     }
 
     /// Brings the selected tab's splits up to date with their channels.
-    fn sync_views(&mut self) {
+    fn sync_views(&mut self, cx: &mut Context<Self>) {
         let selected = self.selected_tab();
         let Some(main) = self.session.layout.main_index() else {
             return;
@@ -267,17 +302,80 @@ impl ChatWindow {
                 .entry(split.id)
                 .or_insert_with(SplitView::new)
                 .sync(channel);
+            let id = split.id;
+            let colors = self.input_colors();
+            self.inputs.entry(id).or_insert_with(|| {
+                let input = cx.new(|cx| ChatInput::new(colors, cx));
+                let sent = cx.subscribe(&input, move |this, _, Submit(text), cx| {
+                    this.send(id, text, cx);
+                });
+                (input, sent)
+            });
+        }
+    }
+
+    /// Typing goes to the shown tab's first split.
+    fn focus_first_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.selected_tab();
+        let input = self
+            .session
+            .layout
+            .main_index()
+            .and_then(|main| self.session.layout.windows[main].tabs.get(selected))
+            .and_then(|tab| {
+                let splits = tab.splits.splits();
+                splits
+                    .iter()
+                    .find(|split| Some(split.id) == self.focus_split)
+                    .or(splits.first())
+                    .and_then(|split| self.inputs.get(&split.id))
+            });
+        if let Some((input, _)) = input {
+            window.focus(&input.focus_handle(cx), cx);
+        }
+    }
+
+    fn input_colors(&self) -> InputColors {
+        InputColors {
+            text: theme_color(self.theme.splits.input.text),
+            selection: theme_color(self.theme.messages.selection),
+            cursor: theme_color(self.theme.splits.input.text),
+        }
+    }
+
+    /// `SplitInput`'s Enter: what was typed goes to the split's channel.
+    /// Commands aren't ported, so a line starting with `/` is sent as it
+    /// is.
+    fn send(&mut self, split: SplitId, text: &str, cx: &mut Context<Self>) {
+        let channel = self
+            .session
+            .layout
+            .windows
+            .iter()
+            .flat_map(|window| &window.tabs)
+            .flat_map(|tab| tab.splits.splits())
+            .find(|s| s.id == split)
+            .and_then(split_channel_name);
+        if let Some(channel) = channel {
+            self.session.send_reply(&channel, text, None);
+            self.sync_views(cx);
+            cx.notify();
         }
     }
 
     /// The message a split's list shows at `index`.
-    fn message_element(&self, split: SplitId, channel: &str, index: usize) -> AnyElement {
+    fn message_element(&mut self, split: SplitId, channel: &str, index: usize) -> AnyElement {
         let message = self.splits.get(&split).and_then(|view| {
             let channel = self.session.state.channel(channel)?;
-            view.index.message(channel, index)
+            Some((view.index.seq(index), view.index.message(channel, index)?))
         });
+        let mut assets = Assets {
+            images: &mut self.images,
+            badges: &self.session.emotes.badges,
+            channel,
+        };
         match message {
-            Some(message) => message_row(&message, &self.style).into_any_element(),
+            Some((seq, message)) => message_row(seq, &message, &self.style, &mut assets),
             None => div().into_any_element(),
         }
     }
@@ -341,13 +439,54 @@ impl ChatWindow {
                     .text_color(theme_color(colors.text))
                     .hover(move |style| style.bg(hover))
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_tab(i);
-                        cx.notify();
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                        // Double click: rename (`NotebookTab`).
+                        if event.click_count() >= 2 {
+                            this.open_prompt(PromptKind::RenameTab(i), cx);
+                        } else {
+                            this.select_tab(i, cx);
+                            cx.notify();
+                        }
                     }))
-                    .child(SharedString::from(tab.title())),
+                    .child(SharedString::from(tab.title()))
+                    .when(i == selected, |tab| {
+                        tab.child(
+                            div()
+                                .id(("close-tab", i))
+                                .ml(px(6.0))
+                                .px(px(3.0))
+                                .rounded(px(3.0))
+                                .hover(move |style| style.bg(hover))
+                                .on_click(cx.listener(
+                                    move |this, event: &gpui::ClickEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        // The second click of a double click
+                                        // would close the tab that moved here.
+                                        if event.click_count() <= 1 {
+                                            this.close_tab(i, cx);
+                                        }
+                                    },
+                                ))
+                                .child("×"),
+                        )
+                    }),
             );
         }
+        let plus_hover = theme_color(tabs.regular.backgrounds.hover);
+        bar = bar.child(
+            div()
+                .id("new-tab")
+                .h_full()
+                .flex()
+                .flex_none()
+                .items_center()
+                .px(px(10.0))
+                .text_color(theme_color(tabs.regular.text))
+                .hover(move |style| style.bg(plus_hover))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.open_prompt(PromptKind::NewTab, cx)))
+                .child("+"),
+        );
         let state = &self.session.state;
         let status = if state.connected {
             String::new()
@@ -388,13 +527,49 @@ impl ChatWindow {
             .flex()
             .flex_none()
             .items_center()
-            .justify_center()
             .text_size(px(12.0))
             .bg(theme_color(splits.header.background))
             .border_1()
             .border_color(theme_color(splits.header.border))
-            .text_color(theme_color(splits.header.text))
-            .child(SharedString::from(split_title(split)));
+            .text_color(theme_color(splits.header.text));
+        let split_id = split.id;
+        let header_hover = theme_color(splits.header.border);
+        let header_button = |name: &'static str, label: &'static str| {
+            div()
+                .id((name, split_id))
+                .flex_none()
+                .px(px(7.0))
+                .rounded(px(3.0))
+                .cursor_pointer()
+                .hover(move |style| style.bg(header_hover))
+                .child(label)
+        };
+        let header = header
+            // As wide as the buttons on the right, to center the title.
+            .child(div().flex_none().w(px(44.0)))
+            .child(
+                div()
+                    .id(("split-title", split_id))
+                    .flex_1()
+                    .flex()
+                    .justify_center()
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    // `SplitHeader`: a click on the title changes the channel.
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_prompt(PromptKind::ChangeChannel(split_id), cx);
+                    }))
+                    .child(SharedString::from(split_title(split))),
+            )
+            .child(
+                header_button("add-split", "+").on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_prompt(PromptKind::AddSplit(Some(split_id)), cx)
+                })),
+            )
+            .child(
+                header_button("close-split", "×")
+                    .on_click(cx.listener(move |this, _, _, cx| this.close_split(split_id, cx))),
+            );
         let chat = match (split_channel_name(split), self.splits.get(&split.id)) {
             (Some(channel), Some(view)) => {
                 let this = cx.weak_entity();
@@ -403,7 +578,9 @@ impl ChatWindow {
                     list(view.list.clone(), move |index, _, cx| {
                         this.upgrade().map_or_else(
                             || div().into_any_element(),
-                            |this| this.read(cx).message_element(id, &channel, index),
+                            |this| {
+                                this.update(cx, |this, _| this.message_element(id, &channel, index))
+                            },
                         )
                     })
                     .size_full(),
@@ -411,17 +588,26 @@ impl ChatWindow {
             }
             _ => div().flex_1(),
         };
-        let note = div()
-            .h(px(NOTE_HEIGHT))
+        let input = div()
+            // One line at least; taller as the text wraps, up to
+            // `SplitInput::scaledMaxHeight`.
+            .min_h(px(INPUT_HEIGHT))
+            .max_h(px(INPUT_MAX_HEIGHT))
+            .overflow_hidden()
             .w_full()
             .flex()
             .flex_none()
-            .items_center()
+            // Text taller than that keeps its last rows in view.
+            .items_end()
             .px(px(8.0))
-            .text_size(px(11.0))
+            .py(px(9.0))
+            .font_family(self.style.font.clone())
+            .text_size(self.style.font_size)
+            .line_height(self.style.font_size * 1.3)
             .bg(theme_color(splits.input.background))
-            .text_color(theme_color(self.theme.messages.text_colors.system))
-            .child("Typing isn't in the GPUI renderer yet. Switch to egui to chat.");
+            .border_t_1()
+            .border_color(theme_color(splits.header.border))
+            .children(self.inputs.get(&split.id).map(|(input, _)| input.clone()));
         div()
             .absolute()
             .left(px(rect.x))
@@ -434,12 +620,19 @@ impl ChatWindow {
             .bg(theme_color(self.theme.messages.backgrounds.regular))
             .child(header)
             .child(chat)
-            .child(note)
+            .child(input)
     }
 }
 
 impl Render for ChatWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.style.pixels_per_point = window.scale_factor();
+        if std::mem::take(&mut self.focus_prompt) {
+            self.focus_prompt(window, cx);
+            self.focus_input = false;
+        } else if std::mem::take(&mut self.focus_input) && self.prompt.is_none() {
+            self.focus_first_input(window, cx);
+        }
         let size = window.viewport_size();
         let area = Rect::new(
             0.0,
@@ -461,14 +654,34 @@ impl Render for ChatWindow {
                     body = body.child(self.split(split, *rect, cx));
                 }
             }
+            // `SplitContainer` with no splits: a button that adds one.
+            if tab.splits.splits().is_empty() {
+                body = body.flex().items_center().justify_center().child(
+                    div()
+                        .id("add-first-split")
+                        .px(px(14.0))
+                        .py(px(8.0))
+                        .rounded(px(4.0))
+                        .border_1()
+                        .border_color(theme_color(self.theme.splits.header.border))
+                        .text_color(theme_color(self.theme.splits.header.text))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_prompt(PromptKind::AddSplit(None), cx);
+                        }))
+                        .child("Click to add a split"),
+                );
+            }
         }
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(theme_color(self.theme.splits.background))
+            .relative()
             .child(self.tab_bar(cx))
             .child(body)
+            .children(self.prompt_overlay(cx))
     }
 }
 

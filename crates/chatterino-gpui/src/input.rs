@@ -1,0 +1,626 @@
+//! The chat input: text with a cursor, selection, clipboard and input
+//! method support. It wraps and grows with what is typed, like
+//! `ResizingTextEdit`. Enter emits [`Submit`].
+//!
+//! GPUI has no text field; this follows the shape its `EntityInputHandler`
+//! asks for. The editing itself is in [`crate::edit`].
+
+use std::ops::Range;
+
+use gpui::{
+    App, AvailableSpace, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    GlobalElementId, InspectorElementId, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, SharedString, TextRun, UTF16Selection,
+    UnderlineStyle, Window, WrappedLine, actions, div, fill, point, prelude::*, px, relative, size,
+};
+
+use crate::edit::Editor;
+
+actions!(
+    chat_input,
+    [
+        Backspace,
+        Delete,
+        Left,
+        Right,
+        SelectLeft,
+        SelectRight,
+        WordLeft,
+        WordRight,
+        SelectWordLeft,
+        SelectWordRight,
+        Home,
+        End,
+        SelectHome,
+        SelectEnd,
+        SelectAll,
+        Copy,
+        Cut,
+        Paste,
+        Send,
+        Cancel,
+    ]
+);
+
+const KEY_CONTEXT: &str = "ChatInput";
+
+/// The input's keys. Call once, when the app starts.
+pub fn bind_keys(cx: &mut App) {
+    let context = Some(KEY_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("backspace", Backspace, context),
+        KeyBinding::new("delete", Delete, context),
+        KeyBinding::new("left", Left, context),
+        KeyBinding::new("right", Right, context),
+        KeyBinding::new("shift-left", SelectLeft, context),
+        KeyBinding::new("shift-right", SelectRight, context),
+        KeyBinding::new("ctrl-left", WordLeft, context),
+        KeyBinding::new("ctrl-right", WordRight, context),
+        KeyBinding::new("ctrl-shift-left", SelectWordLeft, context),
+        KeyBinding::new("ctrl-shift-right", SelectWordRight, context),
+        KeyBinding::new("home", Home, context),
+        KeyBinding::new("end", End, context),
+        KeyBinding::new("shift-home", SelectHome, context),
+        KeyBinding::new("shift-end", SelectEnd, context),
+        KeyBinding::new("ctrl-a", SelectAll, context),
+        KeyBinding::new("ctrl-c", Copy, context),
+        KeyBinding::new("ctrl-x", Cut, context),
+        KeyBinding::new("ctrl-v", Paste, context),
+        KeyBinding::new("enter", Send, context),
+        KeyBinding::new("escape", Cancel, context),
+    ]);
+}
+
+/// Enter was pressed; the text that was typed.
+pub struct Submit(pub String);
+
+/// Escape was pressed.
+pub struct Cancelled;
+
+/// The input's colors.
+#[derive(Clone, Copy)]
+pub struct InputColors {
+    pub text: Rgba,
+    pub selection: Rgba,
+    pub cursor: Rgba,
+}
+
+pub struct ChatInput {
+    editor: Editor,
+    focus: FocusHandle,
+    pub colors: InputColors,
+    /// The text as last drawn, and where, for clicks and input methods.
+    line: Option<WrappedLine>,
+    bounds: Option<Bounds<Pixels>>,
+    line_height: Pixels,
+    /// The mouse is held down, selecting.
+    selecting: bool,
+}
+
+impl EventEmitter<Submit> for ChatInput {}
+impl EventEmitter<Cancelled> for ChatInput {}
+
+impl Focusable for ChatInput {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl ChatInput {
+    pub fn new(colors: InputColors, cx: &mut Context<Self>) -> Self {
+        Self {
+            editor: Editor::default(),
+            focus: cx.focus_handle(),
+            colors,
+            line: None,
+            bounds: None,
+            line_height: px(0.0),
+            selecting: false,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        self.editor.text()
+    }
+
+    /// Replaces the text; the cursor goes to its end.
+    pub fn set_text(&mut self, text: &str) {
+        self.editor.take();
+        self.editor.replace(None, text);
+    }
+
+    /// After anything that changes the text or the selection.
+    fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.invalidate_character_coordinates();
+        cx.notify();
+    }
+
+    fn edit(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Editor),
+    ) {
+        edit(&mut self.editor);
+        self.changed(window, cx);
+    }
+
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.editor.selected_text();
+        if !selected.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
+        }
+    }
+
+    fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.editor.selected_text();
+        if !selected.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
+            self.edit(window, cx, |e| {
+                e.replace(None, "");
+            });
+        }
+    }
+
+    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.edit(window, cx, |e| {
+                e.replace(None, &text);
+            });
+        }
+    }
+
+    fn send(&mut self, _: &Send, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.editor.take();
+        self.changed(window, cx);
+        cx.emit(Submit(text));
+    }
+
+    /// The text offset under a point in the window.
+    fn offset_at(&self, position: Point<Pixels>) -> usize {
+        let (Some(bounds), Some(line)) = (self.bounds, &self.line) else {
+            return 0;
+        };
+        if self.editor.text().is_empty() {
+            return 0;
+        }
+        // Below the last row counts as the last row.
+        let mut position = position - bounds.origin;
+        let last_row = line.size(self.line_height).height - self.line_height / 2.0;
+        position.y = position.y.clamp(px(0.0), last_row.max(px(0.0)));
+        match line.closest_index_for_position(position, self.line_height) {
+            Ok(index) | Err(index) => index,
+        }
+    }
+
+    /// Where in the last drawn text `index` is, from its top left.
+    fn position_of(&self, index: usize) -> Option<Point<Pixels>> {
+        let line = self.line.as_ref()?;
+        line.position_for_index(index.min(line.len()), self.line_height)
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.selecting = true;
+        let offset = self.offset_at(event.position);
+        if event.click_count >= 2 {
+            self.edit(window, cx, Editor::select_all);
+        } else {
+            self.edit(window, cx, |e| e.move_to(offset, event.modifiers.shift));
+        }
+    }
+
+    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.selecting = false;
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selecting {
+            let offset = self.offset_at(event.position);
+            self.edit(window, cx, |e| e.move_to(offset, true));
+        }
+    }
+}
+
+impl EntityInputHandler for ChatInput {
+    fn text_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        actual_range: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let range = self.editor.range_from_utf16(&range_utf16);
+        *actual_range = Some(self.editor.range_to_utf16(&range));
+        Some(self.editor.text()[range].to_owned())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let selection = self.editor.selection();
+        Some(UTF16Selection {
+            range: self.editor.range_to_utf16(&selection),
+            reversed: self.editor.cursor() == selection.start && !selection.is_empty(),
+        })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.editor
+            .marked()
+            .map(|range| self.editor.range_to_utf16(&range))
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.editor.unmark();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = range_utf16.map(|range| self.editor.range_from_utf16(&range));
+        self.edit(window, cx, |e| {
+            e.replace(range, text);
+        });
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range_utf16: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = range_utf16.map(|range| self.editor.range_from_utf16(&range));
+        // The selection is a UTF-16 range within the new text.
+        let selected = new_selected_range_utf16.map(|range| {
+            let bytes = |units: usize| {
+                let mut seen = 0;
+                for (i, c) in new_text.char_indices() {
+                    if seen >= units {
+                        return i;
+                    }
+                    seen += c.len_utf16();
+                }
+                new_text.len()
+            };
+            bytes(range.start)..bytes(range.end)
+        });
+        self.edit(window, cx, |e| {
+            e.replace_and_mark(range, new_text, selected)
+        });
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        bounds: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        // This is asked right after an edit, before the new text is
+        // drawn: the last drawn text is close enough to place an input
+        // method's window.
+        let range = self.editor.range_from_utf16(&range_utf16);
+        let start = self.position_of(range.start)?;
+        let end = self.position_of(range.end)?;
+        // A range over several rows: its first row.
+        let right = if end.y == start.y {
+            end.x
+        } else {
+            bounds.size.width
+        };
+        Some(Bounds::from_corners(
+            bounds.origin + start,
+            bounds.origin + point(right, start.y + self.line_height),
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        point: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        self.bounds?.contains(&point).then_some(())?;
+        Some(self.editor.to_utf16(self.offset_at(point)))
+    }
+}
+
+impl Render for ChatInput {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn on<A: gpui::Action>(
+            cx: &mut Context<ChatInput>,
+            edit: fn(&mut Editor),
+        ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+            cx.listener(move |this, _: &A, window, cx| this.edit(window, cx, edit))
+        }
+        div()
+            .w_full()
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus)
+            .cursor(CursorStyle::IBeam)
+            .on_action(on::<Backspace>(cx, Editor::backspace))
+            .on_action(on::<Delete>(cx, Editor::delete))
+            .on_action(on::<Left>(cx, |e| e.left(false)))
+            .on_action(on::<Right>(cx, |e| e.right(false)))
+            .on_action(on::<SelectLeft>(cx, |e| e.left(true)))
+            .on_action(on::<SelectRight>(cx, |e| e.right(true)))
+            .on_action(on::<WordLeft>(cx, |e| e.word_left(false)))
+            .on_action(on::<WordRight>(cx, |e| e.word_right(false)))
+            .on_action(on::<SelectWordLeft>(cx, |e| e.word_left(true)))
+            .on_action(on::<SelectWordRight>(cx, |e| e.word_right(true)))
+            .on_action(on::<Home>(cx, |e| e.move_to(0, false)))
+            .on_action(on::<End>(cx, |e| e.move_to(usize::MAX, false)))
+            .on_action(on::<SelectHome>(cx, |e| e.move_to(0, true)))
+            .on_action(on::<SelectEnd>(cx, |e| e.move_to(usize::MAX, true)))
+            .on_action(on::<SelectAll>(cx, Editor::select_all))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::cut))
+            .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::send))
+            .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(Cancelled)))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .child(Line { input: cx.entity() })
+    }
+}
+
+/// Draws the input's text, selection and cursor, and tells the window
+/// where typed text goes.
+struct Line {
+    input: Entity<ChatInput>,
+}
+
+/// The rows a selection covers, as rectangles from the text's top left.
+fn selection_rows(
+    start: Point<Pixels>,
+    end: Point<Pixels>,
+    width: Pixels,
+    line_height: Pixels,
+) -> Vec<Bounds<Pixels>> {
+    if start.y == end.y {
+        return vec![Bounds::from_corners(
+            start,
+            point(end.x, end.y + line_height),
+        )];
+    }
+    let mut rows = vec![Bounds::from_corners(
+        start,
+        point(width, start.y + line_height),
+    )];
+    if end.y > start.y + line_height {
+        rows.push(Bounds::from_corners(
+            point(px(0.0), start.y + line_height),
+            point(width, end.y),
+        ));
+    }
+    rows.push(Bounds::from_corners(
+        point(px(0.0), end.y),
+        point(end.x, end.y + line_height),
+    ));
+    rows
+}
+
+impl Element for Line {
+    type RequestLayoutState = ();
+    type PrepaintState = Option<WrappedLine>;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        // As tall as the text is when wrapped at the width on offer.
+        let text = SharedString::from(self.input.read(cx).editor.text().to_owned());
+        let text_style = window.text_style();
+        let font_size = text_style.font_size.to_pixels(window.rem_size());
+        let line_height = window.line_height();
+        let run = TextRun {
+            len: text.len(),
+            font: text_style.font(),
+            color: text_style.color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let mut style = gpui::Style::default();
+        style.size.width = relative(1.0).into();
+        let layout = window.request_measured_layout(style, move |known, available, window, _| {
+            let width = known.width.or(match available.width {
+                AvailableSpace::Definite(width) => Some(width),
+                AvailableSpace::MinContent | AvailableSpace::MaxContent => None,
+            });
+            let height = window
+                .text_system()
+                .shape_text(
+                    text.clone(),
+                    font_size,
+                    std::slice::from_ref(&run),
+                    width,
+                    None,
+                )
+                .ok()
+                .and_then(|lines| lines.first().map(|line| line.size(line_height).height))
+                .unwrap_or(line_height);
+            size(width.unwrap_or(px(0.0)), height.max(line_height))
+        });
+        (layout, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<WrappedLine> {
+        let input = self.input.read(cx);
+        let text = SharedString::from(input.editor.text().to_owned());
+        let style = window.text_style();
+        let run = TextRun {
+            len: text.len(),
+            font: style.font(),
+            color: input.colors.text.into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        // Text an input method is composing is underlined.
+        let runs: Vec<TextRun> = match input.editor.marked() {
+            Some(marked) => [
+                (0..marked.start, false),
+                (marked.clone(), true),
+                (marked.end..text.len(), false),
+            ]
+            .into_iter()
+            .filter(|(range, _)| !range.is_empty())
+            .map(|(range, underlined)| TextRun {
+                len: range.len(),
+                underline: underlined.then(|| UnderlineStyle {
+                    color: Some(run.color),
+                    thickness: px(1.0),
+                    wavy: false,
+                }),
+                ..run.clone()
+            })
+            .collect(),
+            None => vec![run],
+        };
+        let font_size = style.font_size.to_pixels(window.rem_size());
+        // The text has no line breaks, so it is one wrapped line.
+        window
+            .text_system()
+            .shape_text(text, font_size, &runs, Some(bounds.size.width), None)
+            .ok()?
+            .into_iter()
+            .next()
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        line: &mut Option<WrappedLine>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let line_height = window.line_height();
+        let line = line.take();
+        let input = self.input.read(cx);
+        let focus = input.focus.clone();
+        let colors = input.colors;
+        let selection = input.editor.selection();
+        let cursor = input.editor.cursor();
+        window.handle_input(
+            &focus,
+            ElementInputHandler::new(bounds, self.input.clone()),
+            cx,
+        );
+        let position = |index: usize| {
+            line.as_ref()
+                .and_then(|line| line.position_for_index(index.min(line.len()), line_height))
+                .unwrap_or_default()
+        };
+        if !selection.is_empty() {
+            let rows = selection_rows(
+                position(selection.start),
+                position(selection.end),
+                bounds.size.width,
+                line_height,
+            );
+            for row in rows {
+                window.paint_quad(fill(
+                    Bounds::new(bounds.origin + row.origin, row.size),
+                    colors.selection,
+                ));
+            }
+        }
+        if let Some(line) = &line {
+            let _ = line.paint(
+                bounds.origin,
+                line_height,
+                gpui::TextAlign::Left,
+                Some(bounds),
+                window,
+                cx,
+            );
+        }
+        if focus.is_focused(window) {
+            window.paint_quad(fill(
+                Bounds::new(bounds.origin + position(cursor), size(px(1.5), line_height)),
+                colors.cursor,
+            ));
+        }
+        self.input.update(cx, |input, _| {
+            input.line = line;
+            input.bounds = Some(bounds);
+            input.line_height = line_height;
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_selection_over_rows_covers_each_row() {
+        let lh = px(10.0);
+        let width = px(100.0);
+        // One row.
+        let rows = selection_rows(point(px(5.0), px(0.0)), point(px(40.0), px(0.0)), width, lh);
+        assert_eq!(
+            rows,
+            [Bounds::new(point(px(5.0), px(0.0)), size(px(35.0), lh))]
+        );
+        // Three rows: to the right edge, a full row, from the left edge.
+        let rows = selection_rows(
+            point(px(60.0), px(0.0)),
+            point(px(20.0), px(20.0)),
+            width,
+            lh,
+        );
+        assert_eq!(
+            rows,
+            [
+                Bounds::new(point(px(60.0), px(0.0)), size(px(40.0), lh)),
+                Bounds::new(point(px(0.0), px(10.0)), size(width, lh)),
+                Bounds::new(point(px(0.0), px(20.0)), size(px(20.0), lh)),
+            ]
+        );
+        // Two rows have no full row between them.
+        let rows = selection_rows(
+            point(px(60.0), px(0.0)),
+            point(px(20.0), px(10.0)),
+            width,
+            lh,
+        );
+        assert_eq!(rows.len(), 2);
+    }
+}

@@ -1145,6 +1145,8 @@ dependencies = [
  "gpui",
  "gpui_platform_linux",
  "gpui_platform_windows",
+ "image",
+ "reqwest",
  "tokio",
  "tracing",
 ]
