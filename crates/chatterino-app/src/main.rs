@@ -24,6 +24,7 @@ mod emotes;
 mod followed_channels;
 mod fonts;
 mod images;
+mod link_info;
 mod quick_switcher;
 mod reply_thread_popup;
 mod search_popup;

@@ -286,6 +286,34 @@ impl Helix {
         }
     }
 
+    /// `Helix::getUserEmotes`: every emote the user can use, all pages.
+    /// <https://dev.twitch.tv/docs/api/reference#get-user-emotes>
+    ///
+    /// Errors: `UserMissingScope`, `Forwarded`, `Unknown`.
+    pub async fn get_user_emotes(&self, user_id: &str) -> Result<Vec<UserEmote>, Error> {
+        let mut result = Vec::new();
+        let mut cursor = String::new();
+        loop {
+            let mut query = vec![("user_id", user_id)];
+            if !cursor.is_empty() {
+                query.push(("after", cursor.as_str()));
+            }
+            let response = self.get("chat/emotes/user", &query).await.map_err(|f| {
+                f.into_error(|status, message| match status {
+                    401 if starts_with_ci(message, "Missing scope") => ErrorKind::UserMissingScope,
+                    _ => ErrorKind::Forwarded,
+                })
+            })?;
+            let page: Page<UserEmote> = response.json()?;
+            let empty = page.data.is_empty();
+            result.extend(page.data);
+            cursor = page.pagination.cursor.unwrap_or_default();
+            if empty || cursor.is_empty() {
+                return Ok(result);
+            }
+        }
+    }
+
     /// `Helix::blockUser`. The C++ reports any failure the same way.
     /// <https://dev.twitch.tv/docs/api/reference#block-user>
     pub async fn block_user(&self, target_user_id: &str) -> Result<(), Error> {
@@ -309,6 +337,83 @@ impl Helix {
         ))
         .await
         .map_err(|f| f.into_error(|_, _| ErrorKind::Unknown))?;
+        Ok(())
+    }
+
+    /// `Helix::sendWhisper`.
+    /// <https://dev.twitch.tv/docs/api/reference#send-whisper>
+    ///
+    /// Errors: `WhisperSelf`, `NoVerifiedPhone`, `RecipientBlockedUser`,
+    /// `UserMissingScope`, `UserNotAuthorized`, `Ratelimited`, `Forwarded`,
+    /// `Unknown`.
+    pub async fn send_whisper(
+        &self,
+        from_user_id: &str,
+        to_user_id: &str,
+        message: &str,
+    ) -> Result<(), Error> {
+        let response = self
+            .send(
+                self.request(
+                    Method::POST,
+                    "whispers",
+                    &[("from_user_id", from_user_id), ("to_user_id", to_user_id)],
+                )
+                .json(&serde_json::json!({ "message": message })),
+            )
+            .await
+            .map_err(|f| {
+                f.into_error(|status, message| match status {
+                    400 if starts_with_ci(message, "A user cannot whisper themself") => {
+                        ErrorKind::WhisperSelf
+                    }
+                    400 => ErrorKind::Forwarded,
+                    401 if starts_with_ci(message, "Missing scope") => ErrorKind::UserMissingScope,
+                    401 if starts_with_ci(
+                        message,
+                        "the sender does not have a verified phone number",
+                    ) =>
+                    {
+                        ErrorKind::NoVerifiedPhone
+                    }
+                    401 | 404 => ErrorKind::Forwarded,
+                    403 if starts_with_ci(
+                        message,
+                        "The recipient's settings prevent this sender from whispering them",
+                    ) =>
+                    {
+                        ErrorKind::RecipientBlockedUser
+                    }
+                    403 => ErrorKind::UserNotAuthorized,
+                    429 => ErrorKind::Ratelimited,
+                    _ => ErrorKind::Unknown,
+                })
+            })?;
+        warn_unexpected_status("sending a whisper", response.status, 204);
+        Ok(())
+    }
+
+    /// `Helix::updateUserChatColor`.
+    /// <https://dev.twitch.tv/docs/api/reference#update-user-chat-color>
+    ///
+    /// Errors: `InvalidColor`, `UserMissingScope`, `Forwarded`, `Unknown`.
+    pub async fn update_user_chat_color(&self, user_id: &str, color: &str) -> Result<(), Error> {
+        let response = self
+            .send(
+                self.request(Method::PUT, "chat/color", &[])
+                    .json(&serde_json::json!({ "user_id": user_id, "color": color })),
+            )
+            .await
+            .map_err(|f| {
+                f.into_error(|status, message| match status {
+                    400 if starts_with_ci(message, "invalid color") => ErrorKind::InvalidColor,
+                    400 => ErrorKind::Forwarded,
+                    401 if starts_with_ci(message, "Missing scope") => ErrorKind::UserMissingScope,
+                    401 => ErrorKind::Forwarded,
+                    _ => ErrorKind::Unknown,
+                })
+            })?;
+        warn_unexpected_status("updating the chat color", response.status, 204);
         Ok(())
     }
 
@@ -866,6 +971,258 @@ impl Helix {
         Ok(())
     }
 
+    /// `Helix::warnUser`: warns `user_id`; `reason` is required.
+    /// <https://dev.twitch.tv/docs/api/reference#warn-chat-user>
+    ///
+    /// Errors: `CannotWarnUser`, `ConflictingOperation`, `UserMissingScope`,
+    /// `UserNotAuthorized`, `Ratelimited`, `Forwarded`, `Unknown`.
+    pub async fn warn_user(
+        &self,
+        broadcaster_id: &str,
+        moderator_id: &str,
+        user_id: &str,
+        reason: &str,
+    ) -> Result<(), Error> {
+        let response = self
+            .send(
+                self.request(
+                    Method::POST,
+                    "moderation/warnings",
+                    &[
+                        ("broadcaster_id", broadcaster_id),
+                        ("moderator_id", moderator_id),
+                    ],
+                )
+                .json(&serde_json::json!({
+                    "data": { "reason": reason, "user_id": user_id }
+                })),
+            )
+            .await
+            .map_err(|f| {
+                f.into_error(|status, message| match status {
+                    400 if starts_with_ci(
+                        message,
+                        "The user specified in the user_id field may not be warned",
+                    ) =>
+                    {
+                        ErrorKind::CannotWarnUser
+                    }
+                    409 => ErrorKind::ConflictingOperation,
+                    _ => classify_scope_or_forward(status, message),
+                })
+            })?;
+        warn_unexpected_status("warning a user", response.status, 200);
+        Ok(())
+    }
+
+    /// `Helix::updateChatSettings`: patches the room's chat settings with
+    /// `payload` (`emote_mode`, `slow_mode`, ...).
+    /// <https://dev.twitch.tv/docs/api/reference#update-chat-settings>
+    ///
+    /// Errors: `OutOfRange`, `UserMissingScope`, `UserNotAuthorized`,
+    /// `Ratelimited`, `Forwarded`, `Unknown`.
+    pub async fn update_chat_settings(
+        &self,
+        broadcaster_id: &str,
+        moderator_id: &str,
+        payload: &serde_json::Value,
+    ) -> Result<(), Error> {
+        let response = self
+            .send(
+                self.request(
+                    Method::PATCH,
+                    "chat/settings",
+                    &[
+                        ("broadcaster_id", broadcaster_id),
+                        ("moderator_id", moderator_id),
+                    ],
+                )
+                .json(payload),
+            )
+            .await
+            .map_err(|f| {
+                f.into_error(|status, message| match status {
+                    400 if message.contains("must be in the range") => ErrorKind::OutOfRange,
+                    400 | 409 | 422 | 425 => ErrorKind::Forwarded,
+                    401 if starts_with_ci(message, "Missing scope") => ErrorKind::UserMissingScope,
+                    401 => ErrorKind::Forwarded,
+                    403 => ErrorKind::UserNotAuthorized,
+                    429 => ErrorKind::Ratelimited,
+                    _ => ErrorKind::Unknown,
+                })
+            })?;
+        warn_unexpected_status("updating chat settings", response.status, 200);
+        Ok(())
+    }
+
+    /// `Helix::updateEmoteMode`.
+    pub async fn update_emote_mode(
+        &self,
+        broadcaster_id: &str,
+        moderator_id: &str,
+        on: bool,
+    ) -> Result<(), Error> {
+        let payload = serde_json::json!({ "emote_mode": on });
+        self.update_chat_settings(broadcaster_id, moderator_id, &payload)
+            .await
+    }
+
+    /// `Helix::updateFollowerMode`: `Some(minutes)` turns it on.
+    pub async fn update_follower_mode(
+        &self,
+        broadcaster_id: &str,
+        moderator_id: &str,
+        minutes: Option<i64>,
+    ) -> Result<(), Error> {
+        let mut payload = serde_json::json!({ "follower_mode": minutes.is_some() });
+        if let Some(minutes) = minutes {
+            payload["follower_mode_duration"] = minutes.into();
+        }
+        self.update_chat_settings(broadcaster_id, moderator_id, &payload)
+            .await
+    }
+
+    /// `Helix::updateSlowMode`: `Some(seconds)` turns it on.
+    pub async fn update_slow_mode(
+        &self,
+        broadcaster_id: &str,
+        moderator_id: &str,
+        seconds: Option<i64>,
+    ) -> Result<(), Error> {
+        let mut payload = serde_json::json!({ "slow_mode": seconds.is_some() });
+        if let Some(seconds) = seconds {
+            payload["slow_mode_wait_time"] = seconds.into();
+        }
+        self.update_chat_settings(broadcaster_id, moderator_id, &payload)
+            .await
+    }
+
+    /// `Helix::updateSubscriberMode`.
+    pub async fn update_subscriber_mode(
+        &self,
+        broadcaster_id: &str,
+        moderator_id: &str,
+        on: bool,
+    ) -> Result<(), Error> {
+        let payload = serde_json::json!({ "subscriber_mode": on });
+        self.update_chat_settings(broadcaster_id, moderator_id, &payload)
+            .await
+    }
+
+    /// `Helix::updateUniqueChatMode`.
+    pub async fn update_unique_chat_mode(
+        &self,
+        broadcaster_id: &str,
+        moderator_id: &str,
+        on: bool,
+    ) -> Result<(), Error> {
+        let payload = serde_json::json!({ "unique_chat_mode": on });
+        self.update_chat_settings(broadcaster_id, moderator_id, &payload)
+            .await
+    }
+
+    /// `Helix::addSuspiciousUser`: marks `user_id` as monitored, or
+    /// restricted when `restricted`.
+    /// <https://dev.twitch.tv/docs/api/reference#add-suspicious-status-to-chat-user>
+    ///
+    /// Errors: always `Forwarded` with Twitch's message (or the HTTP
+    /// error), or `Unknown` with the network error, like the C++ string
+    /// callback.
+    pub async fn add_suspicious_user(
+        &self,
+        broadcaster_id: &str,
+        moderator_id: &str,
+        user_id: &str,
+        restricted: bool,
+    ) -> Result<(), Error> {
+        let status = if restricted {
+            "RESTRICTED"
+        } else {
+            "ACTIVE_MONITORING"
+        };
+        let response = self
+            .send(
+                self.request(
+                    Method::POST,
+                    "moderation/suspicious_users",
+                    &[
+                        ("broadcaster_id", broadcaster_id),
+                        ("moderator_id", moderator_id),
+                    ],
+                )
+                .json(&serde_json::json!({ "user_id": user_id, "status": status })),
+            )
+            .await
+            .map_err(forwarded_or_status)?;
+        warn_unexpected_status("treating a suspicious user", response.status, 200);
+        Ok(())
+    }
+
+    /// `Helix::removeSuspiciousUser`: removes a user's monitored or
+    /// restricted status. Errors like [`Self::add_suspicious_user`].
+    /// <https://dev.twitch.tv/docs/api/reference#remove-suspicious-status-from-chat-user>
+    pub async fn remove_suspicious_user(
+        &self,
+        broadcaster_id: &str,
+        moderator_id: &str,
+        user_id: &str,
+    ) -> Result<(), Error> {
+        let response = self
+            .send(self.request(
+                Method::DELETE,
+                "moderation/suspicious_users",
+                &[
+                    ("broadcaster_id", broadcaster_id),
+                    ("moderator_id", moderator_id),
+                    ("user_id", user_id),
+                ],
+            ))
+            .await
+            .map_err(forwarded_or_status)?;
+        warn_unexpected_status("un-treating a suspicious user", response.status, 200);
+        Ok(())
+    }
+
+    /// `Helix::updateShieldMode`: turns shield mode on or off; returns
+    /// whether it is now active.
+    /// <https://dev.twitch.tv/docs/api/reference#update-shield-mode-status>
+    ///
+    /// Errors: `UserMissingScope`, `MissingPermission`, `Forwarded`,
+    /// `Unknown`.
+    pub async fn update_shield_mode(
+        &self,
+        broadcaster_id: &str,
+        moderator_id: &str,
+        active: bool,
+    ) -> Result<bool, Error> {
+        let response = self
+            .send(
+                self.request(
+                    Method::PUT,
+                    "moderation/shield_mode",
+                    &[
+                        ("broadcaster_id", broadcaster_id),
+                        ("moderator_id", moderator_id),
+                    ],
+                )
+                .json(&serde_json::json!({ "is_active": active })),
+            )
+            .await
+            .map_err(|f| {
+                f.into_error(|status, message| match status {
+                    400 if starts_with_ci(message, "Missing scope") => ErrorKind::UserMissingScope,
+                    400 | 401 => ErrorKind::Forwarded,
+                    403 if starts_with_ci(message, "Requester does not have permissions") => {
+                        ErrorKind::MissingPermission
+                    }
+                    _ => ErrorKind::Unknown,
+                })
+            })?;
+        warn_unexpected_status("updating shield mode", response.status, 200);
+        let body: Data<ShieldModeStatus> = response.json()?;
+        Ok(body.data.first().is_some_and(|s| s.is_active))
+    }
+
     /// `Helix::manageAutoModMessages`: allows or denies a message AutoMod
     /// held. `action` is `"ALLOW"` or `"DENY"`.
     /// <https://dev.twitch.tv/docs/api/reference#manage-held-automod-messages>
@@ -919,6 +1276,24 @@ fn login_expired_or_unknown(status: u16, _message: &str) -> ErrorKind {
         ErrorKind::UserNotAuthorized
     } else {
         ErrorKind::Unknown
+    }
+}
+
+/// The suspicious-user endpoints report a plain string: Twitch's
+/// `message`, or the HTTP status when it has none.
+fn forwarded_or_status(failure: Failure) -> Error {
+    let Some(status) = failure.status else {
+        return failure.into_error(|_, _| ErrorKind::Unknown);
+    };
+    let message = if failure.message.is_empty() {
+        status.to_string()
+    } else {
+        failure.message
+    };
+    Error {
+        kind: ErrorKind::Forwarded,
+        status: Some(status),
+        message,
     }
 }
 

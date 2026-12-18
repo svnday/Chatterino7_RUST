@@ -1,11 +1,14 @@
 //! Moderation commands that go through Helix: `/ban`, `/banid`,
-//! `/timeout`, `/unban` (`/untimeout`), `/mod`, `/unmod`, `/vip`,
-//! `/unvip`.
+//! `/timeout`, `/unban` (`/untimeout`), `/warn`, `/mod`, `/unmod`, `/vip`,
+//! `/unvip`, `/mods`, `/vips`, `/clear`, `/delete`, `/shield`,
+//! `/shieldoff`, `/monitor`, `/unmonitor`, `/restrict`, `/unrestrict`.
 //!
 //! Ported from `controllers/commands/builtin/twitch/Ban.cpp`, `Unban.cpp`,
-//! `AddModerator.cpp`, `RemoveModerator.cpp`, `AddVIP.cpp` and
-//! `RemoveVIP.cpp`. Like the C++, a successful ban, timeout or unban adds
-//! nothing: it shows up through IRC.
+//! `Warn.cpp`, `AddModerator.cpp`, `RemoveModerator.cpp`, `AddVIP.cpp`,
+//! `RemoveVIP.cpp`, `GetModerators.cpp`, `GetVIPs.cpp`,
+//! `DeleteMessages.cpp`, `ShieldMode.cpp` and `LowTrust.cpp`. Like the
+//! C++, a successful ban, timeout, unban, warn or deletion adds nothing: it
+//! shows up through IRC or EventSub.
 
 use chatterino_core::channel_action::{ChannelAction, IncompleteUser, parse_channel_action};
 use chatterino_core::commands::strip_channel_name;
@@ -51,6 +54,80 @@ pub fn format_unban_error(error: &Error, display_name: &str) -> String {
         ErrorKind::UserNotAuthorized => format!("{prefix}{NOT_AUTHORIZED}"),
         _ => format!("{prefix}{UNKNOWN}"),
     }
+}
+
+/// The failure message of `warnUserByID`.
+pub fn format_warn_error(error: &Error, display_name: &str) -> String {
+    let reason = match error.kind {
+        ErrorKind::ConflictingOperation => {
+            "There was a conflicting warn operation on this user. Please try again.".to_owned()
+        }
+        ErrorKind::Forwarded => error.message.clone(),
+        ErrorKind::Ratelimited => RATELIMITED.to_owned(),
+        ErrorKind::CannotWarnUser => format!("You cannot warn {display_name}."),
+        ErrorKind::UserMissingScope => MISSING_SCOPE.to_owned(),
+        ErrorKind::UserNotAuthorized => NOT_AUTHORIZED.to_owned(),
+        _ => UNKNOWN.to_owned(),
+    };
+    format!("Failed to warn user - {reason}")
+}
+
+/// The failure message of `TwitchChannel::deleteMessagesAs`.
+pub fn format_delete_error(error: &Error, message_id: &str) -> String {
+    let prefix = "Failed to delete chat messages - ";
+    match error.kind {
+        ErrorKind::UserMissingScope => format!("{prefix}{MISSING_SCOPE}"),
+        ErrorKind::UserNotAuthorized => {
+            format!("{prefix}you don't have permission to perform that action.")
+        }
+        // Matches the IRC message, without the prefix.
+        ErrorKind::MessageUnavailable => format!(
+            "The message {message_id} does not exist, was deleted, or is too old to be deleted."
+        ),
+        ErrorKind::UserNotAuthenticated => format!("{prefix}you need to re-authenticate."),
+        ErrorKind::Forwarded => format!("{prefix}{}", error.message),
+        _ => format!("{prefix}{UNKNOWN}"),
+    }
+}
+
+/// `formatModsError`.
+pub fn format_mods_error(error: &Error) -> String {
+    let reason = match error.kind {
+        ErrorKind::Forwarded => error.message.clone(),
+        ErrorKind::UserMissingScope => MISSING_SCOPE.to_owned(),
+        ErrorKind::UserNotAuthorized => "Due to Twitch restrictions, this command can only be \
+used by the broadcaster. To see the list of mods you must use the Twitch website."
+            .to_owned(),
+        _ => UNKNOWN.to_owned(),
+    };
+    format!("Failed to get moderators - {reason}")
+}
+
+const VIPS_BROADCASTER_ONLY: &str = "Due to Twitch restrictions, this command can only be used \
+by the broadcaster. To see the list of VIPs you must use the Twitch website.";
+
+/// `formatGetVIPsError`.
+pub fn format_vips_error(error: &Error) -> String {
+    let reason = match error.kind {
+        ErrorKind::Forwarded => error.message.clone(),
+        ErrorKind::Ratelimited => RATELIMITED.to_owned(),
+        ErrorKind::UserMissingScope => MISSING_SCOPE.to_owned(),
+        ErrorKind::UserNotAuthorized => NOT_AUTHORIZED.to_owned(),
+        ErrorKind::UserNotBroadcaster => VIPS_BROADCASTER_ONLY.to_owned(),
+        _ => UNKNOWN.to_owned(),
+    };
+    format!("Failed to list VIPs - {reason}")
+}
+
+/// The failure message of `/shield` and `/shieldoff`.
+pub fn format_shield_error(error: &Error) -> String {
+    let reason = match error.kind {
+        ErrorKind::UserMissingScope => MISSING_SCOPE.to_owned(),
+        ErrorKind::MissingPermission => "You must be a moderator of the channel.".to_owned(),
+        ErrorKind::Forwarded => error.message.clone(),
+        _ => format!("An unknown error has occurred ({}).", error.message),
+    };
+    format!("Failed to update shield mode - {reason}")
 }
 
 /// Which moderator/VIP change, for its messages.
@@ -192,16 +269,34 @@ fn twitch_room_id(app: &mut ChatterinoApp, ctx: &CommandContext, command: &str) 
     }
 }
 
+/// [`twitch_room_id`] with the whole "only works in Twitch channels"
+/// line given, for commands whose wording differs.
+fn twitch_room_id_named(
+    app: &mut ChatterinoApp,
+    ctx: &CommandContext,
+    not_twitch: &str,
+) -> Option<String> {
+    match channel_context(app, &ctx.channel) {
+        None => None,
+        Some(None) => {
+            app.add_system_message(&ctx.channel, not_twitch);
+            None
+        }
+        Some(Some(channel)) => Some(channel.id),
+    }
+}
+
 fn my_user_id(app: &ChatterinoApp) -> Option<String> {
     app.account.as_ref().map(|a| a.user_id.clone())
 }
 
 /// Which kind of ban an action performs.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum BanKind {
     Ban,
     Timeout,
     Unban,
+    Warn,
 }
 
 impl BanKind {
@@ -211,6 +306,7 @@ impl BanKind {
             Self::Timeout => "timeout",
             // The C++ says "timeout" in /unban's lookup errors too.
             Self::Unban => "timeout",
+            Self::Warn => "warn",
         }
     }
 }
@@ -293,6 +389,11 @@ async fn perform(
             .await
             .err()
             .map(|e| format_unban_error(&e, &display_name)),
+        BanKind::Warn => helix
+            .warn_user(channel_id, &source_user_id, target_id, &action.reason)
+            .await
+            .err()
+            .map(|e| format_warn_error(&e, &display_name)),
     }
 }
 
@@ -309,6 +410,7 @@ fn channel_action_command(
         BanKind::Ban => (false, true),
         BanKind::Timeout => (true, true),
         BanKind::Unban => (false, false),
+        BanKind::Warn => (false, true),
     };
     let context = channel_context(app, &ctx.channel);
     let actions = match parse_channel_action(
@@ -336,6 +438,10 @@ fn channel_action_command(
     };
 
     for action in actions {
+        if kind == BanKind::Warn && action.reason.is_empty() {
+            app.add_system_message(&ctx.channel, "Failed to warn, you must specify a reason");
+            break;
+        }
         let helix = app.helix.clone();
         let source = source_user_id.clone();
         app.services
@@ -385,6 +491,18 @@ pub fn unban_user(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         &command,
         &usage,
         "You must be logged in to unban someone!",
+    )
+}
+
+pub fn send_warn(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+    const USAGE: &str = r#"Usage: "/warn [options...] <username> <reason>" - Warn a user via their username. Reason is required and will be shown to the target user and other moderators. Options: --channel <channel> to override which channel the warn takes place in (can be specified multiple times)."#;
+    channel_action_command(
+        app,
+        ctx,
+        BanKind::Warn,
+        "/warn",
+        USAGE,
+        "You must be logged in to warn someone!",
     )
 }
 
@@ -460,6 +578,289 @@ pub fn remove_vip(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
     role_command(app, ctx, RoleChange::RemoveVip)
 }
 
+/// `QUuid(text).isNull()` in reverse: `8-4-4-4-12` hex digits, braces
+/// allowed, not all zero.
+fn is_uuid(text: &str) -> bool {
+    let inner = text
+        .strip_prefix('{')
+        .and_then(|t| t.strip_suffix('}'))
+        .unwrap_or(text);
+    let groups: Vec<&str> = inner.split('-').collect();
+    groups.len() == 5
+        && groups
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(g, len)| g.len() == len && g.chars().all(|c| c.is_ascii_hexdigit()))
+        && inner.chars().any(|c| c != '0' && c != '-')
+}
+
+/// `deleteMessages`: `/clear` without a message ID.
+fn delete_messages(
+    app: &mut ChatterinoApp,
+    ctx: &CommandContext,
+    room_id: String,
+    message_id: Option<String>,
+) {
+    let command = if message_id.is_some() {
+        "/delete"
+    } else {
+        "/clear"
+    };
+    let Some(moderator) = my_user_id(app) else {
+        app.add_system_message(
+            &ctx.channel,
+            &format!("You must be logged in to use the {command} command."),
+        );
+        return;
+    };
+    let helix = app.helix.clone();
+    app.services.spawn_command(ctx.channel.clone(), async move {
+        helix
+            .delete_chat_messages(&room_id, &moderator, message_id.as_deref())
+            .await
+            .err()
+            .map(|e| format_delete_error(&e, message_id.as_deref().unwrap_or_default()))
+    });
+}
+
+/// `/clear`.
+pub fn delete_all_messages(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+    if let Some(room_id) = twitch_room_id(app, ctx, "/clear") {
+        delete_messages(app, ctx, room_id, None);
+    }
+    String::new()
+}
+
+/// `/delete <msg-id>`.
+pub fn delete_one_message(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+    let Some(room_id) = twitch_room_id(app, ctx, "/delete") else {
+        return String::new();
+    };
+    let Some(message_id) = ctx.words.get(1).cloned() else {
+        app.add_system_message(
+            &ctx.channel,
+            "Usage: /delete <msg-id> - Deletes the specified message.",
+        );
+        return String::new();
+    };
+    if !is_uuid(&message_id) {
+        app.add_system_message(&ctx.channel, &format!("Invalid msg-id: \"{message_id}\""));
+        return String::new();
+    }
+    if let Some(channel) = app.state.channel(&ctx.channel) {
+        let broadcasters = channel.messages.iter().any(|m| {
+            m.id.as_deref() == Some(message_id.as_str())
+                && m.sender_login.as_deref() == Some(channel.name.as_str())
+        });
+        if broadcasters && !channel.is_broadcaster() {
+            app.add_system_message(
+                &ctx.channel,
+                "You cannot delete the broadcaster's messages unless you are the broadcaster.",
+            );
+            return String::new();
+        }
+    }
+    delete_messages(app, ctx, room_id, Some(message_id));
+    String::new()
+}
+
+/// `/mods`.
+pub fn get_moderators(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+    let Some(room_id) =
+        twitch_room_id_named(app, ctx, "The /mods command only works in Twitch Channels.")
+    else {
+        return String::new();
+    };
+    let helix = app.helix.clone();
+    app.services
+        .spawn_user_list(ctx.channel.clone(), async move {
+            match helix.get_moderators(&room_id, 500).await {
+                Ok(mods) if mods.is_empty() => {
+                    Err("This channel does not have any moderators.".to_owned())
+                }
+                Ok(mods) => Ok((
+                    "The moderators of this channel are".to_owned(),
+                    mods.into_iter()
+                        .map(|u| (u.user_name, u.user_login))
+                        .collect(),
+                )),
+                Err(error) => Err(format_mods_error(&error)),
+            }
+        });
+    String::new()
+}
+
+/// `/vips`.
+pub fn get_vips(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+    let Some(room_id) = twitch_room_id(app, ctx, "/vips") else {
+        return String::new();
+    };
+    if app.account.is_none() {
+        app.add_system_message(&ctx.channel, VIPS_BROADCASTER_ONLY);
+        return String::new();
+    }
+    let helix = app.helix.clone();
+    app.services
+        .spawn_user_list(ctx.channel.clone(), async move {
+            match helix.get_channel_vips(&room_id).await {
+                Ok(vips) if vips.is_empty() => {
+                    Err("This channel does not have any VIPs.".to_owned())
+                }
+                Ok(vips) => Ok((
+                    "The VIPs of this channel are".to_owned(),
+                    vips.into_iter()
+                        .map(|u| (u.user_name, u.user_login))
+                        .collect(),
+                )),
+                Err(error) => Err(format_vips_error(&error)),
+            }
+        });
+    String::new()
+}
+
+/// `toggleShieldMode`.
+fn toggle_shield_mode(app: &mut ChatterinoApp, ctx: &CommandContext, activate: bool) -> String {
+    let command = if activate { "/shield" } else { "/shieldoff" };
+    let Some(room_id) = twitch_room_id(app, ctx, command) else {
+        return String::new();
+    };
+    let Some(moderator) = my_user_id(app) else {
+        app.add_system_message(
+            &ctx.channel,
+            &format!("You must be logged in to use the {command} command."),
+        );
+        return String::new();
+    };
+    let helix = app.helix.clone();
+    app.services.spawn_command(ctx.channel.clone(), async move {
+        Some(
+            match helix
+                .update_shield_mode(&room_id, &moderator, activate)
+                .await
+            {
+                Ok(true) => "Shield mode was activated.".to_owned(),
+                Ok(false) => "Shield mode was deactivated.".to_owned(),
+                Err(error) => format_shield_error(&error),
+            },
+        )
+    });
+    String::new()
+}
+
+pub fn shield_mode_on(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+    toggle_shield_mode(app, ctx, true)
+}
+
+pub fn shield_mode_off(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+    toggle_shield_mode(app, ctx, false)
+}
+
+/// What `/monitor`, `/restrict`, `/unmonitor` and `/unrestrict` do.
+#[derive(Clone, Copy)]
+enum Treatment {
+    Monitor,
+    Restrict,
+    Remove,
+}
+
+/// `addSuspiciousTreatment` / `removeSuspiciousTreatment`.
+fn suspicious_treatment(
+    app: &mut ChatterinoApp,
+    ctx: &CommandContext,
+    command: &'static str,
+    usage: &str,
+    treatment: Treatment,
+) -> String {
+    // No period, unlike the other "only works in Twitch channels" lines.
+    let Some(room_id) = twitch_room_id_named(
+        app,
+        ctx,
+        &format!("The {command} command only works in Twitch channels"),
+    ) else {
+        return String::new();
+    };
+    if ctx.words.len() < 2 {
+        app.add_system_message(&ctx.channel, usage);
+        return String::new();
+    }
+    let Some(moderator) = my_user_id(app) else {
+        app.add_system_message(
+            &ctx.channel,
+            &format!("You must be logged in to {command} someone!"),
+        );
+        return String::new();
+    };
+    let target = strip_channel_name(&ctx.words[1]).to_owned();
+    let helix = app.helix.clone();
+    app.services.spawn_command(ctx.channel.clone(), async move {
+        let Ok(user) = helix.get_user_by_name(&target).await else {
+            return Some(format!("Failed to query user to {command}"));
+        };
+        let result = match treatment {
+            Treatment::Monitor => {
+                helix
+                    .add_suspicious_user(&room_id, &moderator, &user.id, false)
+                    .await
+            }
+            Treatment::Restrict => {
+                helix
+                    .add_suspicious_user(&room_id, &moderator, &user.id, true)
+                    .await
+            }
+            Treatment::Remove => {
+                helix
+                    .remove_suspicious_user(&room_id, &moderator, &user.id)
+                    .await
+            }
+        };
+        // Success shows up through EventSub.
+        result
+            .err()
+            .map(|e| format!("Failed to {command} user - {}", e.message))
+    });
+    String::new()
+}
+
+pub fn monitor_user(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+    suspicious_treatment(
+        app,
+        ctx,
+        "/monitor",
+        r#"Usage: "/monitor <username>" - Mark a user as monitored."#,
+        Treatment::Monitor,
+    )
+}
+
+pub fn restrict_user(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+    suspicious_treatment(
+        app,
+        ctx,
+        "/restrict",
+        r#"Usage: "/restrict <username>" - Mark a user as restricted."#,
+        Treatment::Restrict,
+    )
+}
+
+pub fn unmonitor_user(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+    suspicious_treatment(
+        app,
+        ctx,
+        "/unmonitor",
+        r#"Usage: "/unmonitor <username>" - Remove a user from suspicious treatment."#,
+        Treatment::Remove,
+    )
+}
+
+pub fn unrestrict_user(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+    suspicious_treatment(
+        app,
+        ctx,
+        "/unrestrict",
+        r#"Usage: "/unrestrict <username>" - Remove a user from suspicious treatment."#,
+        Treatment::Remove,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -522,5 +923,38 @@ mod tests {
             RoleChange::AddVip.success("Forsen"),
             "You have added Forsen as a VIP of this channel."
         );
+    }
+
+    #[test]
+    fn new_errors_read_like_cpp() {
+        assert_eq!(
+            format_warn_error(&err(ErrorKind::CannotWarnUser, ""), "Forsen"),
+            "Failed to warn user - You cannot warn Forsen."
+        );
+        assert_eq!(
+            format_delete_error(&err(ErrorKind::MessageUnavailable, ""), "abc"),
+            "The message abc does not exist, was deleted, or is too old to be deleted."
+        );
+        assert_eq!(
+            format_mods_error(&err(ErrorKind::UserNotAuthorized, "")),
+            "Failed to get moderators - Due to Twitch restrictions, this command can only be used by the broadcaster. To see the list of mods you must use the Twitch website."
+        );
+        assert_eq!(
+            format_vips_error(&err(ErrorKind::UserNotBroadcaster, "")),
+            "Failed to list VIPs - Due to Twitch restrictions, this command can only be used by the broadcaster. To see the list of VIPs you must use the Twitch website."
+        );
+        assert_eq!(
+            format_shield_error(&err(ErrorKind::Unknown, "boom")),
+            "Failed to update shield mode - An unknown error has occurred (boom)."
+        );
+    }
+
+    #[test]
+    fn delete_wants_a_uuid() {
+        assert!(is_uuid("6b8b4567-327b-4c23-a2d1-62b9a6b5f9a1"));
+        assert!(is_uuid("{6B8B4567-327B-4C23-A2D1-62B9A6B5F9A1}"));
+        assert!(!is_uuid("00000000-0000-0000-0000-000000000000"));
+        assert!(!is_uuid("hello"));
+        assert!(!is_uuid("6b8b4567-327b-4c23-a2d1-62b9a6b5f9a"));
     }
 }

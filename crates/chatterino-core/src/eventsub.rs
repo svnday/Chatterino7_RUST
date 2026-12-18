@@ -137,9 +137,13 @@ fn user(v: &Value, prefix: &str) -> (String, String) {
     (name, login)
 }
 
+/// EventSub lines notify (`EventSubMessageBuilder` doesn't set
+/// `DoNotTriggerNotification`), except deletions and suspicious-user
+/// updates, which set it themselves.
 fn system(text: &str, time: DateTime<Local>) -> Message {
     let mut msg = Message::system(text);
     msg.time = time;
+    msg.no_notification = false;
     msg
 }
 
@@ -434,6 +438,7 @@ pub fn moderate(
     }
     let mut msg = line.message(time);
     msg.moderation_action = moderation_action;
+    msg.no_notification = matches!(action, "delete" | "shared_chat_delete");
     msg.untimeout = untimeout;
     msg.pubsub = untimeout;
     if !target_login.is_empty() && action != "raid" && action != "unraid" {
@@ -707,6 +712,7 @@ pub fn suspicious_user_update(
     }
     let mut msg = line.message(time.with_timezone(&Local));
     msg.moderation_action = true;
+    msg.no_notification = true;
     msg
 }
 

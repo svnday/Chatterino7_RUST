@@ -11,11 +11,18 @@ if (-not (Test-Path -PathType Container ChatterinoRust)) {
 $version = (Select-String -Path "$PSScriptRoot\..\Cargo.toml" -Pattern '^version = "(.+)"' |
     Select-Object -First 1).Matches.Groups[1].Value;
 
-$OldErrorActionPref = $ErrorActionPreference;
-$ErrorActionPreference = 'Continue';
-git describe --exact-match --match 'rust-v*' *> $null;
-$isTagged = $?;
-$ErrorActionPreference = $OldErrorActionPref;
+# In CI the triggering ref decides (a nightly build of a commit that also
+# carries a release tag stays a nightly); locally, a rust-v* tag on HEAD.
+if ($Env:GITHUB_REF) {
+    $isTagged = $Env:GITHUB_REF -like 'refs/tags/rust-v*';
+}
+else {
+    $OldErrorActionPref = $ErrorActionPreference;
+    $ErrorActionPreference = 'Continue';
+    git describe --tags --exact-match --match 'rust-v*' *> $null;
+    $isTagged = $?;
+    $ErrorActionPreference = $OldErrorActionPref;
+}
 
 $defines = $null;
 if ($isTagged) {

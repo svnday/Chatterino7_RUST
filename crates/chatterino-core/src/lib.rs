@@ -38,12 +38,14 @@ pub mod search;
 pub mod send;
 pub mod similarity;
 pub mod split_header;
+pub mod split_menu;
 pub mod streamer_mode;
 pub mod tab_highlight;
 pub mod tab_history;
 pub mod theme;
 pub mod threads;
 pub mod user_data;
+pub mod usernotice;
 pub mod words;
 
 use std::collections::VecDeque;
@@ -59,7 +61,7 @@ use highlights::{
 };
 use ignores::{IgnoreParams, IgnoreSettings};
 
-pub use message::{Message, MessageKind, Rgb};
+pub use message::{Header, HeaderKind, Message, MessageKind, Rgb};
 pub use words::{Button, EmoteSets, Layers, Mention, Word, WordAction};
 
 /// The sequence number of a channel's first live message.
@@ -126,6 +128,17 @@ pub struct HighlightAlert {
 }
 
 /// `MessageBuilder::parseMessageTags`: message flags from the `msg-id` tag.
+/// A notice's system line: its text, the users named in it, and what
+/// the highlight checks see.
+struct NoticeLine<'a> {
+    text: &'a str,
+    users: &'a [usernotice::User<'a>],
+    highlight_text: &'a str,
+    sender: Option<&'a str>,
+    /// Whether it may highlight the tab (no `DoNotTriggerNotification`).
+    notify: bool,
+}
+
 pub fn traits_from_msg_id(msg_id: &str, announcement_color: Option<&str>) -> MessageTraits {
     let mut t = MessageTraits::default();
     match msg_id {
@@ -611,6 +624,245 @@ impl Channel {
         self.apply_highlighted(event, &highlighter, &mut Vec::new())
     }
 
+    /// The color a notice shows a user's name in
+    /// (`twitch::getUserColor`): a color seen in chat, then the tag's.
+    fn notice_user_color(&self, login: &str, tag_color: Option<&str>) -> Option<Rgb> {
+        self.user_colors
+            .get(&login.to_lowercase())
+            .copied()
+            .or_else(|| {
+                let c = chatterino_twitch::Color::parse_hex(tag_color?)?;
+                Some(color::normalize([c.r, c.g, c.b], color::light_theme()))
+            })
+    }
+
+    /// `IrcMessageHandler::parseUserNoticeMessageInto`.
+    fn add_user_notice(
+        &mut self,
+        n: &chatterino_twitch::UserNotice,
+        highlighter: &Highlighter<'_>,
+        alerts: &mut Vec<HighlightAlert>,
+    ) -> bool {
+        let raw = &n.raw;
+        let tags = &raw.tags;
+        let (msg_type, mirrored) = usernotice::message_type(raw);
+        if mirrored && msg_type != "announcement" {
+            // Avoid confusing broadcasters with payments to other channels.
+            return false;
+        }
+        let content = n.message.as_ref().map_or("", |m| &*m.text);
+        if highlighter.ignores.is_ignored(&IgnoreParams {
+            message: content,
+            user_id: tags.get("user-id").unwrap_or_default(),
+            is_mod: self.is_mod,
+            is_broadcaster: self.is_broadcaster(),
+            ..IgnoreParams::default()
+        }) {
+            return false;
+        }
+        let traits = traits_from_msg_id(msg_type, tags.get("msg-param-color"));
+        let login = tags.get("login").unwrap_or_default();
+        let user_color = self.notice_user_color(login, tags.get("color"));
+
+        if msg_type == "subgift" {
+            // Two users: the gifter and the recipient.
+            let text = usernotice::subgift_text(raw);
+            let gifter_name = match tags.get("display-name") {
+                Some(n) if !n.is_empty() => n,
+                _ => login,
+            };
+            let recipient_login = match tags.get("msg-param-recipient-user-name") {
+                Some(n) if !n.is_empty() => n,
+                _ => tags.get("msg-param-recipient-name").unwrap_or_default(),
+            };
+            let recipient_name = match tags.get("msg-param-recipient-display-name") {
+                Some(n) if !n.is_empty() => n,
+                _ => recipient_login,
+            };
+            let recipient_color = self.notice_user_color(recipient_login, None);
+            let users = [
+                usernotice::User {
+                    display_name: gifter_name,
+                    login,
+                    color: user_color,
+                    bang: false,
+                },
+                usernotice::User {
+                    display_name: recipient_name,
+                    login: recipient_login,
+                    color: recipient_color,
+                    bang: true,
+                },
+            ];
+            // makeSubgiftMessage: highlights see no text and no sender.
+            let line = NoticeLine {
+                text: &text,
+                users: &users,
+                highlight_text: "",
+                sender: None,
+                notify: true,
+            };
+            self.push_notice_line(&line, traits, highlighter, alerts, n);
+            return true;
+        }
+
+        let has_content = !content.is_empty();
+        let header_kind = match msg_type {
+            "announcement" => Some(HeaderKind::Announcement),
+            "sub" | "resub" => Some(HeaderKind::Subscription),
+            "viewermilestone" => Some(HeaderKind::WatchStreak),
+            _ => None,
+        };
+        let name = usernotice::display_name(raw, msg_type);
+        let sender_name = match tags.get("display-name") {
+            Some(n) if !n.is_empty() => n,
+            _ => login,
+        };
+        let sender = [usernotice::User {
+            display_name: sender_name,
+            login,
+            color: user_color,
+            bang: false,
+        }];
+
+        // Sub, resub and watch streak notices are one message: the header
+        // over the user's text, or just a system line without any.
+        if matches!(
+            header_kind,
+            Some(HeaderKind::Subscription | HeaderKind::WatchStreak)
+        ) {
+            let text = if msg_type == "viewermilestone" {
+                tags.get("system-msg").map(str::to_owned)
+            } else {
+                usernotice::sub_text(raw, msg_type)
+            };
+            match (has_content, &n.message, header_kind, text) {
+                (true, Some(m), Some(kind), text) => {
+                    // Without `system-msg`, a sub has no header and a watch
+                    // streak an empty one (`getOrEmpty`).
+                    let header = match (kind, text) {
+                        (_, Some(text)) => Some(Header {
+                            kind,
+                            words: usernotice::words_with_users(&text, &sender),
+                        }),
+                        (HeaderKind::WatchStreak, None) => Some(Header {
+                            kind,
+                            words: Vec::new(),
+                        }),
+                        _ => None,
+                    };
+                    self.push_notice_chat(m, header, traits, highlighter, alerts);
+                }
+                (false, _, _, Some(text)) => {
+                    // makeIrcMessage with no content: the sender is kept
+                    // and highlights see empty text.
+                    let line = NoticeLine {
+                        text: &text,
+                        users: &sender,
+                        highlight_text: "",
+                        sender: Some(login),
+                        notify: true,
+                    };
+                    self.push_notice_line(&line, traits, highlighter, alerts, n);
+                }
+                _ => return false,
+            }
+            return true;
+        }
+
+        // The user's own text comes before Twitch's line about it.
+        if usernotice::is_special(msg_type)
+            && has_content
+            && let Some(m) = &n.message
+        {
+            let header = (header_kind == Some(HeaderKind::Announcement)).then(|| Header {
+                kind: HeaderKind::Announcement,
+                words: vec![Word::text("Announcement")],
+            });
+            self.push_notice_chat(m, header, traits, highlighter, alerts);
+        }
+        if let Some(text) = usernotice::system_text(raw, msg_type, &name, login) {
+            let users = [usernotice::User {
+                display_name: &name,
+                login,
+                color: user_color,
+                bang: false,
+            }];
+            // makeSystemMessageWithUser: no sender for highlights.
+            let line = NoticeLine {
+                text: &text,
+                users: &users,
+                highlight_text: &text,
+                sender: None,
+                notify: false,
+            };
+            self.push_notice_line(&line, traits, highlighter, alerts, n);
+        }
+        true
+    }
+
+    /// A system line for a notice (`makeSystemMessageWithUser`).
+    fn push_notice_line(
+        &mut self,
+        line: &NoticeLine<'_>,
+        traits: MessageTraits,
+        highlighter: &Highlighter<'_>,
+        alerts: &mut Vec<HighlightAlert>,
+        n: &chatterino_twitch::UserNotice,
+    ) {
+        let mut msg = Message::system(line.text);
+        // makeSubgiftMessage and the sub builders notify;
+        // makeSystemMessageWithUser doesn't.
+        msg.no_notification = !line.notify;
+        msg.words = usernotice::words_with_users(line.text, line.users);
+        msg.channel = self.name.clone().into();
+        msg.sender_login = line.sender.filter(|s| !s.is_empty()).map(intern::str);
+        if msg.sender_login.is_some() {
+            msg.user_id = n.raw.tags.get("user-id").map(intern::str);
+        }
+        let mut sys_alerts = Vec::new();
+        highlighter.apply(
+            &mut msg,
+            line.highlight_text,
+            traits,
+            self.live.status.live,
+            &mut sys_alerts,
+        );
+        // `historical` messages don't play sounds.
+        if !n.raw.tags.contains("historical") {
+            alerts.extend(sys_alerts);
+        }
+        self.push(msg);
+    }
+
+    /// A chat message that came with a notice, with its header if any.
+    fn push_notice_chat(
+        &mut self,
+        m: &ChatMessage,
+        header: Option<Header>,
+        traits: MessageTraits,
+        highlighter: &Highlighter<'_>,
+        alerts: &mut Vec<HighlightAlert>,
+    ) {
+        let m = &process_ignores(highlighter.ignores, m);
+        let mut msg = self.build_chat(m);
+        msg.external_badges = self.external_badges(&msg).into();
+        msg.header = header.map(Box::new);
+        let mut traits = traits;
+        traits.first_message = m.first_message;
+        let mut own_alerts = Vec::new();
+        highlighter.apply(
+            &mut msg,
+            &m.text,
+            traits,
+            self.live.status.live,
+            &mut own_alerts,
+        );
+        self.apply_similarity(&mut msg, highlighter, &mut own_alerts);
+        alerts.append(&mut own_alerts);
+        self.push(msg);
+    }
+
     /// `Channel::applySimilarityFilters` and the check before
     /// `triggerHighlights`: flags `msg` when it is like a recent message,
     /// and drops its alerts unless similar messages may trigger them.
@@ -673,55 +925,8 @@ impl Channel {
                 self.chatters.add_recent_chatter(&m.display_name);
             }
             TwitchEvent::UserNotice(n) if n.channel == self.name => {
-                // parseUserNoticeMessageInto: the text and sender are
-                // checked before anything is shown.
-                if highlighter.ignores.is_ignored(&IgnoreParams {
-                    message: n.message.as_ref().map_or("", |m| &*m.text),
-                    user_id: n.raw.tags.get("user-id").unwrap_or_default(),
-                    is_mod: self.is_mod,
-                    is_broadcaster: self.is_broadcaster(),
-                    ..IgnoreParams::default()
-                }) {
+                if !self.add_user_notice(n, highlighter, alerts) {
                     return false;
-                }
-                let traits = traits_from_msg_id(&n.kind, n.raw.tags.get("msg-param-color"));
-                if !n.system_message.is_empty() {
-                    // makeSystemMessageWithUser: highlights run on the system text.
-                    let mut msg = Message::system(&n.system_message);
-                    msg.channel = self.name.clone().into();
-                    msg.sender_login = n.raw.tags.get("login").map(intern::str);
-                    let mut sys_alerts = Vec::new();
-                    highlighter.apply(
-                        &mut msg,
-                        &n.system_message,
-                        traits,
-                        self.live.status.live,
-                        &mut sys_alerts,
-                    );
-                    msg.sender_login = None;
-                    // `historical` messages don't play sounds.
-                    if !n.raw.tags.contains("historical") {
-                        alerts.extend(sys_alerts);
-                    }
-                    self.push(msg);
-                }
-                if let Some(m) = &n.message {
-                    let m = &process_ignores(highlighter.ignores, m);
-                    let mut msg = self.build_chat(m);
-                    msg.external_badges = self.external_badges(&msg).into();
-                    let mut traits = traits;
-                    traits.first_message = m.first_message;
-                    let mut own_alerts = Vec::new();
-                    highlighter.apply(
-                        &mut msg,
-                        &m.text,
-                        traits,
-                        self.live.status.live,
-                        &mut own_alerts,
-                    );
-                    self.apply_similarity(&mut msg, highlighter, &mut own_alerts);
-                    alerts.append(&mut own_alerts);
-                    self.push(msg);
                 }
             }
             TwitchEvent::Notice {
@@ -832,6 +1037,9 @@ pub struct ChatState {
     /// The connection status line, e.g. "Connected as justinfan123".
     pub status: String,
     pub connected: bool,
+    /// The account's own Twitch emotes, name to emote ID
+    /// (`TwitchAccount::accessEmotes`).
+    pub own_twitch_emotes: Arc<std::collections::HashMap<String, String>>,
     pub global_emotes: EmoteSets,
     /// Chatterino, FFZ, BTTV and 7TV badges; every channel shares it.
     pub badges: SharedBadges,
@@ -881,6 +1089,7 @@ impl Default for ChatState {
             channels: Vec::new(),
             status: String::new(),
             connected: false,
+            own_twitch_emotes: Arc::default(),
             global_emotes: EmoteSets::default(),
             badges: SharedBadges::default(),
             personal_emotes: Default::default(),
@@ -985,9 +1194,21 @@ impl ChatState {
     /// `scrollbackSplitLimit`, for every channel, now and later.
     pub fn set_scrollback_limit(&mut self, limit: usize) {
         self.scrollback_limit = limit.max(1);
-        for channel in &mut self.channels {
-            channel.set_limit(self.scrollback_limit);
+        let limit = self.scrollback_limit;
+        for channel in self.channels.iter_mut().chain([
+            &mut self.mentions,
+            &mut self.whispers,
+            &mut self.automod,
+            &mut self.live,
+        ]) {
+            channel.set_limit(limit);
         }
+    }
+
+    /// The scrollback limit, for channels made outside the state (merged
+    /// multi-channel views).
+    pub fn scrollback_limit(&self) -> usize {
+        self.scrollback_limit
     }
 
     /// Sets the global emotes for every channel, now and later.
@@ -1207,7 +1428,82 @@ fn badges_for(
     out
 }
 
+/// Twitch emote positions for the space-separated words of `text` that are
+/// emotes of the account (`appendWhisperMessageWordsLocally` looks each
+/// word up in `accessEmotes()`). Positions count characters, like the IRC
+/// `emotes` tag.
+fn own_emote_ranges(
+    text: &str,
+    emotes: &std::collections::HashMap<String, String>,
+) -> Vec<chatterino_twitch::EmoteRange> {
+    let mut ranges = Vec::new();
+    if emotes.is_empty() {
+        return ranges;
+    }
+    let mut start = 0;
+    for word in text.split(' ') {
+        let len = word.chars().count();
+        if len > 0
+            && let Some(id) = emotes.get(word)
+        {
+            ranges.push(chatterino_twitch::EmoteRange {
+                id: id.clone(),
+                start,
+                end: start + len - 1,
+            });
+        }
+        start += len + 1;
+    }
+    ranges
+}
+
 impl ChatState {
+    /// `appendWhisperMessageWordsLocally`: a whisper we sent (`/w`) shows
+    /// as `me -> target: text` in the whispers channel and, with inline
+    /// whispers, in every channel. It doesn't highlight or notify.
+    ///
+    /// `target` is the name as typed; `target_login` is added to the
+    /// users the whispers channel completes (`addWhisperUser`).
+    pub fn add_sent_whisper(&mut self, sender: &str, target: &str, target_login: &str, text: &str) {
+        let me = sender.to_owned();
+        if !target_login.is_empty() {
+            self.whispers
+                .chatters
+                .add_recent_chatter(&target_login.to_lowercase());
+        }
+        let chat = ChatMessage {
+            channel: target.to_owned(),
+            room_id: None,
+            id: None,
+            sender_login: me.clone(),
+            sender_id: None,
+            display_name: me,
+            color: None,
+            badges: Vec::new(),
+            badge_info: Vec::new(),
+            // The account's Twitch emotes come first, then BTTV/FFZ globals.
+            emotes: own_emote_ranges(text, &self.own_twitch_emotes),
+            text: text.to_owned(),
+            is_action: false,
+            bits: None,
+            timestamp_ms: None,
+            reply_parent: None,
+            is_echo: false,
+            first_message: false,
+            msg_id: None,
+            custom_reward_id: None,
+        };
+        let mut msg = Message::from_chat(&chat, &EmoteSets::default(), &self.global_emotes);
+        msg.channel = WHISPERS_CHANNEL.to_owned().into();
+        msg.whisper_to = Some(target.into());
+        if self.inline_whispers {
+            for channel in self.channels.iter_mut().filter(|c| !c.is_special()) {
+                channel.push_unlogged(msg.clone());
+            }
+        }
+        self.whispers.push(msg);
+    }
+
     /// `IrcMessageHandler::handleWhisperMessage`.
     fn add_whisper(&mut self, m: &ChatMessage) {
         if self.ignores.is_ignored(&IgnoreParams {
@@ -1224,6 +1520,12 @@ impl ChatState {
         msg.channel = WHISPERS_CHANNEL.to_owned().into();
         msg.whisper_to = Some(m.channel.clone().into());
         self.last_user_that_whispered_me = Some(m.sender_login.clone());
+        // addWhisperUser: the whispers channel completes this user.
+        if !m.sender_login.is_empty() {
+            self.whispers
+                .chatters
+                .add_recent_chatter(&m.sender_login.to_lowercase());
+        }
         let highlighter = Highlighter {
             controller: &self.highlights,
             ignores: &self.ignores,
@@ -1271,6 +1573,7 @@ mod tests {
         assert_eq!(state.channels[0].limit(), 4);
         let b = state.open("b");
         assert_eq!(state.channels[b].limit(), 4);
+        assert_eq!(state.mentions.limit(), 4);
         state.set_scrollback_limit(0);
         assert_eq!(state.channels[0].limit(), 1);
     }
@@ -1374,20 +1677,85 @@ mod tests {
         assert!(channel.messages.is_empty());
     }
 
-    #[test]
-    fn user_notices_show_system_text_and_message() {
+    fn notice_channel(lines: &[&str]) -> ChatState {
         let mut state = ChatState::default();
         state.open("chan");
-        state.apply(&ClientEvent::Event(event(
-            "@msg-id=resub;system-msg=bob\\ssubscribed :tmi.twitch.tv USERNOTICE #chan :hype",
-        )));
+        for l in lines {
+            state.apply(&ClientEvent::Event(event(l)));
+        }
+        state
+    }
+
+    #[test]
+    fn resub_with_text_is_one_message_with_a_header() {
+        let state = notice_channel(&[
+            "@msg-id=resub;system-msg=bob\\ssubscribed;display-name=bob;login=bob :tmi.twitch.tv USERNOTICE #chan :hype",
+        ]);
         let channel = state.channel("chan").unwrap();
-        assert_eq!(channel.messages[0].kind, MessageKind::System);
-        assert_eq!(channel.messages[1].text, "hype".into());
-        // The Subscriptions highlight colors both.
+        assert_eq!(channel.messages.len(), 1);
+        let m = &channel.messages[0];
+        assert_eq!(m.kind, MessageKind::Chat);
+        assert_eq!(m.text, "hype".into());
+        let header = m.header.as_ref().unwrap();
+        assert_eq!(header.kind, HeaderKind::Subscription);
+        assert!(matches!(&header.words[0], Word::Mention(b) if b.login == "bob"));
+        // The Subscriptions highlight colors it.
         let purple = Some(highlights::Rgba::new(196, 102, 255, 100));
-        assert!(channel.messages.iter().all(|m| m.highlight_color == purple));
+        assert_eq!(m.highlight_color, purple);
         assert!(state.mentions.messages.is_empty());
+    }
+
+    #[test]
+    fn sub_without_text_is_a_system_line() {
+        let state = notice_channel(&[
+            "@msg-id=sub;system-msg=bob\\ssubscribed;display-name=bob;login=bob :tmi.twitch.tv USERNOTICE #chan",
+        ]);
+        let channel = state.channel("chan").unwrap();
+        assert_eq!(channel.messages.len(), 1);
+        assert_eq!(channel.messages[0].kind, MessageKind::System);
+        assert!(channel.messages[0].header.is_none());
+    }
+
+    #[test]
+    fn sub_without_system_text_keeps_the_message() {
+        let state = notice_channel(&[
+            "@msg-id=resub;display-name=bob;login=bob :tmi.twitch.tv USERNOTICE #chan :hype",
+        ]);
+        let m = &state.channel("chan").unwrap().messages[0];
+        assert_eq!(m.text, "hype".into());
+        assert!(m.header.is_none());
+    }
+
+    #[test]
+    fn announcements_have_a_header_and_no_system_line() {
+        let state = notice_channel(&[
+            "@msg-id=announcement;msg-param-color=BLUE;system-msg=;display-name=Mod;login=mod :tmi.twitch.tv USERNOTICE #chan :Stream soon",
+        ]);
+        let channel = state.channel("chan").unwrap();
+        assert_eq!(channel.messages.len(), 1);
+        let m = &channel.messages[0];
+        assert_eq!(m.header.as_ref().unwrap().kind, HeaderKind::Announcement);
+        assert!(m.traits.announcement);
+    }
+
+    #[test]
+    fn gifts_raids_and_shared_chat() {
+        let state = notice_channel(&[
+            "@msg-id=subgift;system-msg=Al\\sgifted\\sa\\sTier\\s1\\ssub\\sto\\sBo!;display-name=Al;login=al;msg-param-recipient-display-name=Bo;msg-param-recipient-user-name=bo :tmi.twitch.tv USERNOTICE #chan",
+            "@msg-id=raid;system-msg=5\\sraiders\\sfrom\\sRaider\\shave\\sjoined!;login=raider;msg-param-displayName=Raider :tmi.twitch.tv USERNOTICE #chan",
+            "@msg-id=sharedchatnotice;source-msg-id=sub;system-msg=x;login=z :tmi.twitch.tv USERNOTICE #chan",
+        ]);
+        let channel = state.channel("chan").unwrap();
+        // The notice mirrored from another channel is dropped.
+        assert_eq!(channel.messages.len(), 2);
+        let gift = &channel.messages[0].words;
+        assert!(matches!(&gift[0], Word::Mention(m) if m.login == "al"));
+        assert!(
+            gift.iter()
+                .any(|w| matches!(w, Word::Mention(m) if m.login == "bo"))
+        );
+        let raid = &channel.messages[1].words;
+        assert!(matches!(&raid[3], Word::Mention(m) if m.login == "raider"));
     }
 
     #[test]
@@ -1478,6 +1846,24 @@ mod tests {
     }
 
     #[test]
+    fn sent_whispers_show_in_whispers_and_inline() {
+        let mut state = ChatState::default();
+        state.open("alice");
+        state.open(WHISPERS_CHANNEL);
+        state.own_twitch_emotes = Arc::new([("Kappa".to_owned(), "25".to_owned())].into());
+        state.add_sent_whisper("me", "@Bob", "bob", "psst Kappa");
+        let w = &state.whispers.messages[0];
+        assert_eq!(w.whisper_to.as_deref(), Some("@Bob"));
+        assert_eq!(w.display_name.as_ref(), "me");
+        assert_eq!(w.emotes.len(), 1, "own Twitch emote: {:?}", w.emotes);
+        assert_eq!((w.emotes[0].start, w.emotes[0].end), (5, 9));
+        assert!(state.whispers.chatters.contains("bob"));
+        assert!(!w.highlighted && !w.show_in_mentions);
+        assert_eq!(state.channel("alice").unwrap().messages.len(), 1);
+        assert!(state.mentions.messages.is_empty());
+    }
+
+    #[test]
     fn whispers_go_to_whispers_and_inline() {
         let mut state = ChatState::default();
         state.open("a");
@@ -1493,6 +1879,7 @@ mod tests {
         assert_eq!(w.text, "psst".into());
         assert_eq!(w.whisper_to.as_deref(), Some("me"));
         assert_eq!(state.last_user_that_whispered_me.as_deref(), Some("bob"));
+        assert!(state.whispers.chatters.contains("bob"), "addWhisperUser");
         assert!(w.highlighted, "the Whispers highlight");
         assert!(!w.show_in_mentions);
         assert_eq!(

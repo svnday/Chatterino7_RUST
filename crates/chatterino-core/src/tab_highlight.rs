@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use crate::{Channel, MENTIONS_CHANNEL, Message};
+use crate::{Channel, MENTIONS_CHANNEL, Message, WHISPERS_CHANNEL};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HighlightState {
@@ -17,16 +17,21 @@ pub enum HighlightState {
     Highlighted,
 }
 
-/// What a new message asks of its tab (`messageAddedAtEnd`); `None` for
-/// messages that don't trigger notifications (history).
+/// What a new message in `channel` asks of its tab (`messageAddedAtEnd`);
+/// `None` for messages flagged `DoNotTriggerNotification`: history, system
+/// lines other than sub notices, and whispers copied into other channels.
 pub fn request_for(
     message: &Message,
-    channel_is_mentions: bool,
+    channel: &str,
     highlight_mentions: bool,
 ) -> Option<HighlightState> {
-    if message.history {
+    let inline_whisper = message.traits.received_whisper
+        && channel != WHISPERS_CHANNEL
+        && channel != MENTIONS_CHANNEL;
+    if message.history || message.no_notification || inline_whisper {
         return None;
     }
+    let channel_is_mentions = channel == MENTIONS_CHANNEL;
     let highlighted = message.highlighted
         && message.show_in_mentions
         && !message.traits.subscription
@@ -43,7 +48,9 @@ pub fn request_for(
 pub struct TabHighlights {
     /// Per channel: its log identity and how many pushes were seen.
     seen: HashMap<String, (u64, u64, u64)>,
-    states: HashMap<u64, HighlightState>,
+    /// Per tab, the channels that asked it to highlight
+    /// (`highlightSources_`).
+    states: HashMap<u64, HashMap<String, HighlightState>>,
 }
 
 impl TabHighlights {
@@ -61,40 +68,47 @@ impl TabHighlights {
             return HighlightState::None;
         }
         let new = log.pushed.saturating_sub(pushed) as usize;
-        let is_mentions = channel.name == MENTIONS_CHANNEL;
         channel
             .messages
             .iter()
             .rev()
             .take(new)
-            .filter_map(|m| request_for(m, is_mentions, highlight_mentions))
+            .filter_map(|m| request_for(m, &channel.name, highlight_mentions))
             .max()
             .unwrap_or_default()
     }
 
-    /// `NotebookTab::updateHighlightState`: raises a tab's state. Does
-    /// nothing for a selected tab, and `NewMessage` does nothing when the
-    /// tab's highlights are off.
-    pub fn raise(
-        &mut self,
-        tab: u64,
-        selected: bool,
-        highlights_enabled: bool,
-        to: HighlightState,
-    ) {
-        if selected {
-            self.states.remove(&tab);
-            return;
-        }
+    /// `NotebookTab::updateHighlightState`: `channel` raises a tab that
+    /// isn't selected; `NewMessage` does nothing when the tab's highlights
+    /// are off.
+    pub fn raise(&mut self, tab: u64, highlights_enabled: bool, channel: &str, to: HighlightState) {
         if to == HighlightState::None || (to == HighlightState::NewMessage && !highlights_enabled) {
             return;
         }
-        let state = self.states.entry(tab).or_default();
+        let state = self
+            .states
+            .entry(tab)
+            .or_default()
+            .entry(channel.to_owned())
+            .or_default();
         *state = (*state).max(to);
     }
 
+    /// `NotebookTab::setSelected`: the selected tab is cleared, and other
+    /// tabs forget what its channels asked for.
+    pub fn select(&mut self, tab: u64, channels: &[String]) {
+        self.states.remove(&tab);
+        for sources in self.states.values_mut() {
+            sources.retain(|c, _| !channels.contains(c));
+        }
+        self.states.retain(|_, sources| !sources.is_empty());
+    }
+
     pub fn state(&self, tab: u64) -> HighlightState {
-        self.states.get(&tab).copied().unwrap_or_default()
+        self.states
+            .get(&tab)
+            .and_then(|s| s.values().max().copied())
+            .unwrap_or_default()
     }
 
     /// Drops the state of tabs that no longer exist.
@@ -111,9 +125,12 @@ impl TabHighlights {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::MessageKind;
 
     fn msg(highlighted: bool, history: bool) -> Message {
         let mut m = Message::system("x");
+        m.kind = MessageKind::Chat;
+        m.no_notification = false;
         m.highlighted = highlighted;
         m.show_in_mentions = highlighted;
         m.history = history;
@@ -158,13 +175,46 @@ mod tests {
     #[test]
     fn tab_states_follow_the_cpp_rules() {
         let mut tabs = TabHighlights::default();
-        tabs.raise(1, false, false, HighlightState::NewMessage);
+        tabs.raise(1, false, "a", HighlightState::NewMessage);
         assert_eq!(tabs.state(1), HighlightState::None, "highlights off");
-        tabs.raise(1, false, false, HighlightState::Highlighted);
+        tabs.raise(1, false, "a", HighlightState::Highlighted);
         assert_eq!(tabs.state(1), HighlightState::Highlighted);
-        tabs.raise(1, false, true, HighlightState::NewMessage);
+        tabs.raise(1, true, "a", HighlightState::NewMessage);
         assert_eq!(tabs.state(1), HighlightState::Highlighted, "stays");
-        tabs.raise(1, true, true, HighlightState::NewMessage);
+        tabs.select(1, &[]);
         assert_eq!(tabs.state(1), HighlightState::None, "selected clears");
+    }
+
+    #[test]
+    fn selecting_a_tab_clears_its_channels_elsewhere() {
+        let mut tabs = TabHighlights::default();
+        tabs.raise(2, true, "x", HighlightState::NewMessage);
+        tabs.raise(3, true, "x", HighlightState::NewMessage);
+        tabs.raise(3, true, "y", HighlightState::NewMessage);
+        tabs.select(2, &["x".to_owned()]);
+        assert_eq!(tabs.state(2), HighlightState::None);
+        assert_eq!(tabs.state(3), HighlightState::NewMessage, "y remains");
+        tabs.select(4, &["y".to_owned()]);
+        assert_eq!(tabs.state(3), HighlightState::None);
+    }
+
+    #[test]
+    fn system_lines_and_inline_whispers_do_not_notify() {
+        let system = Message::system("connected");
+        assert_eq!(request_for(&system, "a", true), None);
+        let mut sub = Message::system("x subscribed");
+        sub.no_notification = false;
+        assert_eq!(
+            request_for(&sub, "a", true),
+            Some(HighlightState::NewMessage)
+        );
+        let mut whisper = msg(true, false);
+        whisper.kind = MessageKind::Chat;
+        whisper.traits.received_whisper = true;
+        assert_eq!(request_for(&whisper, "a", true), None);
+        assert_eq!(
+            request_for(&whisper, WHISPERS_CHANNEL, true),
+            Some(HighlightState::Highlighted)
+        );
     }
 }

@@ -19,6 +19,23 @@ pub enum MessageKind {
     System,
 }
 
+/// What a notice header introduces (`AnnouncementHeader`,
+/// `SubscriptionHeader`, `WatchStreakHeader`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderKind {
+    Announcement,
+    Subscription,
+    WatchStreak,
+}
+
+/// The lines above a message with a notice, e.g. "Bob subscribed for 3
+/// months" over the sub message. Hidden by the "show header" settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Header {
+    pub kind: HeaderKind,
+    pub words: Vec<Word>,
+}
+
 /// A message ready to display.
 ///
 /// Stored compactly, since channels keep thousands: names, logins, user
@@ -60,6 +77,9 @@ pub struct Message {
     pub highlight_color: Option<Rgba>,
     /// `MessageFlag::ShowInMentions`: copied to the `/mentions` channel.
     pub show_in_mentions: bool,
+    /// `MessageFlag::DoNotTriggerNotification`: doesn't highlight its tab.
+    /// Set for Chatterino's own system lines.
+    pub no_notification: bool,
     /// The channel it was sent in, shown as `#channel` in `/mentions`.
     pub channel: Arc<str>,
     /// For a received whisper, who it was sent to (`sender -> me:`).
@@ -101,6 +121,9 @@ pub struct Message {
     /// Message flags from tags (`Subscription`, `FirstMessage`, ...), as
     /// given to the highlight checks; read by filters.
     pub traits: MessageTraits,
+    /// The notice header (sub, announcement, watch streak) above the
+    /// message, if it has one.
+    pub header: Option<Box<Header>>,
 }
 
 impl Message {
@@ -165,6 +188,7 @@ impl Message {
             highlighted: false,
             highlight_color: None,
             show_in_mentions: false,
+            no_notification: false,
             channel: intern::str(&m.channel),
             whisper_to: None,
             disabled: false,
@@ -183,6 +207,7 @@ impl Message {
             bits: m.bits.map_or(0, |b| i32::try_from(b).unwrap_or(i32::MAX)),
             reward_id: m.custom_reward_id.as_deref().map(Into::into),
             traits: MessageTraits::default(),
+            header: None,
         }
     }
 
@@ -228,6 +253,7 @@ impl Message {
             highlighted: false,
             highlight_color: None,
             show_in_mentions: false,
+            no_notification: true,
             channel: intern::str(""),
             whisper_to: None,
             disabled: false,
@@ -246,6 +272,7 @@ impl Message {
             bits: 0,
             reward_id: None,
             traits: MessageTraits::default(),
+            header: None,
         }
     }
 }

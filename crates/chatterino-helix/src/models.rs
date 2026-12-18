@@ -222,6 +222,17 @@ pub struct CheermoteSet {
     pub tiers: Vec<CheermoteTier>,
 }
 
+/// `HelixChannelEmote`: an emote the user can use (`getUserEmotes`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct UserEmote {
+    pub id: String,
+    pub name: String,
+    pub emote_type: String,
+    pub emote_set_id: String,
+    pub owner_id: String,
+}
+
 /// `HelixBlock`: a user the account blocks.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
@@ -229,4 +240,12 @@ pub struct Block {
     pub user_id: String,
     pub user_login: String,
     pub display_name: String,
+}
+
+/// `HelixShieldModeStatus`: what Update Shield Mode Status returns; only
+/// `is_active` is used.
+#[derive(Debug, Default, Clone, Deserialize)]
+pub struct ShieldModeStatus {
+    #[serde(default)]
+    pub is_active: bool,
 }
