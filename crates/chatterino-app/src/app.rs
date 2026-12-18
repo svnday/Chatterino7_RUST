@@ -1821,6 +1821,7 @@ impl ChatterinoApp {
                 *multi = MultiChannel::new(spec.children.clone(), spec.indicator, spec.active);
             }
             multi.set_active(spec.active);
+            multi.channel.set_limit(self.state.scrollback_limit());
             let state = &self.state;
             multi.sync(|name| state.channel(name));
         }
@@ -2158,13 +2159,15 @@ impl ChatterinoApp {
             scanned.insert(name.as_str(), state);
         }
         for (uid, selected, enabled, names) in &tabs {
-            let state = names
-                .iter()
-                .filter(|n| !visible.contains(n))
-                .filter_map(|n| scanned.get(n.as_str()).copied())
-                .max()
-                .unwrap_or_default();
-            self.tab_highlights.raise(*uid, *selected, *enabled, state);
+            if *selected {
+                self.tab_highlights.select(*uid, names);
+                continue;
+            }
+            for name in names.iter().filter(|n| !visible.contains(n)) {
+                if let Some(state) = scanned.get(name.as_str()) {
+                    self.tab_highlights.raise(*uid, *enabled, name, *state);
+                }
+            }
         }
         let alive: HashSet<u64> = tabs.iter().map(|t| t.0).collect();
         self.tab_highlights.retain_tabs(|t| alive.contains(&t));

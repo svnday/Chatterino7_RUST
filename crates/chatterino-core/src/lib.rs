@@ -937,9 +937,21 @@ impl ChatState {
     /// `scrollbackSplitLimit`, for every channel, now and later.
     pub fn set_scrollback_limit(&mut self, limit: usize) {
         self.scrollback_limit = limit.max(1);
-        for channel in &mut self.channels {
-            channel.set_limit(self.scrollback_limit);
+        let limit = self.scrollback_limit;
+        for channel in self.channels.iter_mut().chain([
+            &mut self.mentions,
+            &mut self.whispers,
+            &mut self.automod,
+            &mut self.live,
+        ]) {
+            channel.set_limit(limit);
         }
+    }
+
+    /// The scrollback limit, for channels made outside the state (merged
+    /// multi-channel views).
+    pub fn scrollback_limit(&self) -> usize {
+        self.scrollback_limit
     }
 
     /// Sets the global emotes for every channel, now and later.
@@ -1221,6 +1233,7 @@ mod tests {
         assert_eq!(state.channels[0].limit(), 4);
         let b = state.open("b");
         assert_eq!(state.channels[b].limit(), 4);
+        assert_eq!(state.mentions.limit(), 4);
         state.set_scrollback_limit(0);
         assert_eq!(state.channels[0].limit(), 1);
     }
