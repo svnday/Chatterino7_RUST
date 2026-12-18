@@ -14,17 +14,18 @@ use chatterino_session::{Legacy, Session, TokenNotice, streamer_mode};
 use chatterino_settings::enums::Renderer;
 use chatterino_settings::{SaveResult, keys};
 use gpui::{
-    AnyElement, Context, Div, FollowMode, ListAlignment, ListOffset, ListState, SharedString, Task,
-    Window, WindowAppearance, div, list, prelude::*, px,
+    AnyElement, Context, Div, Entity, FollowMode, ListAlignment, ListOffset, ListState,
+    SharedString, Subscription, Task, Window, WindowAppearance, div, list, prelude::*, px,
 };
 use tokio::runtime::Handle;
 
 use crate::images::Images;
+use crate::input::{ChatInput, InputColors, Submit};
 use crate::message::{Assets, Style, message_row, theme_color};
 
 const TAB_BAR_HEIGHT: f32 = 28.0;
 const HEADER_HEIGHT: f32 = 26.0;
-const NOTE_HEIGHT: f32 = 24.0;
+const INPUT_HEIGHT: f32 = 28.0;
 
 /// What a split shows of its channel.
 struct SplitView {
@@ -121,6 +122,8 @@ pub struct ChatWindow {
     /// Shown in every channel once: logging in again needs egui.
     login_warned: bool,
     images: Images,
+    /// Each split's input, and what listens for its Enter.
+    inputs: HashMap<SplitId, (Entity<ChatInput>, Subscription)>,
     _wakes: Task<()>,
 }
 
@@ -162,6 +165,7 @@ impl ChatWindow {
             applied: None,
             login_warned: false,
             images,
+            inputs: HashMap::new(),
             _wakes: wakes,
         };
         window.session.sync_channels(std::iter::empty());
@@ -198,7 +202,7 @@ impl ChatWindow {
         // Sounds, toasts and taskbar flashes aren't ported yet.
         self.session.state.alerts.clear();
         self.session.services.take_alerts();
-        self.sync_views();
+        self.sync_views(cx);
         cx.notify();
     }
 
@@ -223,6 +227,10 @@ impl ChatWindow {
         // Points to pixels, as Qt does at 96 DPI.
         let size = f64::from(s.get(&keys::CHAT_FONT_SIZE)) * 96.0 / 72.0;
         self.style = Style::new(&self.theme, &s.get(&keys::CHAT_FONT_FAMILY), size as f32);
+        let colors = self.input_colors();
+        for (input, _) in self.inputs.values() {
+            input.update(cx, |input, _| input.colors = colors);
+        }
         self.style.announcement_header = s.get(&keys::SHOW_ANNOUNCEMENT_HEADER);
         self.style.subscription_header = s.get(&keys::SHOW_SUBSCRIPTION_HEADER);
         self.style.watch_streak_header = s.get(&keys::SHOW_WATCH_STREAK_HEADER);
@@ -244,7 +252,7 @@ impl ChatWindow {
         tabs.iter().position(|t| t.selected).unwrap_or(0)
     }
 
-    fn select_tab(&mut self, index: usize) {
+    fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         for (i, tab) in self
             .session
             .layout
@@ -256,11 +264,11 @@ impl ChatWindow {
             tab.selected = i == index;
         }
         self.session.save_layout();
-        self.sync_views();
+        self.sync_views(cx);
     }
 
     /// Brings the selected tab's splits up to date with their channels.
-    fn sync_views(&mut self) {
+    fn sync_views(&mut self, cx: &mut Context<Self>) {
         let selected = self.selected_tab();
         let Some(main) = self.session.layout.main_index() else {
             return;
@@ -278,6 +286,43 @@ impl ChatWindow {
                 .entry(split.id)
                 .or_insert_with(SplitView::new)
                 .sync(channel);
+            let id = split.id;
+            let colors = self.input_colors();
+            self.inputs.entry(id).or_insert_with(|| {
+                let input = cx.new(|cx| ChatInput::new(colors, cx));
+                let sent = cx.subscribe(&input, move |this, _, Submit(text), cx| {
+                    this.send(id, text, cx);
+                });
+                (input, sent)
+            });
+        }
+    }
+
+    fn input_colors(&self) -> InputColors {
+        InputColors {
+            text: theme_color(self.theme.splits.input.text),
+            selection: theme_color(self.theme.messages.selection),
+            cursor: theme_color(self.theme.splits.input.text),
+        }
+    }
+
+    /// `SplitInput`'s Enter: what was typed goes to the split's channel.
+    /// Commands aren't ported, so a line starting with `/` is sent as it
+    /// is.
+    fn send(&mut self, split: SplitId, text: &str, cx: &mut Context<Self>) {
+        let channel = self
+            .session
+            .layout
+            .windows
+            .iter()
+            .flat_map(|window| &window.tabs)
+            .flat_map(|tab| tab.splits.splits())
+            .find(|s| s.id == split)
+            .and_then(split_channel_name);
+        if let Some(channel) = channel {
+            self.session.send_reply(&channel, text, None);
+            self.sync_views(cx);
+            cx.notify();
         }
     }
 
@@ -358,7 +403,7 @@ impl ChatWindow {
                     .hover(move |style| style.bg(hover))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_tab(i);
+                        this.select_tab(i, cx);
                         cx.notify();
                     }))
                     .child(SharedString::from(tab.title())),
@@ -429,17 +474,18 @@ impl ChatWindow {
             }
             _ => div().flex_1(),
         };
-        let note = div()
-            .h(px(NOTE_HEIGHT))
+        let input = div()
+            .h(px(INPUT_HEIGHT))
             .w_full()
-            .flex()
             .flex_none()
-            .items_center()
             .px(px(8.0))
-            .text_size(px(11.0))
+            .font_family(self.style.font.clone())
+            .text_size(self.style.font_size)
+            .line_height(self.style.font_size * 1.3)
             .bg(theme_color(splits.input.background))
-            .text_color(theme_color(self.theme.messages.text_colors.system))
-            .child("Typing isn't in the GPUI renderer yet. Switch to egui to chat.");
+            .border_t_1()
+            .border_color(theme_color(splits.header.border))
+            .children(self.inputs.get(&split.id).map(|(input, _)| input.clone()));
         div()
             .absolute()
             .left(px(rect.x))
@@ -452,7 +498,7 @@ impl ChatWindow {
             .bg(theme_color(self.theme.messages.backgrounds.regular))
             .child(header)
             .child(chat)
-            .child(note)
+            .child(input)
     }
 }
 

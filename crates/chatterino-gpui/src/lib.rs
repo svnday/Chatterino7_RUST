@@ -6,7 +6,9 @@
 //! yet (typing, settings, popups, emote images) needs the egui renderer;
 //! "Switch to egui" in the tab bar restarts into it.
 
+mod edit;
 mod images;
+mod input;
 mod message;
 mod wake;
 mod window;
@@ -31,6 +33,7 @@ pub fn run(
         return false;
     };
     gpui::Application::with_platform(platform).run(move |cx: &mut App| {
+        input::bind_keys(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
