@@ -86,11 +86,12 @@ fn add_emotes(rows: &mut Vec<Row>, map: &EmoteMap, title: &str) {
 /// `EmotePopup::findEmote`: the account's Twitch emotes, then channel FFZ,
 /// BTTV, 7TV, then global FFZ, BTTV, 7TV.
 pub fn find_emote(channel: &Channel, name: &str) -> Option<Arc<Emote>> {
-    if let Some(emote) = channel
-        .own_twitch_emotes
-        .read()
-        .ok()
-        .and_then(|own| own.emotes.get(name).cloned())
+    if !channel.is_special()
+        && let Some(emote) = channel
+            .own_twitch_emotes
+            .read()
+            .ok()
+            .and_then(|own| own.emotes.get(name).cloned())
     {
         return Some(emote);
     }

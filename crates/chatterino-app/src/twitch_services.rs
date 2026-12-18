@@ -357,14 +357,32 @@ impl TwitchServices {
                 Ok(list) => {
                     use chatterino_core::own_emotes::OwnTwitchEmotes;
                     let mut names = std::collections::HashMap::new();
+                    // The emotes first, with "Twitch" titles until the owners'
+                    // names arrive (`resolveID` is lazy in C++ too).
+                    let _ = tx.send(Update::OwnTwitchEmotes {
+                        for_user: for_user.clone(),
+                        emotes: OwnTwitchEmotes::build(&list, &names),
+                    });
+                    ctx.request_repaint();
                     let ids = OwnTwitchEmotes::owner_ids(&list);
                     // Helix takes at most 100 IDs per request.
                     for chunk in ids.chunks(100) {
                         let chunk: Vec<&str> = chunk.iter().map(String::as_str).collect();
-                        match helix.fetch_users(&chunk, &[]).await {
-                            Ok(users) => names.extend(users.into_iter().map(|u| (u.id, u.login))),
-                            Err(err) => tracing::warn!(%err, "Failed to resolve emote owners"),
+                        for attempt in 0..3 {
+                            match helix.fetch_users(&chunk, &[]).await {
+                                Ok(users) => {
+                                    names.extend(users.into_iter().map(|u| (u.id, u.login)));
+                                    break;
+                                }
+                                Err(err) => {
+                                    tracing::warn!(%err, attempt, "Failed to resolve emote owners");
+                                    tokio::time::sleep(Duration::from_secs(2 << attempt)).await;
+                                }
+                            }
                         }
+                    }
+                    if names.is_empty() {
+                        return;
                     }
                     let emotes = OwnTwitchEmotes::build(&list, &names);
                     let _ = tx.send(Update::OwnTwitchEmotes { for_user, emotes });
