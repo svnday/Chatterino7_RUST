@@ -46,6 +46,7 @@ pub mod send;
 pub mod similarity;
 pub mod split_header;
 pub mod split_menu;
+pub mod tab_groups;
 pub mod tab_highlight;
 pub mod tab_history;
 pub mod theme;

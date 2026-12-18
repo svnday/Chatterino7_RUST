@@ -609,6 +609,9 @@ pub struct Tab {
     pub selected: bool,
     pub highlights_enabled: bool,
     pub always_show: bool,
+    /// The tab group it is in (a Rust addition, saved as `group`; the
+    /// C++ ignores the key).
+    pub group: Option<String>,
     pub splits: SplitTree,
 }
 
@@ -620,6 +623,7 @@ impl Tab {
             selected: false,
             highlights_enabled: true,
             always_show: false,
+            group: None,
             splits,
         }
     }
@@ -778,6 +782,10 @@ fn parse_tab(value: &Value, ids: &mut Ids) -> Tab {
             .and_then(Value::as_bool)
             .unwrap_or(true),
         always_show: get("alwaysShow").and_then(Value::as_bool).unwrap_or(false),
+        group: get("group")
+            .and_then(Value::as_str)
+            .filter(|g| !g.is_empty())
+            .map(str::to_owned),
         splits: SplitTree { root },
     }
 }
@@ -887,6 +895,9 @@ fn encode_tab(tab: &Tab) -> Value {
     }
     obj.insert("highlightsEnabled".into(), json!(tab.highlights_enabled));
     obj.insert("alwaysShow".into(), json!(tab.always_show));
+    if let Some(group) = &tab.group {
+        obj.insert("group".into(), json!(group));
+    }
     // buildDescriptor of an empty tab is a container with no items.
     let root = match &tab.splits.root {
         Some(node) => encode_node(node),
