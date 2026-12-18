@@ -8,16 +8,19 @@
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, OnceLock, RwLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use chatterino_settings::{
     Settings,
-    enums::{EmoteTooltipScale, ThumbnailPreviewMode},
+    enums::{EmoteTooltipScale, StreamerModeSetting, ThumbnailPreviewMode},
     keys,
 };
 use eframe::egui;
 use tokio::runtime::Handle;
+
+/// How long a failed lookup is kept before asking again.
+const RETRY_AFTER: Duration = Duration::from_secs(60);
 
 const DEFAULT_RESOLVER_URL: &str = "https://braize.pajlada.com/chatterino/link_resolver/%1";
 
@@ -72,6 +75,8 @@ pub struct TooltipOptions {
     pub thumbnail_size: i32,
     /// `unshortLinks`.
     pub unshort: bool,
+    /// Streamer mode is on and `streamerModeHideLinkThumbnails` is set.
+    pub hide_thumbnails: bool,
 }
 
 impl Default for TooltipOptions {
@@ -82,6 +87,7 @@ impl Default for TooltipOptions {
             link_info: false,
             thumbnail_size: 0,
             unshort: false,
+            hide_thumbnails: false,
         }
     }
 }
@@ -94,6 +100,9 @@ impl TooltipOptions {
             link_info: settings.get(&keys::LINK_INFO_TOOLTIP),
             thumbnail_size: settings.get(&keys::THUMBNAIL_SIZE),
             unshort: settings.get(&keys::UNSHORT_LINKS),
+            hide_thumbnails: settings.get(&keys::ENABLE_STREAMER_MODE)
+                == StreamerModeSetting::Enabled
+                && settings.get(&keys::STREAMER_MODE_HIDE_LINK_THUMBNAILS),
         }
     }
 
@@ -124,6 +133,7 @@ static OPTIONS: RwLock<TooltipOptions> = RwLock::new(TooltipOptions {
     link_info: false,
     thumbnail_size: 0,
     unshort: false,
+    hide_thumbnails: false,
 });
 
 /// Called every frame with the current settings.
@@ -141,7 +151,7 @@ struct Resolver {
     runtime: Handle,
     client: reqwest::Client,
     ctx: egui::Context,
-    links: Mutex<HashMap<String, LinkInfo>>,
+    links: Mutex<HashMap<String, (LinkInfo, Instant)>>,
 }
 
 static RESOLVER: OnceLock<Arc<Resolver>> = OnceLock::new();
@@ -171,11 +181,11 @@ fn request_url(base: &str, url: &str) -> String {
 }
 
 /// `QUrl::toPercentEncoding(url, {}, "/:")`: everything but unreserved
-/// characters, `/` and `:`.
+/// characters (`/` and `:` are encoded too).
 fn percent_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~/:".contains(&b) {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
             out.push(b as char);
         } else {
             out.push_str(&format!("%{b:02X}"));
@@ -191,9 +201,9 @@ fn percent_decode(s: &str) -> String {
     while i < bytes.len() {
         if bytes[i] == b'%'
             && i + 2 < bytes.len()
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+            && let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
         {
-            out.push(v);
+            out.push((hi << 4) | lo);
             i += 3;
         } else {
             out.push(bytes[i]);
@@ -203,8 +213,53 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+fn hex(b: u8) -> Option<u8> {
+    (b as char).to_digit(16).map(|d| d as u8)
+}
+
+/// Qt rich text as plain lines: the resolver's tooltips are HTML
+/// (`<b>`, `<br>`, entities), which Qt's tooltip label renders.
+pub fn html_to_text(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(lt) = rest.find('<') {
+        out.push_str(&rest[..lt]);
+        let Some(gt) = rest[lt..].find('>') else {
+            out.push_str(&rest[lt..]);
+            rest = "";
+            break;
+        };
+        let tag = rest[lt + 1..lt + gt].trim().to_ascii_lowercase();
+        let closing = tag.starts_with('/');
+        let name = tag
+            .trim_start_matches('/')
+            .split(|c: char| c.is_whitespace() || c == '/')
+            .next()
+            .unwrap_or("")
+            .to_owned();
+        if name == "br" || (closing && matches!(name.as_str(), "div" | "p" | "li" | "tr")) {
+            out.push('\n');
+        }
+        rest = &rest[lt + gt + 1..];
+    }
+    out.push_str(rest);
+    let text = out
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&");
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The resolver's JSON answer (`LinkResolver::resolve`'s `onSuccess`).
-pub fn parse_response(body: &str, unshort: bool) -> LinkInfo {
+pub fn parse_response(body: &str) -> LinkInfo {
     let Ok(root) = serde_json::from_str::<serde_json::Value>(body) else {
         return LinkInfo::errored("invalid response");
     };
@@ -216,17 +271,14 @@ pub fn parse_response(body: &str, unshort: bool) -> LinkInfo {
             text("thumbnail")
                 .filter(|t| !t.is_empty())
                 .map(str::to_owned),
-            text("link")
-                .filter(|_| unshort)
-                .filter(|l| !l.is_empty())
-                .map(str::to_owned),
+            text("link").filter(|l| !l.is_empty()).map(str::to_owned),
         )
     } else {
         (text("message").unwrap_or_default(), None, None)
     };
     LinkInfo {
         state: State::Resolved,
-        tooltip: percent_decode(response),
+        tooltip: html_to_text(&percent_decode(response)),
         thumbnail,
         resolved_url,
     }
@@ -241,11 +293,14 @@ pub fn lookup(url: &str) -> Option<LinkInfo> {
     }
     let resolver = RESOLVER.get()?;
     let mut links = resolver.links.lock().ok()?;
-    if let Some(info) = links.get(url) {
-        return Some(info.clone());
+    if let Some((info, at)) = links.get(url) {
+        // Failures are tried again after a while, as a new message would.
+        if info.state != State::Errored || at.elapsed() < RETRY_AFTER {
+            return Some(info.clone());
+        }
     }
     let info = LinkInfo::loading();
-    links.insert(url.to_owned(), info.clone());
+    links.insert(url.to_owned(), (info.clone(), Instant::now()));
     drop(links);
 
     let base = std::env::var("CHATTERINO2_LINK_RESOLVER_URL")
@@ -253,7 +308,6 @@ pub fn lookup(url: &str) -> Option<LinkInfo> {
     let request = chatterino_providers::resolve_url(&request_url(&base, url));
     let resolver = resolver.clone();
     let url = url.to_owned();
-    let unshort = options.unshort;
     resolver.runtime.clone().spawn(async move {
         let result = async {
             let response = resolver
@@ -265,17 +319,17 @@ pub fn lookup(url: &str) -> Option<LinkInfo> {
                 .map_err(|e| e.to_string())?;
             let status = response.status();
             let body = response.text().await.map_err(|e| e.to_string())?;
-            // The API answers errors with a JSON `message` too.
-            if status.is_success() || body.trim_start().starts_with('{') {
-                Ok(parse_response(&body, unshort))
+            // NetworkRequest's onError: any non-2xx answer.
+            if status.is_success() {
+                Ok(parse_response(&body))
             } else {
-                Err(format!("HTTP {status}"))
+                Err(format!("HTTP {}", status.as_u16()))
             }
         }
         .await
         .unwrap_or_else(|e| LinkInfo::errored(&e));
         if let Ok(mut links) = resolver.links.lock() {
-            links.insert(url, result);
+            links.insert(url, (result, Instant::now()));
         }
         resolver.ctx.request_repaint();
     });
@@ -288,7 +342,7 @@ pub fn open_url(url: &str) -> String {
     if options().unshort
         && let Some(resolver) = RESOLVER.get()
         && let Ok(links) = resolver.links.lock()
-        && let Some(resolved) = links.get(url).and_then(|i| i.resolved_url.clone())
+        && let Some(resolved) = links.get(url).and_then(|(i, _)| i.resolved_url.clone())
     {
         return resolved;
     }
@@ -303,32 +357,41 @@ mod tests {
     fn request_url_encodes_like_qt() {
         assert_eq!(
             request_url("https://x/api/%1", "https://a.b/c?d=e f"),
-            "https://x/api/https://a.b/c%3Fd%3De%20f"
+            "https://x/api/https%3A%2F%2Fa.b%2Fc%3Fd%3De%20f"
         );
         assert_eq!(
             request_url("https://x/api", "http://a.b"),
-            "https://x/api/http://a.b"
+            "https://x/api/http%3A%2F%2Fa.b"
         );
     }
 
     #[test]
     fn success_has_tooltip_thumbnail_and_unshorted_link() {
         let body = r#"{"status":200,"tooltip":"Title%0AAuthor","thumbnail":"https://i/t.png","link":"https://long"}"#;
-        let info = parse_response(body, true);
+        let info = parse_response(body);
         assert_eq!(info.state, State::Resolved);
         assert_eq!(info.tooltip, "Title\nAuthor");
         assert_eq!(info.thumbnail.as_deref(), Some("https://i/t.png"));
         assert_eq!(info.resolved_url.as_deref(), Some("https://long"));
-        // Unshortening off ignores `link`.
-        assert_eq!(parse_response(body, false).resolved_url, None);
     }
 
     #[test]
     fn failure_shows_the_api_message() {
-        let info = parse_response(r#"{"status":404,"message":"No link info found"}"#, true);
+        let info = parse_response(r#"{"status":404,"message":"No link info found"}"#);
         assert_eq!(info.tooltip, "No link info found");
         assert_eq!(info.thumbnail, None);
-        assert_eq!(parse_response("nope", true).state, State::Errored);
+        assert_eq!(parse_response("nope").state, State::Errored);
+    }
+
+    #[test]
+    fn percent_decode_keeps_bad_escapes_and_unicode() {
+        assert_eq!(percent_decode("50%aé%41%+f%"), "50%aéA%+f%");
+    }
+
+    #[test]
+    fn html_tooltips_become_lines() {
+        let html = r#"<div style="text-align: left;"><b>Title &amp; more</b><br><b>Channel:</b> x<br/>Views: 1</div>"#;
+        assert_eq!(html_to_text(html), "Title & more\nChannel: x\nViews: 1");
     }
 
     #[test]

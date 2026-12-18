@@ -950,6 +950,8 @@ impl ChatView {
                 }
                 if let (Some(ElementLink::Url(url)), Some(pointer)) = (&link, hover)
                     && let Some(info) = link_info::lookup(url)
+                    // An empty tooltip hides it.
+                    && !info.tooltip.is_empty()
                 {
                     let style = TipStyle {
                         fit: Some(tip_options.thumbnail_size as f32),
@@ -2477,10 +2479,11 @@ fn emote_tooltip(tip: &Tooltip, options: link_info::TooltipOptions, shift_only: 
 
 /// `ChannelView::setLinkInfoTooltip`.
 fn link_tooltip(info: &link_info::LinkInfo, options: link_info::TooltipOptions) -> Tooltip {
+    // Streamer mode shows no thumbnails (C++ shows its streamer mode icon).
     let thumbnail = info
         .thumbnail
         .clone()
-        .filter(|_| options.thumbnail_size > 0);
+        .filter(|_| options.thumbnail_size > 0 && !options.hide_thumbnails);
     vec![(thumbnail, info.tooltip.clone())]
 }
 
