@@ -3599,6 +3599,12 @@ mod cost {
         assert_eq!(frame(&mut view, &channel, &mut images, vec![]), ms(70));
         images.advance_for_test(ms(70));
         assert_eq!(frame(&mut view, &channel, &mut images, vec![]), ms(50));
+        // A frame that's almost over doesn't wake sooner than the floor.
+        images.advance_for_test(ms(45));
+        assert_eq!(
+            frame(&mut view, &channel, &mut images, vec![]),
+            crate::images::MIN_WAKE
+        );
 
         // Animations off (animateEmotes, or unfocused with
         // animationsWhenFocused): the frame stays and nothing wakes.

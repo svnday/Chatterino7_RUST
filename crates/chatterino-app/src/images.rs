@@ -131,14 +131,18 @@ impl Animation {
     /// animated image was drawn.
     pub fn schedule(&self, ctx: &egui::Context) {
         if let Some(wait) = self.wait {
-            // Waking a hair early would show the same frame again.
+            // No more often than `GIFTimer` ticks, however many
+            // animations with frames out of step are on screen.
             ctx.request_repaint_after(wait.max(MIN_WAKE));
         }
     }
 }
 
-/// The shortest wait before repainting for an animation.
-const MIN_WAKE: Duration = Duration::from_millis(1);
+/// The shortest wait before repainting for an animation. Each animated
+/// image asks for its own next frame, so without a floor a screen of
+/// emotes whose frames end at different times would repaint as fast as
+/// the display allows; the fixed 16 ms it replaces never did.
+pub(crate) const MIN_WAKE: Duration = Duration::from_millis(16);
 
 /// The first frame shrunk to a small grid of average colors, to color
 /// text with an image (egui can't clip an image to glyphs).
