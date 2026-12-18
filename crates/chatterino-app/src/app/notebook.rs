@@ -852,7 +852,7 @@ impl ChatterinoApp {
             }
             Event::DragOver(dragged, target) => {
                 // `Notebook::rearrangePage` does nothing while locked.
-                if self.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
+                if self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
                     return;
                 }
                 let drag = match dragged {
