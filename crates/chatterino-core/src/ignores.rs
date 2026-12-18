@@ -4,7 +4,8 @@
 //! `IgnoreController.cpp` (`isIgnoredMessage`, `processIgnorePhrases`,
 //! `makeRegexReplacement`). The JSON is the C++ `/ignore/phrases` format.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use chatterino_twitch::EmoteRange;
 use fancy_regex::{Captures, Regex};
@@ -56,6 +57,31 @@ impl IgnorePhrase {
         self.compiled().is_some()
     }
 
+    /// [`Self::compiled`], compiling a pattern once however many messages
+    /// it's run on: building the regex costs far more than matching it.
+    fn cached(&self) -> Option<Arc<Regex>> {
+        /// By pattern, for case-insensitive and case-sensitive use.
+        type Cache = HashMap<String, [Option<Option<Arc<Regex>>>; 2]>;
+        /// More patterns than anyone's ignore list holds; past it the
+        /// cache starts over rather than grow with every edit.
+        const MAX_PATTERNS: usize = 512;
+        static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Mutex::default);
+
+        let Ok(mut cache) = CACHE.lock() else {
+            return self.compiled().map(Arc::new);
+        };
+        let slot = usize::from(self.case_sensitive);
+        if let Some(Some(regex)) = cache.get(&self.pattern).map(|e| &e[slot]) {
+            return regex.clone();
+        }
+        if cache.len() >= MAX_PATTERNS && !cache.contains_key(&self.pattern) {
+            cache.clear();
+        }
+        let regex = self.compiled().map(Arc::new);
+        cache.entry(self.pattern.clone()).or_default()[slot] = Some(regex.clone());
+        regex
+    }
+
     /// `IgnorePhrase::isMatch`.
     pub fn is_match(&self, subject: &str) -> bool {
         if self.pattern.is_empty() {
@@ -63,7 +89,7 @@ impl IgnorePhrase {
         }
         if self.regex {
             return self
-                .compiled()
+                .cached()
                 .is_some_and(|r| r.is_match(subject).unwrap_or(false));
         }
         if self.case_sensitive {
@@ -201,7 +227,7 @@ impl IgnoreSettings {
                 continue;
             }
             if phrase.regex {
-                let Some(regex) = phrase.compiled() else {
+                let Some(regex) = phrase.cached() else {
                     continue;
                 };
                 let mut from = 0; // byte offset

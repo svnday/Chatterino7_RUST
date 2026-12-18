@@ -167,6 +167,19 @@ settings! {
     /// Technorino `showTextInputPlaceholder`: the input box hint names the
     /// account and channel.
     SHOW_TEXT_INPUT_PLACEHOLDER: bool = "/appearance/showTextInputPlaceholder", true;
+    /// Technorino `nonceFuckeryEnabled`: client detection on at all.
+    CLIENT_DETECTION: bool = "/misc/nonceFuckeryEnabled", false;
+    /// Technorino `normalNonceDetection`: backgrounds by client.
+    CLIENT_DETECTION_HIGHLIGHTS: bool = "/misc/normalNonceDetection", false;
+    /// Technorino `clientDetectionIcon`: an icon at the right of each message.
+    CLIENT_DETECTION_ICON: bool = "/misc/clientDetectionIcon", false;
+    /// Technorino `abnormalNonceDetection`: "Abnormal nonce: x" lines.
+    ABNORMAL_NONCE_DETECTION: bool = "/misc/abnormalNonceDetection", false;
+    /// Technorino's client detection colors (`#AARRGGBB`).
+    WEBCHAT_COLOR: String = "/misc/webchatColor", "#3FFFA30B".to_owned();
+    ANDROID_COLOR: String = "/misc/androidColor", "#3F25D300".to_owned();
+    IOS_COLOR: String = "/misc/iosColor", "#3FFF69B4".to_owned();
+    MOBILE_NEW_COLOR: String = "/misc/mobileNewColor", "#3F25D300".to_owned();
     /// C++ `headerViewerCount`.
     HEADER_VIEWER_COUNT: bool = "/appearance/splitheader/showViewerCount", false;
     /// C++ `headerStreamTitle`.

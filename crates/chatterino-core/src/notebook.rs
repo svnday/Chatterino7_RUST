@@ -175,6 +175,36 @@ pub fn is_tab_shown(visibility: Visibility, selected: bool, always_show: bool, l
     }
 }
 
+/// The `tabVisibilityFilter_` for "Only show live tabs" (the selected
+/// tab is shown anyway). "Hide all tabs" doesn't filter.
+pub fn passes_filter(visibility: Visibility, always_show: bool, live: bool) -> bool {
+    visibility != Visibility::LiveOnly || always_show || live
+}
+
+/// `Notebook::selectNextTab` / `selectPreviousTab`: the next tab the
+/// filter lets through, wrapping around; `None` when there is none.
+pub fn neighbor(passes: &[bool], current: usize, forward: bool) -> Option<usize> {
+    let size = passes.len();
+    if size == 0 {
+        return None;
+    }
+    let step = |i: usize| {
+        if forward {
+            (i + 1) % size
+        } else {
+            (i + size - 1) % size
+        }
+    };
+    let mut index = step(current);
+    while index != current {
+        if passes[index] {
+            return Some(index);
+        }
+        index = step(index);
+    }
+    None
+}
+
 /// `SplitContainer::refreshTabLiveStatus`: live when a split's channel is
 /// live; rerun when one is a rerun and none is live (a rerun also counts
 /// as live, so it is skipped).
@@ -231,6 +261,16 @@ pub fn renamed_title(text: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::layout::Split;
+
+    #[test]
+    fn neighbors_skip_filtered_tabs() {
+        let passes = [true, false, true, false];
+        assert_eq!(neighbor(&passes, 0, true), Some(2));
+        assert_eq!(neighbor(&passes, 2, true), Some(0));
+        assert_eq!(neighbor(&passes, 0, false), Some(2));
+        assert_eq!(neighbor(&[true], 0, true), None);
+        assert_eq!(neighbor(&[true, false], 0, true), None);
+    }
 
     #[test]
     fn closes_visible_tabs_around_one() {
