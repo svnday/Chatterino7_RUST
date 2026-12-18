@@ -229,6 +229,7 @@ impl ChatWindow {
             }
         }
         self.session.emotes.poll(&mut self.session.state);
+        self.emote_picker_tick(cx);
         // A loaded image can be another size than the space kept for it.
         if self.images.poll(cx) {
             for view in self.splits.values() {
@@ -296,6 +297,7 @@ impl ChatWindow {
 
     fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         self.menu = None;
+        self.close_emote_picker(cx);
         for (i, tab) in self
             .session
             .layout
@@ -706,6 +708,17 @@ impl ChatWindow {
                     }))
             });
         let reply_bar = self.reply_bar(split.id, cx);
+        // The emote picker lies over the bottom of the chat, above the
+        // reply line and the input however tall they are.
+        let chat_height = rect.h - HEADER_HEIGHT - INPUT_HEIGHT;
+        let picker = self.emote_picker(split.id, [rect.w, chat_height], cx);
+        let chat = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(chat.size_full())
+            .children(picker);
         div()
             .absolute()
             .left(px(rect.x))
@@ -726,6 +739,7 @@ impl ChatWindow {
 impl Render for ChatWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.style.pixels_per_point = window.scale_factor();
+        self.focus_emote_picker(window, cx);
         if std::mem::take(&mut self.focus_prompt) {
             self.focus_prompt(window, cx);
             self.focus_input = false;
@@ -771,16 +785,6 @@ impl Render for ChatWindow {
                         .child("Click to add a split"),
                 );
             }
-        }
-        let picker_rect = self.picker.as_ref().and_then(|picker| {
-            let (_, rect) = placement
-                .splits
-                .iter()
-                .find(|(id, _)| *id == picker.split)?;
-            Some(*rect)
-        });
-        if let Some(rect) = picker_rect {
-            body = body.children(self.emote_picker(rect, window, cx));
         }
         div()
             .size_full()

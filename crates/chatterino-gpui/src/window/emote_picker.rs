@@ -9,7 +9,7 @@ use std::sync::Arc;
 use chatterino_core::emote_popup::{self, Row, Tab};
 use chatterino_core::layout::SplitId;
 use chatterino_providers::Emote;
-use chatterino_settings::keys;
+use chatterino_settings::{SaveResult, keys};
 use gpui::{
     AnyElement, Context, Div, Entity, Focusable, ListAlignment, ListState, MouseButton,
     SharedString, Subscription, Window, div, img, list, prelude::*, px,
@@ -17,7 +17,7 @@ use gpui::{
 
 use super::ChatWindow;
 use crate::images::Lookup;
-use crate::input::{Cancelled, ChatInput, InputEvent};
+use crate::input::{Cancelled, ChatInput, InputEvent, Submit};
 use crate::message::{theme_color, tooltip};
 
 /// The picker's size, where the split has the room.
@@ -73,8 +73,12 @@ pub(super) struct Picker {
     pub(super) split: SplitId,
     tab: Tab,
     search: Entity<ChatInput>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
     lines: Vec<Line>,
+    /// The tab and search text the lines were made for.
+    shown: Option<(Tab, String)>,
+    /// A favourite changed: the settings are saved when it closes.
+    unsaved: bool,
     list: ListState,
     focus_search: bool,
 }
@@ -89,10 +93,18 @@ impl ChatWindow {
         }
         let colors = self.input_colors();
         let search = cx.new(|cx| ChatInput::new(colors, cx));
+        // Moving the cursor is an edit too: only new text is a new page.
         let edited = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if *event == InputEvent::Edited {
-                this.refresh_emote_picker(cx);
+                this.refresh_emote_picker(false, cx);
             }
+        });
+        // Enter takes the text out of the field: it goes back.
+        let entered = cx.subscribe(&search, |_, search, Submit(text), cx| {
+            let text = text.clone();
+            search.update(cx, |search, cx| {
+                search.set_text_and_cursor(&text, usize::MAX, cx);
+            });
         });
         let cancelled = cx.subscribe(&search, |this, _, _: &Cancelled, cx| {
             this.close_emote_picker(cx);
@@ -102,16 +114,22 @@ impl ChatWindow {
             // Subs is selected when it opens.
             tab: Tab::Subs,
             search,
-            _subscriptions: [edited, cancelled],
+            _subscriptions: [edited, entered, cancelled],
             lines: Vec::new(),
+            shown: None,
+            unsaved: false,
             list: ListState::new(0, ListAlignment::Top, px(400.0)),
             focus_search: true,
         });
-        self.refresh_emote_picker(cx);
+        self.refresh_emote_picker(true, cx);
     }
 
     pub(super) fn close_emote_picker(&mut self, cx: &mut Context<Self>) {
         if let Some(picker) = self.picker.take() {
+            self.menu = None;
+            if picker.unsaved && self.session.settings.save() == SaveResult::Failed {
+                tracing::warn!("could not save the favourite emotes");
+            }
             // Typing goes back to the split.
             self.focus_split = Some(picker.split);
             self.focus_input = true;
@@ -119,12 +137,46 @@ impl ChatWindow {
         }
     }
 
-    /// Fills the list for the tab or the search text.
-    fn refresh_emote_picker(&mut self, cx: &mut Context<Self>) {
+    /// The picker follows the layout: it closes with its split, and
+    /// shows the split's new channel.
+    pub(super) fn emote_picker_layout_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(split) = self.picker.as_ref().map(|p| p.split) else {
+            return;
+        };
+        if self.inputs.contains_key(&split) {
+            self.refresh_emote_picker(true, cx);
+        } else {
+            self.close_emote_picker(cx);
+        }
+    }
+
+    /// Emotes that load after the picker opened fill a page that had
+    /// none.
+    pub(super) fn emote_picker_tick(&mut self, cx: &mut Context<Self>) {
+        let empty = self.picker.as_ref().is_some_and(|picker| {
+            !picker
+                .lines
+                .iter()
+                .any(|line| matches!(line, Line::Emotes(_)))
+        });
+        if empty {
+            self.refresh_emote_picker(true, cx);
+        }
+    }
+
+    /// Fills the list for the tab or the search text. Without `force`,
+    /// only when those changed. The list stays where it was scrolled to
+    /// unless it shows another page.
+    fn refresh_emote_picker(&mut self, force: bool, cx: &mut Context<Self>) {
         let Some(picker) = &self.picker else {
             return;
         };
         let search = picker.search.read(cx).text().trim().to_owned();
+        let shown = Some((picker.tab, search.clone()));
+        let same_page = picker.shown == shown;
+        if same_page && !force {
+            return;
+        }
         let rows = match self.split_channel(picker.split) {
             Some(channel) if !search.is_empty() => emote_popup::search(channel, &search),
             Some(channel) => {
@@ -135,8 +187,13 @@ impl ChatWindow {
         };
         let lines = lines(rows);
         if let Some(picker) = &mut self.picker {
+            let top = picker.list.logical_scroll_top();
             picker.list.reset(lines.len());
+            if same_page {
+                picker.list.scroll_to(top);
+            }
             picker.lines = lines;
+            picker.shown = shown;
         }
         cx.notify();
     }
@@ -178,7 +235,10 @@ impl ChatWindow {
         self.session
             .settings
             .set(&keys::FAVOURITE_EMOTES, favourites);
-        self.refresh_emote_picker(cx);
+        if let Some(picker) = &mut self.picker {
+            picker.unsaved = true;
+        }
+        self.refresh_emote_picker(true, cx);
     }
 
     /// Whether `name` is a favourite, for the right-click entry.
@@ -193,7 +253,15 @@ impl ChatWindow {
         };
         let split = picker.split;
         let system = self.style.system;
-        let line = div().w_full().flex().flex_wrap().justify_center();
+        // The list gives its items no ids of their own: without one per
+        // line, the emotes of every line would share clicks, tooltips
+        // and animation frames.
+        let line = div()
+            .id(("emote-line", index))
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .justify_center();
         match picker.lines.get(index) {
             None => div().into_any_element(),
             Some(Line::Title(title)) => line
@@ -273,20 +341,24 @@ impl ChatWindow {
         }
     }
 
-    /// The picker, drawn over the bottom of its split, which is at
-    /// `rect`.
-    pub(super) fn emote_picker(
-        &mut self,
-        rect: chatterino_core::layout::Rect,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let picker = self.picker.as_mut()?;
-        let split = picker.split;
-        if std::mem::take(&mut picker.focus_search) {
+    /// The search field gets the keys when the picker opens.
+    pub(super) fn focus_emote_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(picker) = &mut self.picker
+            && std::mem::take(&mut picker.focus_search)
+        {
             window.focus(&picker.search.read(cx).focus_handle(cx), cx);
         }
-        let picker = self.picker.as_ref()?;
+    }
+
+    /// The picker, drawn over the bottom of `split`'s chat, which is
+    /// `width` by `height`.
+    pub(super) fn emote_picker(
+        &self,
+        split: SplitId,
+        [width, height]: [f32; 2],
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let picker = self.picker.as_ref().filter(|p| p.split == split)?;
         let splits = &self.theme.splits;
         let border = theme_color(splits.header.border);
         let selected = theme_color(splits.input.background);
@@ -338,12 +410,12 @@ impl ChatWindow {
                         if let Some(picker) = &mut this.picker {
                             picker.tab = t;
                         }
-                        this.refresh_emote_picker(cx);
+                        this.refresh_emote_picker(false, cx);
                     }))
             }),
         );
-        let width = WIDTH.min(rect.w - 8.0).max(0.0);
-        let height = HEIGHT.min(rect.h - 70.0).max(0.0);
+        let width = WIDTH.min(width - 8.0).max(0.0);
+        let height = HEIGHT.min(height - 8.0).max(0.0);
         let this = cx.weak_entity();
         let rows = list(picker.list.clone(), move |index, _, cx| {
             this.upgrade().map_or_else(
@@ -355,9 +427,8 @@ impl ChatWindow {
         Some(
             div()
                 .absolute()
-                .left(px(rect.x + rect.w - 4.0 - width))
-                // Above the input.
-                .top(px(rect.y + rect.h - 40.0 - height))
+                .right(px(4.0))
+                .bottom(px(4.0))
                 .w(px(width))
                 .h(px(height))
                 .flex()

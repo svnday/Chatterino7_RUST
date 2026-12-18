@@ -245,6 +245,7 @@ impl ChatWindow {
         self.session.save_layout();
         self.focus_input = true;
         self.sync_views(cx);
+        self.emote_picker_layout_changed(cx);
         cx.notify();
     }
 
