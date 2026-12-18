@@ -1,0 +1,381 @@
+//! Changing the layout from the GPUI window: new, closed and renamed
+//! tabs, new and closed splits, and a split's channel. What the egui
+//! renderer does in `app/notebook.rs` and its channel dialog, with a
+//! one-line prompt in place of the dialogs.
+
+use chatterino_core::layout::{Direction, Split, SplitId, SplitTree, Tab, WindowLayout};
+use gpui::{Context, Div, Focusable, SharedString, Window, div, prelude::*, px, rgba};
+
+use super::ChatWindow;
+use crate::input::{Cancelled, ChatInput, Submit};
+use crate::message::theme_color;
+
+/// What the open prompt's text is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PromptKind {
+    /// A new tab showing the channel.
+    NewTab,
+    /// A new split, to the right of this one.
+    AddSplit(Option<SplitId>),
+    ChangeChannel(SplitId),
+    /// The tab at this index gets the text as its title.
+    RenameTab(usize),
+}
+
+impl PromptKind {
+    fn title(self) -> &'static str {
+        match self {
+            Self::NewTab => "New tab: channel name",
+            Self::AddSplit(_) => "Add split: channel name",
+            Self::ChangeChannel(_) => "Change channel: channel name",
+            Self::RenameTab(_) => "Tab title (empty for the default)",
+        }
+    }
+}
+
+pub(super) struct Prompt {
+    kind: PromptKind,
+    input: gpui::Entity<ChatInput>,
+    _events: [gpui::Subscription; 2],
+}
+
+/// `channel` as Twitch names it: no `#`, no spaces, lowercase. A pasted
+/// channel link works too.
+pub(super) fn normalize_channel(text: &str) -> String {
+    let text = text.trim();
+    let text = text.rsplit_once("twitch.tv/").map_or(text, |(_, rest)| {
+        rest.split(['/', '?']).next().unwrap_or(rest)
+    });
+    text.trim_start_matches('#')
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect::<String>()
+        .to_lowercase()
+}
+
+/// Adds a tab showing `channel` to the main window and selects it.
+pub(super) fn add_tab(layout: &mut WindowLayout, id: SplitId, channel: &str) {
+    let mut splits = SplitTree::default();
+    splits.insert(Split::twitch(id, channel), None, Direction::Right);
+    let window = layout.main_window_mut();
+    for tab in &mut window.tabs {
+        tab.selected = false;
+    }
+    let mut tab = Tab::new(splits);
+    tab.selected = true;
+    window.tabs.push(tab);
+}
+
+/// Closes the main window's tab at `index`. One tab always stays; the
+/// tab that takes the closed one's place is selected.
+pub(super) fn close_tab(layout: &mut WindowLayout, index: usize) {
+    let window = layout.main_window_mut();
+    if index >= window.tabs.len() {
+        return;
+    }
+    let was_selected = window.tabs.remove(index).selected;
+    if window.tabs.is_empty() {
+        window.tabs.push(Tab::new(SplitTree::default()));
+    }
+    if was_selected || !window.tabs.iter().any(|tab| tab.selected) {
+        let next = index.min(window.tabs.len() - 1);
+        for (i, tab) in window.tabs.iter_mut().enumerate() {
+            tab.selected = i == next;
+        }
+    }
+}
+
+impl ChatWindow {
+    pub(super) fn open_prompt(&mut self, kind: PromptKind, cx: &mut Context<Self>) {
+        let colors = self.input_colors();
+        let initial = match kind {
+            PromptKind::RenameTab(index) => self
+                .session
+                .layout
+                .main_index()
+                .and_then(|main| self.session.layout.windows[main].tabs.get(index))
+                .map(Tab::title)
+                .unwrap_or_default(),
+            PromptKind::ChangeChannel(id) => self
+                .find_split(id)
+                .map(|split| split.channel.clone())
+                .unwrap_or_default(),
+            PromptKind::NewTab | PromptKind::AddSplit(_) => String::new(),
+        };
+        let input = cx.new(|cx| {
+            let mut input = ChatInput::new(colors, cx);
+            input.set_text(&initial);
+            input
+        });
+        let submitted = cx.subscribe(&input, |this, _, Submit(text), cx| {
+            let text = text.clone();
+            this.finish_prompt(Some(&text), cx);
+        });
+        let cancelled = cx.subscribe(&input, |this, _, _: &Cancelled, cx| {
+            this.finish_prompt(None, cx);
+        });
+        self.prompt = Some(Prompt {
+            kind,
+            input,
+            _events: [submitted, cancelled],
+        });
+        self.focus_prompt = true;
+        cx.notify();
+    }
+
+    /// Gives the keys to the prompt that just opened.
+    pub(super) fn focus_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(prompt) = &self.prompt {
+            window.focus(&prompt.input.focus_handle(cx), cx);
+        }
+    }
+
+    fn find_split(&self, id: SplitId) -> Option<&Split> {
+        self.session
+            .layout
+            .windows
+            .iter()
+            .flat_map(|window| &window.tabs)
+            .flat_map(|tab| tab.splits.splits())
+            .find(|split| split.id == id)
+    }
+
+    /// Enter (`Some`) or Escape (`None`) in the prompt.
+    fn finish_prompt(&mut self, text: Option<&str>, cx: &mut Context<Self>) {
+        let Some(prompt) = self.prompt.take() else {
+            return;
+        };
+        if let Some(text) = text {
+            match prompt.kind {
+                PromptKind::RenameTab(index) => {
+                    let title = text.trim();
+                    if let Some(tab) = self.session.layout.main_window_mut().tabs.get_mut(index) {
+                        tab.custom_title = (!title.is_empty()).then(|| title.to_owned());
+                    }
+                }
+                kind => {
+                    let channel = normalize_channel(text);
+                    if !channel.is_empty() {
+                        self.apply_channel(kind, &channel);
+                    }
+                }
+            }
+        }
+        self.layout_changed(cx);
+    }
+
+    fn apply_channel(&mut self, kind: PromptKind, channel: &str) {
+        match kind {
+            PromptKind::NewTab => {
+                let id = self.session.ids.next_id();
+                add_tab(&mut self.session.layout, id, channel);
+            }
+            PromptKind::AddSplit(relative) => {
+                let id = self.session.ids.next_id();
+                let selected = self.selected_tab();
+                if let Some(tab) = self.session.layout.main_window_mut().tabs.get_mut(selected) {
+                    tab.splits
+                        .insert(Split::twitch(id, channel), relative, Direction::Right);
+                }
+            }
+            PromptKind::ChangeChannel(id) => {
+                let split = self
+                    .session
+                    .layout
+                    .windows
+                    .iter_mut()
+                    .flat_map(|window| &mut window.tabs)
+                    .find_map(|tab| tab.splits.split_mut(id));
+                if let Some(split) = split {
+                    let (flex_h, flex_v) = (split.flex_h, split.flex_v);
+                    *split = Split::twitch(id, channel);
+                    split.flex_h = flex_h;
+                    split.flex_v = flex_v;
+                }
+                // The view starts over with the new channel's messages.
+                self.splits.remove(&id);
+            }
+            PromptKind::RenameTab(_) => {}
+        }
+    }
+
+    pub(super) fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        close_tab(&mut self.session.layout, index);
+        self.layout_changed(cx);
+    }
+
+    pub(super) fn close_split(&mut self, id: SplitId, cx: &mut Context<Self>) {
+        for window in &mut self.session.layout.windows {
+            for tab in &mut window.tabs {
+                tab.splits.remove(id);
+            }
+        }
+        self.layout_changed(cx);
+    }
+
+    /// After any change to tabs or splits: joins and leaves channels,
+    /// drops what belonged to splits that are gone, and saves.
+    fn layout_changed(&mut self, cx: &mut Context<Self>) {
+        let alive: std::collections::HashSet<SplitId> = self
+            .session
+            .layout
+            .windows
+            .iter()
+            .flat_map(|window| &window.tabs)
+            .flat_map(|tab| tab.splits.splits())
+            .map(|split| split.id)
+            .collect();
+        self.splits.retain(|id, _| alive.contains(id));
+        self.inputs.retain(|id, _| alive.contains(id));
+        self.session.sync_channels(std::iter::empty());
+        self.session.save_layout();
+        self.focus_input = true;
+        self.sync_views(cx);
+        cx.notify();
+    }
+
+    /// The open prompt, over everything else.
+    pub(super) fn prompt_overlay(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let prompt = self.prompt.as_ref()?;
+        let splits = &self.theme.splits;
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .px(px(10.0))
+                .py(px(3.0))
+                .rounded(px(3.0))
+                .border_1()
+                .border_color(theme_color(splits.header.border))
+                .cursor_pointer()
+                .child(label)
+        };
+        let input = prompt.input.clone();
+        let panel = div()
+            .w(px(320.0))
+            .max_w_full()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .p(px(12.0))
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(theme_color(splits.header.border))
+            .bg(theme_color(splits.header.background))
+            .text_size(px(12.0))
+            .text_color(theme_color(splits.header.text))
+            .child(SharedString::from(prompt.kind.title()))
+            .child(
+                div()
+                    .w_full()
+                    .px(px(6.0))
+                    .py(px(5.0))
+                    .rounded(px(3.0))
+                    .bg(theme_color(splits.input.background))
+                    .font_family(self.style.font.clone())
+                    .text_size(self.style.font_size)
+                    .line_height(self.style.font_size * 1.3)
+                    .child(prompt.input.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(6.0))
+                    .child(button("prompt-ok", "OK").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            let text = input.read(cx).text().to_owned();
+                            this.finish_prompt(Some(&text), cx);
+                        },
+                    )))
+                    .child(
+                        button("prompt-cancel", "Cancel")
+                            .on_click(cx.listener(|this, _, _, cx| this.finish_prompt(None, cx))),
+                    ),
+            );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgba(0x0000_0080))
+                // Clicks don't reach what is underneath.
+                .occlude()
+                .child(panel),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chatterino_core::layout::Ids;
+
+    fn layout() -> (WindowLayout, Ids) {
+        let mut ids = Ids::default();
+        let layout = WindowLayout::parse(
+            r#"{"windows":[{"type":"main","tabs":[
+                {"selected":true,"splits2":{"type":"split","data":{"type":"twitch","name":"one"}}},
+                {"splits2":{"type":"split","data":{"type":"twitch","name":"two"}}}
+            ]}]}"#,
+            &mut ids,
+        )
+        .unwrap();
+        (layout, ids)
+    }
+
+    fn titles(layout: &mut WindowLayout) -> Vec<(String, bool)> {
+        layout
+            .main_window_mut()
+            .tabs
+            .iter()
+            .map(|tab| (tab.title(), tab.selected))
+            .collect()
+    }
+
+    #[test]
+    fn channel_names_are_cleaned_up() {
+        assert_eq!(normalize_channel("  #Forsen "), "forsen");
+        assert_eq!(normalize_channel("https://www.twitch.tv/xQc?x=1"), "xqc");
+        assert_eq!(normalize_channel("twitch.tv/some_name/videos"), "some_name");
+        assert_eq!(normalize_channel("no spaces!"), "nospaces");
+        assert_eq!(normalize_channel("   "), "");
+    }
+
+    #[test]
+    fn a_new_tab_is_selected() {
+        let (mut layout, mut ids) = layout();
+        add_tab(&mut layout, ids.next_id(), "three");
+        assert_eq!(
+            titles(&mut layout),
+            [
+                ("one".to_owned(), false),
+                ("two".to_owned(), false),
+                ("three".to_owned(), true)
+            ]
+        );
+    }
+
+    #[test]
+    fn closing_the_selected_tab_selects_its_neighbour() {
+        let (mut layout, _) = layout();
+        close_tab(&mut layout, 0);
+        assert_eq!(titles(&mut layout), [("two".to_owned(), true)]);
+        // The last tab is replaced by an empty one.
+        close_tab(&mut layout, 0);
+        let tabs = &layout.main_window_mut().tabs;
+        assert_eq!(tabs.len(), 1);
+        assert!(tabs[0].selected);
+        assert!(tabs[0].splits.splits().is_empty());
+    }
+
+    #[test]
+    fn closing_another_tab_keeps_the_selection() {
+        let (mut layout, _) = layout();
+        close_tab(&mut layout, 1);
+        assert_eq!(titles(&mut layout), [("one".to_owned(), true)]);
+        close_tab(&mut layout, 5);
+        assert_eq!(layout.main_window_mut().tabs.len(), 1);
+    }
+}
