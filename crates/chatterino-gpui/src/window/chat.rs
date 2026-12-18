@@ -3,8 +3,8 @@
 
 use std::rc::Rc;
 
-use chatterino_core::Message;
 use chatterino_core::layout::SplitId;
+use chatterino_core::{Channel, Message, threads};
 use gpui::{
     ClipboardItem, Context, Focusable, MouseButton, Pixels, Point, SharedString, Window, div,
     prelude::*, px,
@@ -15,6 +15,7 @@ use crate::message::{ChatAction, OnAction, theme_color};
 
 /// The open right-click menu.
 pub(super) struct Menu {
+    split: SplitId,
     at: Point<Pixels>,
     items: Vec<(&'static str, Item)>,
 }
@@ -23,6 +24,7 @@ pub(super) struct Menu {
 enum Item {
     OpenLink(String),
     Copy(String),
+    Reply(String),
 }
 
 /// "Copy message" (`CopyMode::OnlyTextAndEmotes`) or, with `full`,
@@ -78,7 +80,8 @@ impl ChatWindow {
         })
     }
 
-    fn split_message(&self, split: SplitId, seq: u64) -> Option<std::sync::Arc<Message>> {
+    /// The channel `split` shows.
+    pub(super) fn split_channel(&self, split: SplitId) -> Option<&Channel> {
         let name = self
             .session
             .layout
@@ -88,9 +91,39 @@ impl ChatWindow {
             .flat_map(|tab| tab.splits.splits())
             .find(|s| s.id == split)
             .and_then(split_channel_name)?;
-        let channel = self.session.state.channel(&name)?;
+        self.session.state.channel(&name)
+    }
+
+    fn split_message(&self, split: SplitId, seq: u64) -> Option<std::sync::Arc<Message>> {
+        let channel = self.split_channel(split)?;
         let view = self.splits.get(&split)?;
         view.index.message(channel, view.index.find(seq)?)
+    }
+
+    /// The reply entries of `addMessageContextMenuItems`, where replying
+    /// is possible (`ChannelView::canReplyToMessages`).
+    fn reply_items(&self, split: SplitId, msg: &Message) -> Vec<(&'static str, Item)> {
+        let mut items = Vec::new();
+        let Some(channel) = self.split_channel(split) else {
+            return items;
+        };
+        if channel.is_special() && !channel.name.starts_with("/multi:") {
+            return items;
+        }
+        let root = channel.thread_of(msg).map(|t| &*t.root);
+        let status = threads::reply_status(msg, root);
+        if status.can_reply()
+            && let Some(id) = &msg.id
+        {
+            items.push(("Reply to message", Item::Reply(id.to_string())));
+        }
+        if status.has_thread()
+            && status != threads::ReplyStatus::NotReplyableDueToThread
+            && let Some(id) = root.and_then(|root| root.id.as_ref())
+        {
+            items.push(("Reply to original thread", Item::Reply(id.to_string())));
+        }
+        items
     }
 
     fn chat_action(
@@ -120,6 +153,9 @@ impl ChatWindow {
                     window.focus(&entry.input.read(cx).focus_handle(cx), cx);
                 }
             }
+            ChatAction::Reply { message_id } => {
+                self.set_input_reply(split, &message_id, window, cx);
+            }
             // The user card and the reply thread popup aren't ported.
             ChatAction::UserCard { .. } | ChatAction::ViewThread { .. } => {}
             ChatAction::Menu { seq, link } => {
@@ -131,9 +167,11 @@ impl ChatWindow {
                 if let Some(msg) = self.split_message(split, seq) {
                     items.push(("Copy message", Item::Copy(copy_text(&msg, false))));
                     items.push(("Copy full message", Item::Copy(copy_text(&msg, true))));
+                    items.extend(self.reply_items(split, &msg));
                 }
                 if !items.is_empty() {
                     self.menu = Some(Menu {
+                        split,
                         at: window.mouse_position(),
                         items,
                     });
@@ -150,6 +188,7 @@ impl ChatWindow {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let menu = self.menu.as_ref()?;
+        let split = Some(menu.split);
         let splits = &self.theme.splits;
         let hover = theme_color(splits.input.background);
         let size = window.viewport_size();
@@ -183,11 +222,16 @@ impl ChatWindow {
                     .hover(move |style| style.bg(hover))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
+                        cx.listener(move |this, _, window, cx| {
                             match &item {
                                 Item::OpenLink(url) => open_url(url),
                                 Item::Copy(text) => {
                                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                                }
+                                Item::Reply(id) => {
+                                    if let Some(split) = split {
+                                        this.set_input_reply(split, id, window, cx);
+                                    }
                                 }
                             }
                             this.menu = None;

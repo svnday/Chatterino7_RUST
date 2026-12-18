@@ -17,9 +17,10 @@ use chatterino_providers::badges::{BadgeSource, ExternalBadge};
 use chatterino_providers::{Emote, ImageSet};
 use chatterino_session::BadgeOptions;
 use chatterino_session::emotes::Badges;
+use chatterino_settings::enums::{KeyboardModifier, UsernameRightClickBehavior};
 use gpui::{
-    AnyElement, App, Div, FontWeight, MouseButton, Pixels, Rgba, SharedString, Stateful, Window,
-    div, img, prelude::*, px,
+    AnyElement, App, Div, FontWeight, Modifiers, MouseButton, Pixels, Rgba, SharedString, Stateful,
+    Window, div, img, prelude::*, px,
 };
 
 use crate::images::{Images, Loaded, Lookup};
@@ -47,6 +48,7 @@ pub struct Style {
     pub hide_moderated: bool,
     pub hide_moderation_actions: bool,
     pub hide_restricted: bool,
+    pub name_right_click: NameRightClick,
     /// Replies show who they answer (not `hideReplyContext`).
     pub reply_context: bool,
     /// "Visible badges".
@@ -66,11 +68,57 @@ pub enum ChatAction {
     Mention(String),
     /// Right click on a whisper's sender: `/w name ` goes to the input.
     Whisper(String),
+    /// Start replying to the message with this id
+    /// (`ChannelView::setInputReply`).
+    Reply { message_id: String },
     /// `Link::ViewThread`: the reply thread with this root.
     ViewThread { root_id: String },
     /// Right click: the context menu for message `seq`, and the link
     /// under the pointer if there is one.
     Menu { seq: u64, link: Option<String> },
+}
+
+/// What a right click on a name does: `usernameRightClickBehavior`, or
+/// `usernameRightClickBehaviorWithModifier` while exactly
+/// `usernameRightClickModifier` is held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NameRightClick {
+    pub plain: UsernameRightClickBehavior,
+    pub modified: UsernameRightClickBehavior,
+    pub modifier: KeyboardModifier,
+}
+
+impl Default for NameRightClick {
+    fn default() -> Self {
+        Self {
+            plain: UsernameRightClickBehavior::Mention,
+            modified: UsernameRightClickBehavior::Reply,
+            modifier: KeyboardModifier::Shift,
+        }
+    }
+}
+
+/// Whether `modifier` and no other modifier key is held.
+fn only_modifier_held(modifier: KeyboardModifier, m: Modifiers) -> bool {
+    match modifier {
+        KeyboardModifier::None => false,
+        KeyboardModifier::Shift => m.shift && !m.control && !m.alt && !m.platform,
+        KeyboardModifier::Control => m.control && !m.shift && !m.alt && !m.platform,
+        KeyboardModifier::Alt => m.alt && !m.shift && !m.control && !m.platform,
+        KeyboardModifier::Meta => m.platform && !m.shift && !m.control && !m.alt,
+    }
+}
+
+/// What a right click on a word does in place of the context menu.
+#[derive(Clone)]
+enum RightClick {
+    Always(ChatAction),
+    /// The message's own sender: by the settings. `None` does nothing.
+    Sender {
+        plain: Option<ChatAction>,
+        modified: Option<ChatAction>,
+        modifier: KeyboardModifier,
+    },
 }
 
 /// Where a row's clicks go.
@@ -118,6 +166,8 @@ impl Render for Tip {
 /// Where a row's images come from, and where its clicks go.
 pub struct Assets<'a> {
     pub on_action: &'a OnAction,
+    /// `ChannelView::canReplyToMessages`: not in special channels.
+    pub can_reply: bool,
     pub images: &'a mut Images,
     pub badges: &'a Badges,
     /// The split's channel, whose badges its messages use.
@@ -141,6 +191,7 @@ impl Style {
             hide_moderation_actions: false,
             hide_restricted: false,
             reply_context: true,
+            name_right_click: NameRightClick::default(),
             badges: BadgeOptions::default(),
             pixels_per_point: 1.0,
         }
@@ -335,16 +386,32 @@ impl Row<'_, '_> {
         &mut self,
         word: Div,
         action: ChatAction,
-        right: Option<ChatAction>,
+        right: Option<RightClick>,
     ) -> Stateful<Div> {
         self.next_image += 1;
         let on = self.assets.on_action.clone();
         let mut word = word.id(self.next_image).cursor_pointer();
         if let Some(right) = right {
             let on = on.clone();
-            word = word.on_mouse_down(MouseButton::Right, move |_, window, cx| {
+            word = word.on_mouse_down(MouseButton::Right, move |event, window, cx| {
                 cx.stop_propagation();
-                on(right.clone(), window, cx);
+                let action = match &right {
+                    RightClick::Always(action) => Some(action),
+                    RightClick::Sender {
+                        plain,
+                        modified,
+                        modifier,
+                    } => {
+                        if only_modifier_held(*modifier, event.modifiers) {
+                            modified.as_ref()
+                        } else {
+                            plain.as_ref()
+                        }
+                    }
+                };
+                if let Some(action) = action {
+                    on(action.clone(), window, cx);
+                }
             });
         } else if let ChatAction::OpenLink(url) = &action {
             let hit = self.link_hit.clone();
@@ -356,8 +423,42 @@ impl Row<'_, '_> {
         word.on_click(move |_, window, cx| on(action.clone(), window, cx))
     }
 
+    /// A right click on the sender's name
+    /// (`ChannelView::handleMouseClick`): what the settings say where
+    /// replying is possible, a mention elsewhere.
+    fn sender_right_click(&self, msg: &Message, user: &str) -> Option<RightClick> {
+        if user.is_empty() {
+            return None;
+        }
+        let mention = ChatAction::Mention(user.to_owned());
+        let options = self.style.name_right_click;
+        if !self.assets.can_reply {
+            return Some(RightClick::Always(mention));
+        }
+        let action = |behavior| match behavior {
+            UsernameRightClickBehavior::Mention => Some(mention.clone()),
+            UsernameRightClickBehavior::Reply => msg.id.as_ref().map(|id| ChatAction::Reply {
+                message_id: id.to_string(),
+            }),
+            UsernameRightClickBehavior::Ignore => None,
+        };
+        // No modifier chosen: the right click does nothing.
+        if options.modifier == KeyboardModifier::None {
+            return Some(RightClick::Sender {
+                plain: None,
+                modified: None,
+                modifier: KeyboardModifier::None,
+            });
+        }
+        Some(RightClick::Sender {
+            plain: action(options.plain),
+            modified: action(options.modified),
+            modifier: options.modifier,
+        })
+    }
+
     /// A name: a click opens its user card, a right click mentions it.
-    fn name(&mut self, text: &str, color: Rgba, login: &str, right: Option<ChatAction>) {
+    fn name(&mut self, text: &str, color: Rgba, login: &str, right: Option<RightClick>) {
         let word = self.word_div(text, color, true);
         let card = ChatAction::UserCard {
             login: login.to_owned(),
@@ -439,7 +540,7 @@ impl Row<'_, '_> {
             let action = ChatAction::UserCard {
                 login: reply.login.clone(),
             };
-            let right = Some(ChatAction::Mention(reply.login.clone()));
+            let right = Some(RightClick::Always(ChatAction::Mention(reply.login.clone())));
             line = line.child(self.clickable(word, action, right));
         }
         let color = match reply.color {
@@ -538,7 +639,9 @@ impl Row<'_, '_> {
                     None if mention.text_fallback => style.text,
                     None => style.system,
                 };
-                let right = Some(ChatAction::Mention(mention.login.clone()));
+                let right = Some(RightClick::Always(ChatAction::Mention(
+                    mention.login.clone(),
+                )));
                 self.name(&mention.text, color, &mention.login, right);
             }
             Word::Button(button) => self.bold(&button.text, rgb(button.color)),
@@ -633,9 +736,10 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
             Some(login) if !msg.sender.display_name.eq_ignore_ascii_case(login) => login,
             _ => &msg.sender.display_name,
         };
-        let mention = (!user.is_empty()).then(|| ChatAction::Mention(user.to_owned()));
+        let mention = out.sender_right_click(msg, user);
         if let Some(to) = &msg.rare.whisper_to {
-            let whisper = ChatAction::Whisper(msg.sender.display_name.to_string());
+            let whisper =
+                RightClick::Always(ChatAction::Whisper(msg.sender.display_name.to_string()));
             out.name(&msg.sender.display_name, name_color, user, Some(whisper));
             out.text("->", style.system);
             out.bold(&format!("{to}:"), style.text);
