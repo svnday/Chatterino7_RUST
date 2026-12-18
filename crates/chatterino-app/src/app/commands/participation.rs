@@ -399,7 +399,6 @@ pub fn find_winner(prediction: &Prediction, winner: &Winner) -> Result<String, S
         }
         Winner::Choice(name) => outcomes
             .iter()
-            .rev()
             .find(|o| &o.title == name)
             .map(|o| o.id.clone())
             .ok_or_else(|| {
@@ -614,6 +613,13 @@ mod tests {
         assert_eq!(
             find_winner(&p, &Winner::Choice("Maybe".to_owned())),
             Err("Could not find the desired winner. Options include: 'Yes', 'No'".to_owned())
+        );
+        let mut dup = prediction();
+        dup.outcomes[1].title = "Yes".to_owned();
+        assert_eq!(
+            find_winner(&dup, &Winner::Choice("Yes".to_owned())),
+            Ok("a".to_owned()),
+            "the first outcome with a matching title wins"
         );
         assert_eq!(
             completed_text(&p),

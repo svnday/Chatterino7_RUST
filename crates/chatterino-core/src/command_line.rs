@@ -89,8 +89,11 @@ pub fn parse(args: &[String], options: &[&[&str]], mode: AfterPositional) -> Par
     };
     let find = |name: &str| options.iter().position(|names| names.contains(&name));
     let mut iter = args.iter().skip(1);
+    // Set by the first positional other than a lone `-`, which Qt treats as
+    // a positional without ending option parsing.
+    let mut force_positional = false;
     while let Some(arg) = iter.next() {
-        if !parsed.positionals.is_empty() && mode == AfterPositional::ParseAsPositionalArguments {
+        if force_positional {
             parsed.positionals.push(arg.clone());
             continue;
         }
@@ -103,6 +106,9 @@ pub fn parse(args: &[String], options: &[&[&str]], mode: AfterPositional) -> Par
             .or_else(|| arg.strip_prefix('-'))
             .filter(|o| !o.is_empty());
         let Some(option) = option else {
+            if arg != "-" && mode == AfterPositional::ParseAsPositionalArguments {
+                force_positional = true;
+            }
             parsed.positionals.push(arg.clone());
             continue;
         };
@@ -165,5 +171,18 @@ mod tests {
         );
         assert!(!p.is_set(0));
         assert_eq!(p.positionals, ["my", "title", "-d", "30"]);
+
+        let args = split_command("/clip - -d 30");
+        let p = parse(
+            &args,
+            &[&["d", "duration"]],
+            AfterPositional::ParseAsPositionalArguments,
+        );
+        assert_eq!(
+            p.value(0),
+            "30",
+            "a lone - is positional but keeps options going"
+        );
+        assert_eq!(p.positionals, ["-"]);
     }
 }
