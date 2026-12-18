@@ -759,6 +759,7 @@ dependencies = [
  "chatterino-helix",
  "chatterino-liveupdates",
  "chatterino-providers",
+ "chatterino-session",
  "chatterino-settings",
  "chatterino-twitch",
  "chrono",
@@ -877,6 +878,27 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "chatterino-session"
+version = "0.1.0"
+dependencies = [
+ "chatterino-core",
+ "chatterino-eventsub",
+ "chatterino-helix",
+ "chatterino-liveupdates",
+ "chatterino-providers",
+ "chatterino-settings",
+ "chatterino-twitch",
+ "chrono",
+ "keyring",
+ "reqwest",
+ "rodio",
+ "serde",
+ "serde_json",
  "tokio",
  "tracing",
 ]

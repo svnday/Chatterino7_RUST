@@ -15,7 +15,6 @@ use chatterino_core::{ChatState, EmoteSets};
 use chatterino_providers::badges::{self, ExternalBadge, FfzBadgeList};
 use chatterino_providers::twitch::{BadgeImage, BadgeSets, HelixAuth};
 use chatterino_providers::{EmoteMap, FetchError, Provider, bttv, ffz, seventv, twitch};
-use eframe::egui;
 use tokio::runtime::Handle;
 
 /// Badge images: the channel's own first, then global ones
@@ -75,7 +74,7 @@ pub const RELOAD_COOLDOWN: Duration = Duration::from_secs(1);
 pub struct EmoteLoader {
     runtime: Handle,
     client: reqwest::Client,
-    ctx: egui::Context,
+    ctx: crate::Repaint,
     auth: Option<HelixAuth>,
     tx: Sender<Loaded>,
     rx: Receiver<Loaded>,
@@ -89,7 +88,7 @@ pub struct EmoteLoader {
 }
 
 impl EmoteLoader {
-    pub fn new(runtime: Handle, client: reqwest::Client, ctx: egui::Context) -> Self {
+    pub fn new(runtime: Handle, client: reqwest::Client, ctx: crate::Repaint) -> Self {
         let (tx, rx) = channel();
         Self {
             runtime,

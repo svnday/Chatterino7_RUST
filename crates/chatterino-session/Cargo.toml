@@ -1,0 +1,29 @@
+[package]
+name = "chatterino-session"
+description = "The running Chatterino session without a UI: accounts, emotes, Twitch services, sounds"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+chatterino-core.workspace = true
+chatterino-eventsub.workspace = true
+chatterino-helix.workspace = true
+chatterino-liveupdates.workspace = true
+chatterino-providers.workspace = true
+chatterino-settings.workspace = true
+chatterino-twitch.workspace = true
+chrono.workspace = true
+keyring.workspace = true
+reqwest.workspace = true
+rodio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

@@ -500,7 +500,8 @@ impl ChatterinoApp {
             cc.egui_ctx.clone(),
             disk_cache(&runtime),
         );
-        let mut emotes = EmoteLoader::new(runtime.clone(), http.clone(), cc.egui_ctx.clone());
+        let repaint = repaint_handle(&cc.egui_ctx);
+        let mut emotes = EmoteLoader::new(runtime.clone(), http.clone(), repaint.clone());
         emotes.set_auth(account.as_ref().and_then(helix_auth));
         emotes.load_globals();
 
@@ -508,7 +509,7 @@ impl ChatterinoApp {
             runtime.clone(),
             http.clone(),
             helix.clone(),
-            cc.egui_ctx.clone(),
+            repaint,
             &settings,
         );
         services.set_account(
@@ -3817,6 +3818,15 @@ impl eframe::App for ChatterinoApp {
         // `WindowManager::queueSave` waits a few seconds after a change.
         std::time::Duration::from_secs(10)
     }
+}
+
+/// Lets the session's background work wake egui.
+fn repaint_handle(ctx: &egui::Context) -> chatterino_session::Repaint {
+    let ctx = ctx.clone();
+    chatterino_session::Repaint::new(move |after| match after {
+        None => ctx.request_repaint(),
+        Some(after) => ctx.request_repaint_after(after),
+    })
 }
 
 /// The `/logging` settings, and the reply options the log lines depend on.
