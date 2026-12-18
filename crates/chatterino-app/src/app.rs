@@ -60,6 +60,8 @@ const INPUT_HEIGHT: f32 = 30.0;
 /// Extra room for the "Replying to" bar (`scaledMaxHeight` grows from
 /// 150 to 250 while replying).
 const REPLY_BAR_HEIGHT: f32 = 48.0;
+/// The input history search line above the input box.
+const SEARCH_BAR_HEIGHT: f32 = 22.0;
 
 /// What we keep in eframe's storage. The token itself is in the keychain.
 /// `channels` and `selected` are from before splits, and only read once
@@ -391,6 +393,8 @@ pub struct ChatterinoApp {
     /// The single-key window hotkeys that switch tabs, and the settings
     /// generation they were read at.
     window_hotkeys: Vec<chatterino_settings::hotkeys::Hotkey>,
+    /// `incremental-search-history` bindings for the input boxes.
+    search_hotkeys: std::sync::Arc<[crate::split_input::SearchHotkey]>,
     applied_hotkeys_generation: Option<u64>,
 }
 
@@ -547,6 +551,7 @@ impl ChatterinoApp {
             tab_highlights: Default::default(),
             quick_switcher: QuickSwitcher::default(),
             window_hotkeys: Vec::new(),
+            search_hotkeys: Default::default(),
             applied_hotkeys_generation: None,
         };
         app.state.set_logger(Some(app.logger.clone()));
@@ -1053,9 +1058,9 @@ impl ChatterinoApp {
         let generation = self.settings.generation();
         if self.applied_hotkeys_generation != Some(generation) {
             self.applied_hotkeys_generation = Some(generation);
-            self.window_hotkeys = window_hotkeys::load(
-                &chatterino_settings::hotkeys::Hotkeys::load(&mut self.settings),
-            );
+            let hotkeys = chatterino_settings::hotkeys::Hotkeys::load(&mut self.settings);
+            self.window_hotkeys = window_hotkeys::load(&hotkeys);
+            self.search_hotkeys = crate::split_input::SearchHotkey::load(&hotkeys).into();
         }
         let typing_in_dialog = self.quick_switcher.is_open() || self.channel_dialog.is_some();
         if !typing_in_dialog {
@@ -2726,6 +2731,11 @@ impl ChatterinoApp {
                 REPLY_BAR_HEIGHT
             } else {
                 0.0
+            }
+            + if self.inputs.get(&id).is_some_and(SplitInput::has_search_bar) {
+                SEARCH_BAR_HEIGHT
+            } else {
+                0.0
             };
         let input_rect = egui::Rect::from_min_max(
             egui::pos2(rect.min.x + 4.0, rect.max.y - input_height + 3.0),
@@ -2749,6 +2759,7 @@ impl ChatterinoApp {
         let input_id = input_ui.make_persistent_id(("split-input-text", id));
         let input = self.inputs.entry(id).or_default();
         input.style = input_style(&self.settings, &self.theme);
+        input.search_hotkeys = self.search_hotkeys.clone();
         let completion = self.state.channel(&name).map(|channel| CompletionInput {
             channel,
             commands: &self.command_items,
@@ -3725,6 +3736,8 @@ fn input_style(settings: &Settings, theme: &Theme) -> crate::split_input::InputS
         show_send_button: settings.get(&keys::SHOW_SEND_BUTTON),
         overflow: settings.get(&keys::MESSAGE_OVERFLOW),
         reply_prefix: rgba(theme.messages.text_colors.chat_placeholder),
+        search_highlight: rgba(theme.splits.input.search_highlight_background),
+        search_fail: rgba(theme.splits.input.search_fail_text),
     }
 }
 
