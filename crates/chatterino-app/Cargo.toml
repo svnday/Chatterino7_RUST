@@ -21,6 +21,7 @@ chatterino-helix.workspace = true
 chatterino-liveupdates.workspace = true
 chatterino-providers.workspace = true
 chatterino-settings.workspace = true
+egui_commonmark.workspace = true
 egui_extras.workspace = true
 rfd.workspace = true
 image.workspace = true

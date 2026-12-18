@@ -29,6 +29,7 @@ mod sound;
 mod split_input;
 mod twitch_services;
 mod user_card;
+mod user_notes;
 
 /// `FileLogger`: the file named by `CHATTERINO_LOG_TO_FILE`
 /// (`env::LOG_TO_FILE`), truncated at start.

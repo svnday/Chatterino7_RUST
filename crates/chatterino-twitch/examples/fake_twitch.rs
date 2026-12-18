@@ -396,6 +396,13 @@ mod mirror {
             } else {
                 r#"{"total":1234567,"data":[],"pagination":{}}"#.into()
             }),
+            // pronouns.alejo.io: chatter has set theirs, nobody else has (404).
+            "/api.pronouns.alejo.io/v1/pronouns" => json(
+                r#"{"hehim":{"name":"hehim","subject":"He","object":"Him","singular":false},"sheher":{"name":"sheher","subject":"She","object":"Her","singular":false},"theythem":{"name":"theythem","subject":"They","object":"Them","singular":false},"any":{"name":"any","subject":"Any","object":"Any","singular":true}}"#.into(),
+            ),
+            "/api.pronouns.alejo.io/v1/users/chatter" => json(
+                r#"{"channel_id":"4242","channel_login":"chatter","pronoun_id":"sheher","alt_pronoun_id":"theythem"}"#.into(),
+            ),
             p if p.starts_with("/api.ivr.fi/v2/twitch/subage/") => json(
                 r#"{"statusHidden":false,"followedAt":null,"meta":{"type":"paid","tier":"1","endsAt":null,"renewsAt":null,"giftMeta":null},"cumulative":{"months":14,"start":null,"end":null},"streak":null}"#.into(),
             ),
@@ -522,7 +529,7 @@ mod mirror {
                 }
                 let response = match respond(&path) {
                     Some((body, kind)) => {
-                        let status = if body.starts_with(br#"{"error""#) {
+                        let status = if body.starts_with(br#"{"error":""#) {
                             "400 Bad Request"
                         } else {
                             "200 OK"
