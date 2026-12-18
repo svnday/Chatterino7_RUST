@@ -1048,6 +1048,9 @@ impl ChatView {
 
                 let fade_history = self.fade_history;
                 let clients = client_view();
+                // Channel::shouldIgnoreHighlights, as in the layout.
+                let ignore_highlights =
+                    self.search.is_none() && self.multi.is_none() && channel.is_special();
                 let reply_target = self.reply_target.as_deref();
                 for (i, &(seq, msg_top)) in settled.visible.clone().zip(&order) {
                     let (Some(msg), Some(layout)) = (index.message(channel, i), cache.get(&seq))
@@ -1068,7 +1071,14 @@ impl ChatView {
                     let msg_rect = Rect::from_min_size(origin, vec2(width, layout.height));
                     // blendColors: the highlight's alpha over the background;
                     // without one, Technorino's client detection color.
-                    if let Some(color) = layout.highlight.or_else(|| clients.color(msg.client)) {
+                    // A highlighted message never gets the client color, even
+                    // without a highlight color of its own.
+                    let client_color = || {
+                        (!msg.highlighted || ignore_highlights)
+                            .then(|| clients.color(msg.client))
+                            .flatten()
+                    };
+                    if let Some(color) = layout.highlight.or_else(client_color) {
                         painter.rect_filled(msg_rect, 0.0, color);
                     }
                     if let Some(url) = clients.icon(msg.client)
@@ -2454,6 +2464,12 @@ impl LayoutCtx<'_> {
                 Word::Text(text) if abnormal && i > 0 => {
                     self.text(lines, text, colors.text, true);
                 }
+                // An abnormal nonce that is a link (`builder.addLink`).
+                Word::Link(_) => {
+                    if let Some(link) = word.link("") {
+                        self.link(lines, &link, colors.text);
+                    }
+                }
                 Word::Text(text) if header.kind == HeaderKind::Announcement => {
                     // "Announcement" is `ChatMediumBold`.
                     let bold = self.fonts.bold.clone();
@@ -3008,8 +3024,8 @@ pub struct ClientView {
     pub icons: bool,
 }
 
-/// `SCROLLBAR_PADDING`, kept clear on the right of a client icon.
-const CLIENT_ICON_PADDING: f32 = 8.0;
+/// `MessageLayout.cpp`'s `SCROLLBAR_PADDING`, kept clear on the right of a client icon.
+const CLIENT_ICON_PADDING: f32 = 20.0;
 
 static CLIENT_VIEW: std::sync::Mutex<ClientView> = std::sync::Mutex::new(ClientView {
     colors: None,

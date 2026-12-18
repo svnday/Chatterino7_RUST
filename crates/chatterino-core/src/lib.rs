@@ -872,7 +872,10 @@ impl Channel {
         let m = &process_ignores(highlighter.ignores, m);
         let mut msg = self.build_chat(m);
         msg.external_badges = self.external_badges(&msg).into();
-        msg.header = header.map(Box::new);
+        // Keeps an abnormal nonce line when the notice has no header.
+        if let Some(header) = header {
+            msg.header = Some(Box::new(header));
+        }
         let mut traits = traits;
         traits.first_message = m.first_message;
         let mut own_alerts = Vec::new();

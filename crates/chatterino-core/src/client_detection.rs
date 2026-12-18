@@ -20,6 +20,20 @@ pub enum Client {
     Abnormal,
 }
 
+impl Client {
+    /// The C++ enum name (`qmagicenum::enumName`), as filters see it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Client::Unknown => "Unknown",
+            Client::Webchat => "Webchat",
+            Client::Android => "Android",
+            Client::Ios => "IOS",
+            Client::MobileNew => "MobileNew",
+            Client::Abnormal => "Abnormal",
+        }
+    }
+}
+
 /// `performClientDetection`.
 pub fn detect(nonce: &str) -> Client {
     let bytes = nonce.as_bytes();
@@ -127,5 +141,14 @@ mod tests {
         );
         assert_eq!(detect("abc"), Client::Abnormal);
         assert_eq!(detect("https://example.com/x"), Client::Abnormal);
+    }
+
+    #[test]
+    fn abnormal_nonce_lines_link_links() {
+        let header = abnormal_nonce_header("https://example.com/x");
+        assert_eq!(header.kind, crate::HeaderKind::AbnormalNonce);
+        assert!(matches!(header.words[1], crate::words::Word::Link(_)));
+        let header = abnormal_nonce_header("not a link");
+        assert_eq!(header.words.len(), 4);
     }
 }
