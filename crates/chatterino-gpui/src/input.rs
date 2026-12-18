@@ -40,6 +40,10 @@ actions!(
         Paste,
         Send,
         Cancel,
+        CompleteNext,
+        CompletePrevious,
+        HistoryPrevious,
+        HistoryNext,
     ]
 );
 
@@ -69,6 +73,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-v", Paste, context),
         KeyBinding::new("enter", Send, context),
         KeyBinding::new("escape", Cancel, context),
+        KeyBinding::new("tab", CompleteNext, context),
+        KeyBinding::new("shift-tab", CompletePrevious, context),
+        KeyBinding::new("up", HistoryPrevious, context),
+        KeyBinding::new("down", HistoryNext, context),
     ]);
 }
 
@@ -77,6 +85,17 @@ pub struct Submit(pub String);
 
 /// Escape was pressed.
 pub struct Cancelled;
+
+/// A key the input leaves to its owner, or a change it reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputEvent {
+    /// Tab (`true`) or Shift+Tab.
+    Complete(bool),
+    /// Up (`true`) or Down.
+    History(bool),
+    /// The user changed the text or moved the cursor.
+    Edited,
+}
 
 /// The input's colors.
 #[derive(Clone, Copy)]
@@ -96,10 +115,14 @@ pub struct ChatInput {
     line_height: Pixels,
     /// The mouse is held down, selecting.
     selecting: bool,
+    /// The text was replaced from outside: input methods need the new
+    /// cursor position at the next draw.
+    moved: bool,
 }
 
 impl EventEmitter<Submit> for ChatInput {}
 impl EventEmitter<Cancelled> for ChatInput {}
+impl EventEmitter<InputEvent> for ChatInput {}
 
 impl Focusable for ChatInput {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -114,6 +137,7 @@ impl ChatInput {
             focus: cx.focus_handle(),
             colors,
             line: None,
+            moved: false,
             bounds: None,
             line_height: px(0.0),
             selecting: false,
@@ -126,11 +150,30 @@ impl ChatInput {
 
     /// Replaces the text; the cursor goes to its end.
     pub fn set_text(&mut self, text: &str) {
-        self.editor.take();
-        self.editor.replace(None, text);
+        self.editor.set(text, usize::MAX);
+    }
+
+    /// The cursor as a count of characters.
+    pub fn cursor_chars(&self) -> usize {
+        self.editor.cursor_chars()
+    }
+
+    /// Replaces the text and puts the cursor after `cursor_chars`
+    /// characters, without that counting as an edit by the user.
+    pub fn set_text_and_cursor(&mut self, text: &str, cursor_chars: usize, cx: &mut Context<Self>) {
+        self.editor.set(text, cursor_chars);
+        self.moved = true;
+        cx.notify();
     }
 
     /// After anything that changes the text or the selection.
+    /// Passes a key on to the owner, unless an input method is composing.
+    fn key(&mut self, event: InputEvent, cx: &mut Context<Self>) {
+        if self.editor.marked().is_none() {
+            cx.emit(event);
+        }
+    }
+
     fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.invalidate_character_coordinates();
         cx.notify();
@@ -144,6 +187,7 @@ impl ChatInput {
     ) {
         edit(&mut self.editor);
         self.changed(window, cx);
+        cx.emit(InputEvent::Edited);
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
@@ -337,7 +381,10 @@ impl EntityInputHandler for ChatInput {
 }
 
 impl Render for ChatInput {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.moved) {
+            window.invalidate_character_coordinates();
+        }
         fn on<A: gpui::Action>(
             cx: &mut Context<ChatInput>,
             edit: fn(&mut Editor),
@@ -369,6 +416,18 @@ impl Render for ChatInput {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::send))
             .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(Cancelled)))
+            .on_action(cx.listener(|this, _: &CompleteNext, _, cx| {
+                this.key(InputEvent::Complete(true), cx);
+            }))
+            .on_action(cx.listener(|this, _: &CompletePrevious, _, cx| {
+                this.key(InputEvent::Complete(false), cx);
+            }))
+            .on_action(cx.listener(|this, _: &HistoryPrevious, _, cx| {
+                this.key(InputEvent::History(true), cx);
+            }))
+            .on_action(cx.listener(|this, _: &HistoryNext, _, cx| {
+                this.key(InputEvent::History(false), cx);
+            }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))

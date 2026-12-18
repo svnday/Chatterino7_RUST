@@ -43,7 +43,7 @@ mod window_hotkeys;
 use chatterino_settings::enums::Renderer;
 use chatterino_settings::{Settings, keys};
 
-use chatterino_session::{accounts, emotes, sound, streamer_mode, twitch_services};
+use chatterino_session::{accounts, emotes, sound, streamer_mode};
 
 /// `FileLogger`: the file named by `CHATTERINO_LOG_TO_FILE`
 /// (`env::LOG_TO_FILE`), truncated at start.
