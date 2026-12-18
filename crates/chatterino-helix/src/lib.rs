@@ -1740,6 +1740,144 @@ impl Helix {
         first_or_not_found(response.json::<Data<Prediction>>()?.data)
     }
 
+    /// `Helix::sendChatMessage`, here only for `/pin <text>`.
+    /// <https://dev.twitch.tv/docs/api/reference#send-chat-message>
+    ///
+    /// Errors: `UserMissingScope`, `Forbidden`, `MessageTooLarge`,
+    /// `Forwarded`, `Unknown`.
+    pub async fn send_chat_message(
+        &self,
+        broadcaster_id: &str,
+        sender_id: &str,
+        message: &str,
+        pin: bool,
+    ) -> Result<SentMessage, Error> {
+        let mut body = serde_json::json!({
+            "broadcaster_id": broadcaster_id,
+            "sender_id": sender_id,
+            "message": message,
+        });
+        if pin {
+            body["pin"] = serde_json::Value::Bool(true);
+        }
+        let response = self
+            .send(self.request(Method::POST, "chat/messages", &[]).json(&body))
+            .await
+            .map_err(|f| {
+                let status = f.status;
+                let mut error = f.into_error(|status, message| match status {
+                    401 if starts_with_ci(message, "User access token requires the") => {
+                        ErrorKind::UserMissingScope
+                    }
+                    401 => ErrorKind::Forwarded,
+                    403 => ErrorKind::Forbidden,
+                    422 => ErrorKind::MessageTooLarge,
+                    _ => ErrorKind::Unknown,
+                });
+                if error.message.is_empty()
+                    && let Some(status) = status
+                {
+                    error.message = format!("Twitch internal server error ({status})");
+                }
+                error
+            })?;
+        warn_unexpected_status("sending chat message", response.status, 200);
+        first_or_not_found(response.json::<Data<SentMessage>>()?.data)
+    }
+
+    /// `Helix::pinChatMessage` (`update` false) and
+    /// `Helix::updatePinnedChatMessage` (`update` true).
+    /// <https://dev.twitch.tv/docs/api/reference#pin-chat-message>
+    ///
+    /// Errors: `BadRequest`, `UserMissingScope`, `Forbidden`,
+    /// `MessageNotFound`, `AlreadyPinned` (pinning only), `Forwarded`,
+    /// `Unknown`.
+    pub async fn pin_chat_message(
+        &self,
+        broadcaster_id: &str,
+        moderator_id: &str,
+        message_id: &str,
+        duration_seconds: Option<i64>,
+        update: bool,
+    ) -> Result<(), Error> {
+        let mut body = serde_json::json!({
+            "broadcaster_id": broadcaster_id,
+            "moderator_id": moderator_id,
+            "message_id": message_id,
+        });
+        if let Some(secs) = duration_seconds {
+            body["duration_seconds"] = secs.into();
+        }
+        let method = if update { Method::PATCH } else { Method::PUT };
+        self.send(self.request(method, "chat/pins", &[]).json(&body))
+            .await
+            .map_err(|f| pin_error(f, !update))?;
+        Ok(())
+    }
+
+    /// `Helix::getPinnedChatMessage`: the pinned message, if any.
+    /// <https://dev.twitch.tv/docs/api/reference#get-pinned-chat-message>
+    pub async fn get_pinned_chat_message(
+        &self,
+        broadcaster_id: &str,
+        moderator_id: &str,
+    ) -> Result<Option<PinnedChatMessage>, Error> {
+        let response = self
+            .send(self.request(
+                Method::GET,
+                "chat/pins",
+                &[
+                    ("broadcaster_id", broadcaster_id),
+                    ("moderator_id", moderator_id),
+                ],
+            ))
+            .await
+            .map_err(forwarded_or_status)?;
+        Ok(response
+            .json::<Data<PinnedChatMessage>>()?
+            .data
+            .into_iter()
+            .next())
+    }
+
+    /// `Helix::unpinChatMessage`.
+    /// <https://dev.twitch.tv/docs/api/reference#unpin-chat-message>
+    ///
+    /// Errors: `UserMissingScope`, `Forbidden`, `MessageNotFound`,
+    /// `Forwarded`, `Unknown`.
+    pub async fn unpin_chat_message(
+        &self,
+        broadcaster_id: &str,
+        moderator_id: &str,
+        message_id: &str,
+    ) -> Result<(), Error> {
+        self.send(self.request(
+            Method::DELETE,
+            "chat/pins",
+            &[
+                ("broadcaster_id", broadcaster_id),
+                ("moderator_id", moderator_id),
+                ("message_id", message_id),
+            ],
+        ))
+        .await
+        .map_err(|f| {
+            let mut error = f.into_error(|status, _| match status {
+                401 => ErrorKind::UserMissingScope,
+                403 => ErrorKind::Forbidden,
+                404 => ErrorKind::MessageNotFound,
+                _ => ErrorKind::Forwarded,
+            });
+            if error.message.is_empty()
+                && let Some(status) = error.status
+            {
+                error.message = status.to_string();
+            }
+            error
+        })?;
+        Ok(())
+    }
+
     /// `Helix::manageAutoModMessages`: allows or denies a message AutoMod
     /// held. `action` is `"ALLOW"` or `"DENY"`.
     /// <https://dev.twitch.tv/docs/api/reference#manage-held-automod-messages>
@@ -1827,6 +1965,25 @@ fn forwarded_or_status(failure: Failure) -> Error {
         status: Some(status),
         message,
     }
+}
+
+/// The pin endpoints' errors by status; an empty message becomes the
+/// status.
+fn pin_error(failure: Failure, can_conflict: bool) -> Error {
+    let mut error = failure.into_error(|status, _| match status {
+        400 => ErrorKind::BadRequest,
+        401 => ErrorKind::UserMissingScope,
+        403 => ErrorKind::Forbidden,
+        404 => ErrorKind::MessageNotFound,
+        409 if can_conflict => ErrorKind::AlreadyPinned,
+        _ => ErrorKind::Forwarded,
+    });
+    if error.message.is_empty()
+        && let Some(status) = error.status
+    {
+        error.message = status.to_string();
+    }
+    error
 }
 
 fn warn_unexpected_status(what: &str, status: u16, expected: u16) {
