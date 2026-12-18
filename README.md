@@ -65,7 +65,7 @@ On Linux, the sound backend needs the ALSA headers (`libasound2-dev`).
 | `RUST_ROADMAP.md` | How the port was planned and built                         |
 
 The C++ source used as the reference was removed after parity. It stays in
-git history: the last commit with it is `c24d898`.
+git history: commit `c24d898` has it.
 
 ## Credits
 

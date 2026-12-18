@@ -2,8 +2,8 @@
 
 This repository was rebuilt in Rust. The original C++/Qt source (chatterino7)
 was the reference implementation until the Rust version reached parity, and
-was then removed from the tree; it stays in git history (the last commit with
-it is `c24d898`). The Rust code lives in the Cargo workspace at the repo root
+was then removed from the tree; it stays in git history (commit `c24d898`
+has it). The Rust code lives in the Cargo workspace at the repo root
 (`Cargo.toml`, `crates/`).
 
 **This is a port, not a reimagining.** Every feature is built by first reading
