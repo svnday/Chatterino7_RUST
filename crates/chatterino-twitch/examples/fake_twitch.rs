@@ -338,10 +338,15 @@ mod mirror {
 
     /// Two hours and five minutes ago, as RFC 3339.
     fn started_at() -> String {
-        let secs = super::now_ms() / 1000 - 7_500;
+        rfc3339(-7_500)
+    }
+
+    /// `offset` seconds from now, as RFC 3339.
+    fn rfc3339(offset: i64) -> String {
+        let secs = (super::now_ms() / 1000) as i64 + offset;
         let (days, rem) = (secs / 86_400, secs % 86_400);
         // Civil date from days since the epoch (Howard Hinnant's algorithm).
-        let z = days as i64 + 719_468;
+        let z = days + 719_468;
         let era = z.div_euclid(146_097);
         let doe = z - era * 146_097;
         let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
@@ -469,6 +474,13 @@ mod mirror {
             {
                 json(r#"{"data":[]}"#.into())
             }
+            // The pinned message (`getPinnedChatMessage`): ModGuy pinned
+            // Chatter's message a minute ago, for five minutes.
+            p if p.starts_with("/api.twitch.tv/helix/chat/pins?") => json(format!(
+                r#"{{"data":[{{"sender_user_id":"6","sender_user_login":"chatter","sender_user_name":"チャッター","pinned_by_user_id":"2","pinned_by_user_login":"modguy","pinned_by_user_name":"ModGuy","message_id":"pin1","message":{{"text":"Welcome to the stream! Read the rules before chatting, and be nice to each other."}},"starts_at":"{}","ends_at":"{}"}}]}}"#,
+                rfc3339(-60),
+                rfc3339(240)
+            )),
             p if p.starts_with("/api.twitch.tv/helix/channels?") => json(
                 r#"{"data":[{"broadcaster_id":"1","broadcaster_login":"pajlada","broadcaster_name":"Pajlada","broadcaster_language":"en","game_id":"509658","game_name":"Just Chatting","title":"Rewriting Chatterino in Rust","delay":0}]}"#.into(),
             ),

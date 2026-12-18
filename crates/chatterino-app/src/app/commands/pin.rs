@@ -283,9 +283,10 @@ pub fn pin(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
             return String::new();
         }
     };
+    let (notifier, channel) = (app.services.pinned_notifier(), ctx.channel.clone());
     app.services
         .spawn_command_message(ctx.channel.clone(), async move {
-            Some(match action {
+            let message = match action {
                 PinAction::Id { id, duration } => {
                     pin_by_id(&helix, (&room, &me), &id, duration, false, "").await
                 }
@@ -308,9 +309,76 @@ pub fn pin(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
                         Err(error) => Message::system(&send_error_text(&error)),
                     }
                 }
-            })
+            };
+            // A pin success message is a moderation line.
+            if message.moderation_action {
+                notifier.refresh(&channel);
+            }
+            Some(message)
         });
     String::new()
+}
+
+/// The banner's "Unpin this Message" (`unpinCurrentMessage`): quiet,
+/// failures only go to the log.
+pub fn unpin_current(app: &mut ChatterinoApp, channel: &str) {
+    let (Some(room), Some(me), Some(pin)) = (
+        app.state
+            .channel(channel)
+            .and_then(|c| c.room_state.room_id.clone()),
+        my_user_id(app),
+        app.services.pinned(channel).map(|p| p.message_id.clone()),
+    ) else {
+        return;
+    };
+    let (helix, notifier, channel) = (
+        app.helix.clone(),
+        app.services.pinned_notifier(),
+        channel.to_owned(),
+    );
+    app.services
+        .spawn_command_message(channel.clone(), async move {
+            match helix.unpin_chat_message(&room, &me, &pin).await {
+                Ok(()) => notifier.clear(&channel),
+                Err(error) => tracing::warn!("Failed to unpin message: {}", error.message),
+            }
+            None
+        });
+}
+
+/// The banner's "Unpin After" (`updatePinnedMessageAs`): `None` keeps it
+/// until the stream ends.
+pub fn update_pinned(app: &mut ChatterinoApp, channel: &str, duration: Option<i64>) {
+    let (Some(room), Some(me), Some(pin)) = (
+        app.state
+            .channel(channel)
+            .and_then(|c| c.room_state.room_id.clone()),
+        my_user_id(app),
+        app.services.pinned(channel).cloned(),
+    ) else {
+        return;
+    };
+    let (helix, notifier, name) = (
+        app.helix.clone(),
+        app.services.pinned_notifier(),
+        channel.to_owned(),
+    );
+    app.services
+        .spawn_command_message(channel.to_owned(), async move {
+            let message = pin_by_id(
+                &helix,
+                (&room, &me),
+                &pin.message_id,
+                duration,
+                true,
+                &pin.message.text,
+            )
+            .await;
+            if message.moderation_action {
+                notifier.refresh(&name);
+            }
+            Some(message)
+        });
 }
 
 /// `/unpin [message-id]`: without an ID, the pinned message.
@@ -326,6 +394,7 @@ pub fn unpin(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
     };
     let helix = app.helix.clone();
     let given = ctx.words.get(1).cloned();
+    let (notifier, channel) = (app.services.pinned_notifier(), ctx.channel.clone());
     app.services
         .spawn_command_message(ctx.channel.clone(), async move {
             let id = match given {
@@ -342,7 +411,10 @@ pub fn unpin(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
                 },
             };
             Some(match helix.unpin_chat_message(&room, &me, &id).await {
-                Ok(()) => Message::system("Unpinned message."),
+                Ok(()) => {
+                    notifier.refresh(&channel);
+                    Message::system("Unpinned message.")
+                }
                 Err(error) => Message::system(&unpin_error_text(&error, &id)),
             })
         });
