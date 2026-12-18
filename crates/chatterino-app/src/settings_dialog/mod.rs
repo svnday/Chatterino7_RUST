@@ -9,14 +9,17 @@
 
 pub mod about;
 pub mod accounts;
+pub mod commands;
 pub mod external_tools;
 pub mod filters;
 pub mod general;
 pub mod highlights;
+pub mod hotkeys;
 pub mod ignores;
 pub mod moderation;
 pub mod nicknames;
 pub mod notifications;
+pub mod plugins;
 pub mod table;
 pub mod view;
 
@@ -185,6 +188,9 @@ pub struct SettingsDialog {
     about: about::AboutPage,
     notifications: notifications::NotificationsPage,
     moderation: moderation::ModerationPage,
+    hotkeys: hotkeys::HotkeysPage,
+    commands: commands::CommandsPage,
+    plugins: plugins::PluginsPage,
     accounts_table: table::EditableTable,
     /// The Accounts page's Add was clicked: open the login dialog.
     login_requested: bool,
@@ -214,6 +220,9 @@ impl Default for SettingsDialog {
             about: about::AboutPage::default(),
             notifications: notifications::NotificationsPage::default(),
             moderation: moderation::ModerationPage::default(),
+            hotkeys: hotkeys::HotkeysPage::default(),
+            commands: commands::CommandsPage::default(),
+            plugins: plugins::PluginsPage::default(),
             accounts_table: table::EditableTable::default(),
             login_requested: false,
         }
@@ -225,6 +234,17 @@ impl SettingsDialog {
     /// call.
     pub fn take_login_request(&mut self) -> bool {
         std::mem::take(&mut self.login_requested)
+    }
+
+    /// Gives the Commands page the app's custom commands; call when the
+    /// dialog opens.
+    pub fn set_commands(&mut self, commands: Vec<chatterino_core::commands::Command>) {
+        self.commands.set_commands(commands);
+    }
+
+    /// The custom commands edited on the Commands page, once per change.
+    pub fn take_changed_commands(&mut self) -> Option<Vec<chatterino_core::commands::Command>> {
+        self.commands.take_changed()
     }
 
     #[cfg(test)]
@@ -340,6 +360,8 @@ impl SettingsDialog {
 
         let general = self.general.take().unwrap_or_else(general::layout);
         let query = self.search.clone();
+        let hotkeys_match = self.hotkeys.filter(settings, &query);
+        let commands_match = self.commands.filter(&query);
         // `filterElements`: a tab stays if its page matches or its name does.
         let visible: Vec<bool> = self
             .tabs
@@ -358,6 +380,9 @@ impl SettingsDialog {
                     Tab::About | Tab::Accounts => query.is_empty(),
                     Tab::LiveNotifications => notifications::filter(&query),
                     Tab::Moderation => moderation::filter(&query),
+                    Tab::Hotkeys => hotkeys_match,
+                    Tab::Commands => commands_match,
+                    Tab::Plugins => plugins::filter(&query),
                     _ => false,
                 };
                 page_matches || contains_ci(t.name, &query)
@@ -464,19 +489,9 @@ impl SettingsDialog {
                 Tab::Highlights => self.highlights.show(ui, settings),
                 Tab::Ignores => self.ignores.show(ui, settings, &page_ctx.blocked_users),
                 Tab::Filters => self.filters.show(ui, settings, &query),
-                other => {
-                    let name = self
-                        .tabs
-                        .iter()
-                        .find(|t| t.tab == other)
-                        .map_or("", |t| t.name);
-                    ui.label(
-                        egui::RichText::new(format!("{name}:"))
-                            .size(24.0)
-                            .color(view::TITLE_COLOR),
-                    );
-                    ui.label("This page hasn't been ported yet.");
-                }
+                Tab::Hotkeys => self.hotkeys.show(ui, settings, &query),
+                Tab::Commands => self.commands.show(ui, &query),
+                Tab::Plugins => self.plugins.show(ui, settings),
             });
 
         for action in pending {

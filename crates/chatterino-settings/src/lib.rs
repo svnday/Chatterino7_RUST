@@ -14,6 +14,7 @@
 //! ```
 
 pub mod enums;
+pub mod hotkeys;
 pub mod image_uploader;
 pub mod keys;
 pub mod nicknames;

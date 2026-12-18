@@ -19,7 +19,10 @@ use crate::value::SettingValue;
 
 /// File name inside the settings directory.
 /// Top-level key of the accounts, which snapshots leave alone.
-const ACCOUNTS_KEY: &str = "accounts";
+/// Values kept by their own controllers in C++ rather than as
+/// `ChatterinoSetting`s, so a settings snapshot doesn't cover them: the
+/// accounts (`TwitchAccountManager`) and the hotkeys (`HotkeyController`).
+const UNSNAPSHOTTED_KEYS: [&str; 2] = ["accounts", "hotkeys"];
 
 pub const FILE_NAME: &str = "settings.json";
 
@@ -338,16 +341,19 @@ impl Settings {
 
     /// `Settings::restoreSnapshot`: puts back the values from the last
     /// snapshot. Like the C++, which only snapshots `ChatterinoSetting`s,
-    /// the accounts (`/accounts`, kept by `TwitchAccountManager`) are left
-    /// as they are, so an account added or removed meanwhile stays so.
+    /// the accounts (`/accounts`, kept by `TwitchAccountManager`) and the
+    /// hotkeys (`/hotkeys`, kept by `HotkeyController`) are left as they
+    /// are, so an account or hotkey added or removed meanwhile stays so.
     pub fn restore_snapshot(&mut self) {
         if let Some(mut snapshot) = self.snapshot.clone() {
-            match self.doc.get(ACCOUNTS_KEY) {
-                Some(accounts) => {
-                    snapshot.insert(ACCOUNTS_KEY.to_owned(), accounts.clone());
-                }
-                None => {
-                    snapshot.remove(ACCOUNTS_KEY);
+            for key in UNSNAPSHOTTED_KEYS {
+                match self.doc.get(key) {
+                    Some(value) => {
+                        snapshot.insert(key.to_owned(), value.clone());
+                    }
+                    None => {
+                        snapshot.remove(key);
+                    }
                 }
             }
             if snapshot == self.doc {

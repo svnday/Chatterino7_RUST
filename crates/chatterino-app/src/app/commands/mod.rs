@@ -75,6 +75,34 @@ pub fn load() -> Commands {
     commands
 }
 
+/// `CommandController::save`: writes the custom commands to
+/// `commands.json`.
+pub fn save(commands: &Commands) {
+    let Some(path) = commands_path() else {
+        return;
+    };
+    let file = CommandsFile {
+        commands: commands.custom_commands().to_vec(),
+    };
+    let json = match serde_json::to_string_pretty(&file) {
+        Ok(json) => json,
+        Err(err) => {
+            tracing::warn!("could not serialize the commands: {err}");
+            return;
+        }
+    };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if std::fs::read_to_string(&path).is_ok_and(|old| old == json) {
+        // `SaveMethod::OnlySaveIfChanged`
+        return;
+    }
+    if let Err(err) = std::fs::write(&path, json) {
+        tracing::warn!("could not write {}: {err}", path.display());
+    }
+}
+
 /// Where `commands.json` lives: next to `settings.json`, like
 /// `Paths::settingsDirectory`. The file has the C++ format, so a
 /// `commands.json` copied from Chatterino works as is.

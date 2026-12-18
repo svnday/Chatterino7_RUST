@@ -2033,6 +2033,8 @@ impl ChatterinoApp {
     /// `SettingsDialog::showDialog`.
     fn open_settings(&mut self, preference: Preference) {
         self.settings_dialog
+            .set_commands(self.commands.custom_commands().to_vec());
+        self.settings_dialog
             .show_dialog(&mut self.settings, preference);
     }
 
@@ -2239,8 +2241,18 @@ impl eframe::App for ChatterinoApp {
             },
         };
         let ctx = ui.ctx().clone();
-        self.settings_dialog
+        let closed = self
+            .settings_dialog
             .show(&ctx, &mut self.settings, &page_ctx);
+        // The Commands page edits the controller's list live
+        // (`CommandController::items`); Ok writes `commands.json`.
+        if let Some(edited) = self.settings_dialog.take_changed_commands() {
+            self.commands.set_custom_commands(edited);
+            self.command_items = commands::completion_items(&self.commands);
+        }
+        if closed == Some(crate::settings_dialog::Closed::Ok) {
+            commands::save(&self.commands);
+        }
 
         egui::Panel::top("tabs").show(ui, |ui| self.tab_bar(ui));
         egui::CentralPanel::default()
