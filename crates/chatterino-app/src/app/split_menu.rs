@@ -202,7 +202,10 @@ impl ChatterinoApp {
                 )
             }),
             muted: twitch_name.as_deref().is_some_and(|name| {
-                super::is_muted_channel(&self.session.settings.get(&keys::MUTED_CHANNELS), name)
+                chatterino_session::notifications::is_muted_channel(
+                    &self.session.settings.get(&keys::MUTED_CHANNELS),
+                    name,
+                )
             }),
             mention_tab_highlights: self.session.settings.get(&keys::HIGHLIGHT_MENTIONS),
             logged_in: self.session.account.is_some(),
@@ -329,7 +332,10 @@ impl ChatterinoApp {
             MenuAction::ToggleMuted => {
                 if let Some(name) = &twitch_name {
                     let mut muted = self.session.settings.get(&keys::MUTED_CHANNELS);
-                    super::toggle_muted_channel(&mut muted, &Channel::new(name).name);
+                    chatterino_session::notifications::toggle_muted_channel(
+                        &mut muted,
+                        &Channel::new(name).name,
+                    );
                     self.session.settings.set(&keys::MUTED_CHANNELS, muted);
                     self.session.settings.save();
                 }

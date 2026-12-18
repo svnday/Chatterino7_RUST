@@ -46,6 +46,4 @@ winresource = "0.1"
 workspace = true
 
 [target."cfg(windows)".dependencies]
-tauri-winrt-notification = "0.8.1"
-windows-registry = "0.101.0"
 device_query = "4"

@@ -1,5 +1,6 @@
 //! The main window: the tab bar, the selected tab's splits and their chat.
 
+mod alerts;
 mod manage;
 mod typing;
 
@@ -145,6 +146,8 @@ pub struct ChatWindow {
     /// What `/copy` wants on the clipboard, written once the command
     /// returns: only then is there a GPUI context to write it with.
     copied: Option<String>,
+    /// This window, once drawn: alerts flash it.
+    window_handle: Option<gpui::AnyWindowHandle>,
     _wakes: Task<()>,
 }
 
@@ -194,6 +197,7 @@ impl ChatWindow {
             commands: commands::load(),
             command_channel: String::new(),
             copied: None,
+            window_handle: None,
             _wakes: wakes,
         };
         window.session.sync_channels(std::iter::empty());
@@ -227,9 +231,7 @@ impl ChatWindow {
                 view.list.remeasure();
             }
         }
-        // Sounds, toasts and taskbar flashes aren't ported yet.
-        self.session.state.alerts.clear();
-        self.session.services.take_alerts();
+        self.send_alerts(cx);
         self.sync_views(cx);
         cx.notify();
     }
@@ -661,6 +663,7 @@ impl ChatWindow {
 impl Render for ChatWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.style.pixels_per_point = window.scale_factor();
+        self.window_handle = Some(window.window_handle());
         if std::mem::take(&mut self.focus_prompt) {
             self.focus_prompt(window, cx);
             self.focus_input = false;
@@ -788,8 +791,8 @@ impl CommandHost for ChatWindow {
         self.command_unavailable();
     }
 
-    fn open_streamlink(&mut self, _channel_or_url: &str) {
-        self.command_unavailable();
+    fn open_streamlink(&mut self, channel_or_url: &str) {
+        chatterino_session::streamlink::request(channel_or_url);
     }
 
     fn copy_text(&mut self, text: String) {

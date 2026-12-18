@@ -8,10 +8,13 @@ pub mod accounts;
 mod chat_options;
 pub mod commands;
 pub mod emotes;
+pub mod notifications;
 mod repaint;
 mod session;
 pub mod sound;
 pub mod streamer_mode;
+pub mod streamlink;
+pub mod toasts;
 pub mod twitch_services;
 
 pub use chat_options::{BadgeOptions, completion_settings, disk_cache};

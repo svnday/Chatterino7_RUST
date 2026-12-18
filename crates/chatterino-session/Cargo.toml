@@ -26,5 +26,9 @@ tokio.workspace = true
 tracing.workspace = true
 webbrowser.workspace = true
 
+[target."cfg(windows)".dependencies]
+tauri-winrt-notification = "0.8.1"
+windows-registry = "0.101.0"
+
 [lints]
 workspace = true

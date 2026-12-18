@@ -428,7 +428,6 @@ impl ChatterinoApp {
             .and_then(|s| eframe::get_value(s, TABS_KEY))
             .unwrap_or_default();
         egui_extras::install_image_loaders(&cc.egui_ctx);
-        crate::streamlink::start(&cc.egui_ctx);
         let repaint = repaint_handle(&cc.egui_ctx);
         let http = chatterino_providers::http_client();
         let legacy = Legacy {
@@ -1521,43 +1520,23 @@ impl ChatterinoApp {
         commands::run_input(self, channel_name, split, text, None);
     }
 
-    /// `actuallyTriggerHighlights`: play the highlight's sound and flash
-    /// the taskbar, unless streamer mode mutes mentions or the channel is
-    /// muted. The sound plays while Chatterino is focused only with
-    /// "Play highlight sound even when Chatterino is focused".
+    /// `actuallyTriggerHighlights`: sounds and the taskbar flash.
     fn trigger_highlights(&mut self) {
-        if self.session.state.alerts.is_empty() {
-            return;
-        }
-        let mute_mentions =
-            crate::streamer_mode::hides(&self.session.settings, &keys::STREAMER_MODE_MUTE_MENTIONS);
-        let muted = self.session.settings.get(&keys::MUTED_CHANNELS);
         // Any of the app's windows (`QApplication::focusWidget`).
         let focused = self
             .ctx
             .input(|i| i.raw.viewports.values().any(|v| v.focused == Some(true)));
-        let play = !focused
-            || self
-                .session
-                .settings
-                .get(&keys::HIGHLIGHT_ALWAYS_PLAY_SOUND);
-        let mut alert = false;
-        for a in self.session.state.alerts.drain(..) {
-            if mute_mentions || is_muted_channel(&muted, &a.channel) {
-                continue;
-            }
-            if play && let Some(sound) = &a.sound {
-                crate::sound::play(sound);
-            }
-            alert |= a.window_alert;
+        if self.session.trigger_highlights(focused) {
+            self.send_alert();
         }
-        if alert {
-            // WindowManager::sendAlert
-            self.ctx
-                .send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
-                    egui::UserAttentionType::Informational,
-                ));
-        }
+    }
+
+    /// `WindowManager::sendAlert`.
+    fn send_alert(&self) {
+        self.ctx
+            .send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Informational,
+            ));
     }
 
     /// `Split::showSearch`: `Some(split)` searches that split, `None` every
@@ -3000,32 +2979,8 @@ impl ChatterinoApp {
     /// `NotificationController::notifyTwitchChannelLive`'s effects: a
     /// toast, the notification sound and a flashing taskbar button.
     fn send_live_notifications(&mut self) {
-        for alert in self.session.services.take_alerts() {
-            let s = &self.session.settings;
-            if alert.outcome.toast {
-                crate::toasts::send(
-                    &self.session.runtime,
-                    chatterino_providers::http_client(),
-                    self.session.helix.clone(),
-                    crate::toasts::Toast {
-                        channel: alert.channel.clone(),
-                        title: alert.title.clone(),
-                        reaction: s.get(&keys::OPEN_FROM_TOAST),
-                        custom_scheme: s.get(&keys::CUSTOM_URI_SCHEME),
-                        silent: s.get(&keys::NOTIFICATION_PLAY_SOUND),
-                    },
-                );
-            }
-            if alert.outcome.sound {
-                crate::sound::play(&notification_sound(s));
-            }
-            if alert.outcome.flash {
-                // WindowManager::sendAlert
-                self.ctx
-                    .send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
-                        egui::UserAttentionType::Informational,
-                    ));
-            }
+        if self.session.send_live_notifications() {
+            self.send_alert();
         }
     }
 
@@ -3115,18 +3070,6 @@ fn migrate_highlight_settings(settings: &mut Settings, storage: Option<&dyn efra
             s.set_serde(keys::IGNORED_MESSAGES, &phrases);
         }
     });
-}
-
-/// The font, zoom and always-on-top values last applied.
-/// `NotificationController::playSound`: the custom file, else the
-/// default ping.
-fn notification_sound(settings: &Settings) -> chatterino_core::highlights::Sound {
-    use chatterino_core::highlights::{DEFAULT_SOUNDS, Sound};
-    if settings.get(&keys::NOTIFICATION_CUSTOM_SOUND) {
-        Sound::Custom(settings.get(&keys::NOTIFICATION_PATH_SOUND))
-    } else {
-        Sound::Default(&DEFAULT_SOUNDS[0])
-    }
 }
 
 /// The `/external/imageUploader/*` settings for an upload.
@@ -3650,22 +3593,6 @@ fn visuals(theme: &Theme) -> egui::Visuals {
     v
 }
 
-/// `Settings::isMutedChannel`.
-fn is_muted_channel(muted: &[String], channel: &str) -> bool {
-    muted
-        .iter()
-        .any(|c| c.to_lowercase() == channel.to_lowercase())
-}
-
-/// `Settings::toggleMutedChannel`.
-fn toggle_muted_channel(muted: &mut Vec<String>, channel: &str) {
-    if is_muted_channel(muted, channel) {
-        muted.retain(|c| c.to_lowercase() != channel.to_lowercase());
-    } else {
-        muted.push(channel.to_owned());
-    }
-}
-
 /// `SelectChannelDialog`'s "Multi" page: the channels in one split, in
 /// order, and how messages show where they're from.
 fn multi_channel_page(ui: &mut egui::Ui, dialog: &mut ChannelDialog) {
@@ -3850,16 +3777,6 @@ mod tests {
             automod_error_message(false, &error(ErrorKind::Unknown)),
             "Failed to deny AutoMod message - an unknown error occurred."
         );
-    }
-
-    #[test]
-    fn mutes_channels_case_insensitively() {
-        let mut muted = vec!["Forsen".to_owned()];
-        assert!(is_muted_channel(&muted, "forsen"));
-        toggle_muted_channel(&mut muted, "FORSEN");
-        assert!(muted.is_empty());
-        toggle_muted_channel(&mut muted, "xqc");
-        assert_eq!(muted, ["xqc"]);
     }
 
     #[test]

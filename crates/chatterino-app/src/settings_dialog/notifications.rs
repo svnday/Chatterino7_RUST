@@ -30,16 +30,7 @@ pub struct NotificationsPage {
     table: EditableTable,
 }
 
-/// `Toasts::findStringFromReaction` (texts from `CommonTexts.hpp`).
-pub fn reaction_text(reaction: ToastReaction) -> &'static str {
-    match reaction {
-        ToastReaction::OpenInBrowser => "Open stream in browser",
-        ToastReaction::OpenInPlayer => "Open player in browser",
-        ToastReaction::OpenInStreamlink => "Open in streamlink",
-        ToastReaction::DontOpen => "Don't open",
-        ToastReaction::OpenInCustomPlayer => "Open in custom player",
-    }
-}
+pub use chatterino_session::toasts::reaction_text;
 
 /// `TWITCH_USER_LOGIN_PATTERN` (`^[a-z0-9]\w{0,24}$`, case-insensitive),
 /// checked after trimming like `TrimRegExpValidator`.

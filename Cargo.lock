@@ -1074,12 +1074,10 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
- "tauri-winrt-notification 0.8.1",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "webbrowser",
- "windows-registry 0.101.0",
  "winresource",
 ]
 
@@ -1214,9 +1212,11 @@ dependencies = [
  "rodio",
  "serde",
  "serde_json",
+ "tauri-winrt-notification 0.8.1",
  "tokio",
  "tracing",
  "webbrowser",
+ "windows-registry 0.101.0",
 ]
 
 [[package]]
