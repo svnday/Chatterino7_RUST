@@ -133,6 +133,8 @@ struct NoticeLine<'a> {
     users: &'a [usernotice::User<'a>],
     highlight_text: &'a str,
     sender: Option<&'a str>,
+    /// Whether it may highlight the tab (no `DoNotTriggerNotification`).
+    notify: bool,
 }
 
 pub fn traits_from_msg_id(msg_id: &str, announcement_color: Option<&str>) -> MessageTraits {
@@ -696,6 +698,7 @@ impl Channel {
                 users: &users,
                 highlight_text: "",
                 sender: None,
+                notify: true,
             };
             self.push_notice_line(&line, traits, highlighter, alerts, n);
             return true;
@@ -756,6 +759,7 @@ impl Channel {
                         users: &sender,
                         highlight_text: "",
                         sender: Some(login),
+                        notify: true,
                     };
                     self.push_notice_line(&line, traits, highlighter, alerts, n);
                 }
@@ -788,6 +792,7 @@ impl Channel {
                 users: &users,
                 highlight_text: &text,
                 sender: None,
+                notify: false,
             };
             self.push_notice_line(&line, traits, highlighter, alerts, n);
         }
@@ -804,6 +809,9 @@ impl Channel {
         n: &chatterino_twitch::UserNotice,
     ) {
         let mut msg = Message::system(line.text);
+        // makeSubgiftMessage and the sub builders notify;
+        // makeSystemMessageWithUser doesn't.
+        msg.no_notification = !line.notify;
         msg.words = usernotice::words_with_users(line.text, line.users);
         msg.channel = self.name.clone().into();
         msg.sender_login = line.sender.filter(|s| !s.is_empty()).map(intern::str);
@@ -1180,9 +1188,21 @@ impl ChatState {
     /// `scrollbackSplitLimit`, for every channel, now and later.
     pub fn set_scrollback_limit(&mut self, limit: usize) {
         self.scrollback_limit = limit.max(1);
-        for channel in &mut self.channels {
-            channel.set_limit(self.scrollback_limit);
+        let limit = self.scrollback_limit;
+        for channel in self.channels.iter_mut().chain([
+            &mut self.mentions,
+            &mut self.whispers,
+            &mut self.automod,
+            &mut self.live,
+        ]) {
+            channel.set_limit(limit);
         }
+    }
+
+    /// The scrollback limit, for channels made outside the state (merged
+    /// multi-channel views).
+    pub fn scrollback_limit(&self) -> usize {
+        self.scrollback_limit
     }
 
     /// Sets the global emotes for every channel, now and later.
@@ -1466,6 +1486,7 @@ mod tests {
         assert_eq!(state.channels[0].limit(), 4);
         let b = state.open("b");
         assert_eq!(state.channels[b].limit(), 4);
+        assert_eq!(state.mentions.limit(), 4);
         state.set_scrollback_limit(0);
         assert_eq!(state.channels[0].limit(), 1);
     }
