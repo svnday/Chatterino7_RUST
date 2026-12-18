@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Question or idea
+    url: https://github.com/svnday/rusterino/issues/new
+    about: Open a regular issue, or message sundei on Discord.

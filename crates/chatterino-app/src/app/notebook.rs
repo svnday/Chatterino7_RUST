@@ -35,6 +35,8 @@ pub struct NotebookUi {
     wheel_delta: f32,
     /// "Hide all tabs" (`showTabs_`), until the app restarts.
     tabs_hidden: bool,
+    /// The update button's popup is open (`UpdateDialog`).
+    update_popup: bool,
     /// The "You've just hidden your tabs." message is open.
     hidden_info: bool,
 }
@@ -389,6 +391,15 @@ impl ChatterinoApp {
         if show_settings {
             buttons.push(TAB_HEIGHT);
         }
+        // The update button (`initUpdateButton`), while there is an update
+        // or an error to show.
+        let update = crate::updates::snapshot();
+        let show_update = main && update.status.shows_button() && !update.dismissed;
+        if show_update {
+            buttons.push(TAB_HEIGHT);
+        } else {
+            self.notebook.update_popup = false;
+        }
         // SplitNotebook's streamer mode icon, shown while streamer mode is
         // on (`updateStreamerModeIcon`).
         let show_streamer = main && crate::streamer_mode::is_active(&self.session.settings);
@@ -467,6 +478,9 @@ impl ChatterinoApp {
                 events.push(Event::Settings);
             }
             response.context_menu(|ui| notebook_menu_ui(ui, &menu, &mut events));
+        }
+        if show_update && let Some(rect) = button_rects.next() {
+            crate::updates::button_ui(ui, rect, &mut self.notebook.update_popup);
         }
         if show_streamer && let Some(rect) = button_rects.next() {
             let response = ui
@@ -1110,7 +1124,7 @@ impl ChatterinoApp {
         let mut done = None;
         let modal = egui::Modal::new(egui::Id::unique("hidden-tabs")).show(ctx, |ui| {
             ui.set_max_width(360.0);
-            ui.heading("Chatterino - hidden tabs");
+            ui.heading("Rusterino - hidden tabs");
             ui.label("You've just hidden your tabs.");
             ui.label(format!(
                 "You can toggle tabs by using the keyboard shortcut {hotkey_info} or right-clicking the tab area and selecting \"Toggle visibility of tabs\"."

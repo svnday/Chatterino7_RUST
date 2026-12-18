@@ -164,13 +164,13 @@ impl HighlightsPage {
                     ui,
                     settings,
                     &keys::HIGHLIGHT_ALWAYS_PLAY_SOUND,
-                    "Play highlight sound even when Chatterino is focused",
+                    "Play highlight sound even when Rusterino is focused",
                 );
                 checkbox(
                     ui,
                     settings,
                     &keys::LONG_ALERTS,
-                    "Flash taskbar only stops highlighting when Chatterino is focused",
+                    "Flash taskbar only stops highlighting when Rusterino is focused",
                 );
             });
         tab_bar(
@@ -425,7 +425,7 @@ impl HighlightsPage {
         let type_name = format!("{} highlight", dialog.data.kind.info().type_name);
         let mut done = None;
         let mut window_open = true;
-        egui::Window::new(format!("Chatterino - Editing {type_name}"))
+        egui::Window::new(format!("Rusterino - Editing {type_name}"))
             .id(egui::Id::unique("highlight-configure"))
             .open(&mut window_open)
             .collapsible(false)
