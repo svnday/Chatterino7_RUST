@@ -1,0 +1,60 @@
+name: Bug report
+description: Something in Chatterino Rust is broken or behaves differently from Chatterino7.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! This is an unofficial rebuild: please don't take its bugs to the Chatterino or 7TV teams.
+        Check the [open issues](https://github.com/svnday/Chatterino7_RustRebuild/issues) first, in case it is already reported.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What went wrong, and what you expected instead. Screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a split for channel ...
+        2. Click ...
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: App version
+      description: Copy the first line of Settings > About > Version, e.g. "Chatterino Rust 0.1.0 (commit 41e5aec)".
+    validations:
+      required: true
+  - type: dropdown
+    id: channel
+    attributes:
+      label: Install type
+      options:
+        - Installer, stable
+        - Installer, beta (nightly)
+        - Portable, stable
+        - Portable, beta (nightly)
+        - Built from source
+    validations:
+      required: true
+  - type: input
+    id: windows-version
+    attributes:
+      label: Windows version
+      description: Settings > System > About, e.g. "Windows 11 24H2".
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Crash report or logs (optional)
+      description: |
+        If the app crashed, attach the newest file from `%APPDATA%\Chatterino2-Rust\Crashes\reports`.
+        If updating failed, attach `%APPDATA%\Chatterino2-Rust\Misc\update-log.txt`.
+      render: text

@@ -6,6 +6,10 @@ A Twitch chat client for Windows, rebuilt in Rust from
 and look like Chatterino7 while using far less memory and CPU, even with many
 channels and long scrollback.
 
+This is an **unofficial** project, made just for fun as a test. It is not
+made by or affiliated with the Chatterino or 7TV teams, so please report its
+bugs here, not to them.
+
 It is a port, not a reimagining: each feature was built by reading the C++
 code that implements it and reproducing its behavior. `PARITY.md` lists every
 feature with the C++ files it came from.
@@ -49,6 +53,13 @@ separate from C++ Chatterino. For maintainers: [making a release](docs/releasing
 - Emote picker, tab completion, reply threads and chat commands
 - User cards, user notes, pronouns and moderation tools
 - Live notifications, chatter list, search, chat logging and themes
+
+## Support
+
+- **Bugs**: [open a bug report](https://github.com/svnday/Chatterino7_RustRebuild/issues/new?template=bug_report.yml).
+  It asks for your app version (Settings > About) and Windows version.
+- **Questions and ideas**: [open an issue](https://github.com/svnday/Chatterino7_RustRebuild/issues/new),
+  or message `sundei` on Discord.
 
 ## Building
 
