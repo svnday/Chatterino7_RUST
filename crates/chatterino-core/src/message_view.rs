@@ -19,6 +19,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::{Channel, Message, MessageKind, MessageLog, Word};
 
@@ -131,6 +132,8 @@ struct Entry {
     /// Position in the channel, counted from where it was when the index
     /// was last rebuilt (`MessageLog::popped` plus the deque index).
     pos: u64,
+    /// The view's key for the message: its seq, or `pos` in an index
+    /// keyed by position.
     seq: u64,
     height: f32,
 }
@@ -151,6 +154,7 @@ pub struct MessageIndex {
     seen_len: usize,
     filter: Option<u64>,
     hidden_before: u64,
+    by_position: bool,
 }
 
 /// Which messages to show: a test and a generation that changes whenever
@@ -171,7 +175,42 @@ impl MessageIndex {
         self.total as f32
     }
 
-    /// The message seq of entry `i`.
+    /// Keys entries by their position in the channel instead of by message
+    /// seq, for a channel whose messages aren't in seq order: a search
+    /// popup's snapshot of several channels, which shares their messages
+    /// and so can't renumber them. Keys then follow the order shown, which
+    /// text selection goes by. Only for channels that never get messages
+    /// put in at the front or the middle, which would shift the keys.
+    pub fn key_by_position(&mut self, on: bool) {
+        if self.by_position != on {
+            self.by_position = on;
+            self.entries.clear();
+            self.log = None;
+        }
+    }
+
+    /// The key of `channel.messages[i]`, which is `msg`, whether shown or
+    /// not.
+    pub fn key(&self, channel: &Channel, i: usize, msg: &Message) -> u64 {
+        if self.by_position {
+            channel.message_log().popped + i as u64
+        } else {
+            msg.seq
+        }
+    }
+
+    /// The message with `key`, whether shown or not.
+    pub fn message_by_key<'a>(&self, channel: &'a Channel, key: u64) -> Option<&'a Arc<Message>> {
+        if self.by_position {
+            let i = key.checked_sub(channel.message_log().popped)?;
+            channel.messages.get(i as usize)
+        } else {
+            channel.messages.iter().find(|m| m.seq == key)
+        }
+    }
+
+    /// The key of entry `i`: its message's seq, unless the index is keyed
+    /// by position.
     pub fn seq(&self, i: usize) -> u64 {
         self.entries[i].seq
     }
@@ -180,7 +219,7 @@ impl MessageIndex {
         self.entries[i].height
     }
 
-    /// The seqs of all shown messages, in order.
+    /// The keys of all shown messages, in order.
     pub fn seqs(&self) -> impl Iterator<Item = u64> + '_ {
         self.entries.iter().map(|e| e.seq)
     }
@@ -190,10 +229,10 @@ impl MessageIndex {
         let popped = channel.message_log().popped;
         let e = self.entries.get(i)?;
         let m = channel.messages.get(e.pos.checked_sub(popped)? as usize)?;
-        (m.seq == e.seq).then_some(m)
+        (self.by_position || m.seq == e.seq).then_some(m)
     }
 
-    /// The entry showing message `seq`, if shown.
+    /// The entry whose key is `seq`, if shown.
     pub fn find(&self, seq: u64) -> Option<usize> {
         self.entries.iter().rposition(|e| e.seq == seq)
     }
@@ -250,9 +289,10 @@ impl MessageIndex {
         for (i, msg) in channel.messages.iter().enumerate().skip(start) {
             if self.shows(msg, filter) {
                 let h = estimate(msg);
+                let pos = log.popped + i as u64;
                 self.push(Entry {
-                    pos: log.popped + i as u64,
-                    seq: msg.seq,
+                    pos,
+                    seq: if self.by_position { pos } else { msg.seq },
                     height: h,
                 });
             }
@@ -281,15 +321,10 @@ impl MessageIndex {
         self.total = 0.0;
         for (i, msg) in channel.messages.iter().enumerate() {
             if self.shows(msg, filter) {
-                let height = known
-                    .get(&msg.seq)
-                    .copied()
-                    .unwrap_or_else(|| estimate(msg));
-                self.push(Entry {
-                    pos: log.popped + i as u64,
-                    seq: msg.seq,
-                    height,
-                });
+                let pos = log.popped + i as u64;
+                let seq = if self.by_position { pos } else { msg.seq };
+                let height = known.get(&seq).copied().unwrap_or_else(|| estimate(msg));
+                self.push(Entry { pos, seq, height });
             }
         }
         self.log = Some(log);
@@ -442,8 +477,8 @@ pub struct Settled {
 /// frame's coordinates) of `channel`, keeping the first message in view where it was,
 /// or the bottom in place while the view follows new messages
 /// (`follow`). `removed` is the height [`MessageIndex::sync`] dropped
-/// from the front. `layout(i)` lays entry `i` out if it needs it and
-/// returns its real height (`None` to keep the one known).
+/// from the front. `layout(key, message)` lays a message out if it needs
+/// it and returns its real height (`None` to keep the one known).
 pub fn settle(
     index: &mut MessageIndex,
     channel: &Channel,
@@ -451,13 +486,14 @@ pub fn settle(
     view: (f32, f32),
     follow: bool,
     removed: f32,
-    layout: &mut dyn FnMut(&Message) -> Option<f32>,
+    layout: &mut dyn FnMut(u64, &Message) -> Option<f32>,
 ) -> Settled {
     let (v0, view_height) = view;
     let mut lay_out = |index: &mut MessageIndex, range: Range<usize>| {
         let mut changed = false;
         for i in range {
-            if let Some(h) = index.message(channel, i).and_then(&mut *layout) {
+            let key = index.seq(i);
+            if let Some(h) = index.message(channel, i).and_then(|m| layout(key, m)) {
                 changed |= index.set_height(i, h) != 0.0;
             }
         }
@@ -643,7 +679,7 @@ mod tests {
         let mut idx = index(&c, 10.0);
         let mut memory = ViewMemory::default();
         // Viewing 500..600; messages laid out are 20 tall, not 10.
-        let mut real = |_: &Message| Some(20.0);
+        let mut real = |_, _: &Message| Some(20.0);
         let s = settle(
             &mut idx,
             &c,
@@ -666,7 +702,7 @@ mod tests {
             (v0, 100.0),
             false,
             0.0,
-            &mut |_| None,
+            &mut |_, _| None,
         );
         assert_eq!((s.start, s.shift), (v0, 0.0));
     }
@@ -683,7 +719,7 @@ mod tests {
             (400.0, 100.0),
             true,
             0.0,
-            &mut |_| None,
+            &mut |_, _| None,
         );
         assert_eq!((s.start, s.visible), (400.0, 40..50));
         c.push(Message::system("new"));
@@ -695,7 +731,7 @@ mod tests {
             (400.0, 100.0),
             true,
             removed,
-            &mut |_| Some(15.0),
+            &mut |_, _| Some(15.0),
         );
         assert_eq!(s.visible.end, 50);
         assert_eq!(s.start, idx.total_height() - 100.0);
@@ -714,7 +750,7 @@ mod tests {
             (200.0, 100.0),
             false,
             0.0,
-            &mut |_| None,
+            &mut |_, _| None,
         );
         let first = idx.seq(20);
         for _ in 0..5 {
@@ -728,10 +764,44 @@ mod tests {
             (200.0, 100.0),
             false,
             removed,
-            &mut |_| None,
+            &mut |_, _| None,
         );
         assert_eq!(idx.seq(s.visible.start), first);
         assert_eq!(s.shift, -50.0);
+    }
+
+    #[test]
+    fn position_keys_follow_the_order_shown() {
+        // A snapshot of several channels: sorted by time, not by seq.
+        let mut c = channel(3, 10);
+        c.messages.swap(0, 2);
+        let seqs: Vec<u64> = c.messages.iter().map(|m| m.seq).collect();
+        assert!(seqs[0] > seqs[2]);
+        let mut idx = MessageIndex::default();
+        idx.key_by_position(true);
+        let odd = |m: &Message| m.seq != seqs[1];
+        idx.sync(&c, Some((&odd, 1)), &mut |_| 10.0);
+        assert_eq!(idx.seqs().collect::<Vec<_>>(), [0, 2]);
+        assert_eq!(idx.message(&c, 1).map(|m| m.seq), Some(seqs[2]));
+        assert_eq!(idx.message_by_key(&c, 2).map(|m| m.seq), Some(seqs[2]));
+        assert_eq!(idx.message_by_key(&c, 1).map(|m| m.seq), Some(seqs[1]));
+        assert_eq!(idx.key(&c, 2, &c.messages[2]), 2);
+        assert_eq!(idx.find(2), Some(1));
+        // Keys, and the heights known by them, outlast a new filter.
+        idx.set_height(1, 25.0);
+        idx.sync(&c, None, &mut |_| 10.0);
+        assert_eq!(idx.seqs().collect::<Vec<_>>(), [0, 1, 2]);
+        assert_eq!(idx.height(2), 25.0);
+
+        // By seq, as everywhere else.
+        let mut idx = MessageIndex::default();
+        idx.sync(&c, None, &mut |_| 10.0);
+        assert_eq!(idx.seqs().collect::<Vec<_>>(), seqs);
+        assert_eq!(idx.key(&c, 2, &c.messages[2]), seqs[2]);
+        assert_eq!(
+            idx.message_by_key(&c, seqs[2]).map(|m| m.seq),
+            Some(seqs[2])
+        );
     }
 
     #[test]

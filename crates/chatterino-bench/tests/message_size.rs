@@ -61,12 +61,67 @@ fn bytes_per_message() {
     let copy_time = start.elapsed();
     drop(copies);
 
+    // A search in several channels: their messages sorted by time, shared
+    // too. They used to be copied, to number them in that order.
+    const CHANNELS: usize = 3;
+    let channels: Vec<Channel> = (0..CHANNELS)
+        .map(|c| {
+            let mut channel = Channel::with_limit(&format!("channel{c}"), N);
+            for i in 0..N {
+                let mut m = sample_message(c * N + i);
+                m.time += chrono::TimeDelta::milliseconds((i * CHANNELS + c) as i64);
+                channel.push(m);
+            }
+            channel
+        })
+        .collect();
+    let sources: Vec<Vec<_>> = channels
+        .iter()
+        .map(|c| c.messages.iter().collect())
+        .collect();
+    let sources: Vec<&[_]> = sources.iter().map(Vec::as_slice).collect();
+    let results = (CHANNELS * N) as isize;
+    let before = live_bytes();
+    let start = std::time::Instant::now();
+    let merged = chatterino_core::search::snapshot(&sources);
+    let multi_shared = (live_bytes() - before) / results;
+    let multi_shared_time = start.elapsed();
+    assert_eq!(merged.len(), CHANNELS * N);
+    assert!(merged.is_sorted_by_key(|m| m.time));
+    assert!(
+        merged
+            .iter()
+            .all(|m| std::sync::Arc::strong_count(m) == 2 && m.seq != 0)
+    );
+    drop(merged);
+    let before = live_bytes();
+    let start = std::time::Instant::now();
+    let renumbered: Vec<_> = chatterino_core::search::snapshot(&sources)
+        .into_iter()
+        .enumerate()
+        .map(|(seq, m)| {
+            let mut m = std::sync::Arc::unwrap_or_clone(m);
+            m.seq = seq as u64;
+            std::sync::Arc::new(m)
+        })
+        .collect();
+    let multi_copied = (live_bytes() - before) / results;
+    let multi_copy_time = start.elapsed();
+    drop(renumbered);
+
     println!(
         "{stored} B per stored message; {alone} B alone ({} B inline, {words:.1} words, \
          {text} B of text on average)\n\
          snapshot of {N}: shared {shared} B/message in {shared_time:?}, \
-         copied {copied} B/message in {copy_time:?}",
+         copied {copied} B/message in {copy_time:?}\n\
+         search in {CHANNELS} channels of {N}: shared {multi_shared} B/result in \
+         {multi_shared_time:?}, copied and renumbered {multi_copied} B/result in \
+         {multi_copy_time:?}",
         size_of::<Message>()
+    );
+    assert!(
+        multi_shared <= 16,
+        "a search in several channels should share messages, not copy them"
     );
     assert!(
         shared <= 16,

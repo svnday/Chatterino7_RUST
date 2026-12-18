@@ -43,34 +43,11 @@ pub struct SearchPopups {
     next_id: u64,
 }
 
-/// `SearchPopup::buildSnapshot`: one channel's messages as they are, or
-/// every channel's without duplicates, sorted by time. The messages are
-/// shared with their channels, not copied.
+/// `SearchPopup::buildSnapshot`: the sources' messages, shared with their
+/// channels.
 fn build_snapshot(sources: &[Source<'_>]) -> Vec<Arc<Message>> {
-    if let [source] = sources {
-        return source.messages.iter().map(|m| Arc::clone(m)).collect();
-    }
-    let mut all: Vec<Arc<Message>> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for source in sources {
-        for m in &source.messages {
-            // deduplicateMessages: the same channel in two splits.
-            let key = m.id.clone().unwrap_or_else(|| {
-                format!(
-                    "{}\u{0}{}\u{0}{}",
-                    m.channel,
-                    m.time.timestamp_nanos_opt().unwrap_or(0),
-                    m.text
-                )
-                .into()
-            });
-            if seen.insert(key) {
-                all.push(Arc::clone(m));
-            }
-        }
-    }
-    all.sort_by_key(|m| m.time);
-    all
+    let sources: Vec<&[&Arc<Message>]> = sources.iter().map(|s| s.messages.as_slice()).collect();
+    search::snapshot(&sources)
 }
 
 impl SearchPopups {
@@ -83,18 +60,9 @@ impl SearchPopups {
         let names: Vec<String> = sources.iter().map(|s| s.channel.to_owned()).collect();
         let multi = sources.len() > 1;
         let mut snapshot = Channel::new(if multi { "multichannel" } else { first.channel });
-        let messages = build_snapshot(sources);
-        if multi {
-            // Positions are only unique within one channel, so messages
-            // from several get new ones, which takes a copy.
-            for (seq, m) in messages.into_iter().enumerate() {
-                let mut m = Arc::unwrap_or_clone(m);
-                m.seq = seq as u64;
-                snapshot.messages.push_back(Arc::new(m));
-            }
-        } else {
-            snapshot.messages = messages.into();
-        }
+        // Messages from several channels aren't in the order of their
+        // seqs; the view keys them by position instead (`view.search`).
+        snapshot.messages = build_snapshot(sources).into();
         let mut view = ChatView::default();
         view.search = Some(multi);
         let query = initial.trim().to_owned();
@@ -255,5 +223,33 @@ mod tests {
         assert_eq!(p.query, "from:x");
         assert_eq!(p.snapshot.messages.len(), 1);
         assert_eq!(p.view.search, Some(false));
+    }
+
+    #[test]
+    fn several_channels_share_their_messages() {
+        let (a1, a2, b1) = (msg("a", "1", 10), msg("a", "2", 30), msg("b", "3", 20));
+        let mut popups = SearchPopups::default();
+        popups.open(
+            &[
+                Source {
+                    split: 1,
+                    channel: "a",
+                    messages: vec![&a1, &a2],
+                },
+                Source {
+                    split: 2,
+                    channel: "b",
+                    messages: vec![&b1],
+                },
+            ],
+            "",
+        );
+        let p = &popups.popups[0];
+        assert_eq!(p.view.search, Some(true));
+        let shown: Vec<_> = p.snapshot.messages.iter().collect();
+        assert_eq!(shown.len(), 3);
+        for (shown, source) in shown.iter().zip([&a1, &b1, &a2]) {
+            assert!(Arc::ptr_eq(shown, source));
+        }
     }
 }
