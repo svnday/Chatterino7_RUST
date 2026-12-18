@@ -243,7 +243,16 @@ impl TwitchClient {
 
     /// Sends a chat message to a channel.
     pub fn send_message(&self, channel: &str, text: &str) -> Result<(), ClientError> {
-        self.send_privmsg(channel, text, None)
+        self.write_command(Command::Send(privmsg(channel, text)))
+    }
+
+    /// [`Client::send_message`] with a random `client-nonce` tag, so the
+    /// message looks like it came from the Twitch website (Technorino's
+    /// `fakeWebChat`, `TwitchIrcServer::sendMessage`).
+    pub fn send_message_as_webchat(&self, channel: &str, text: &str) -> Result<(), ClientError> {
+        let mut msg = privmsg(channel, text);
+        msg.tags.insert("client-nonce", client_nonce());
+        self.write_command(Command::Send(msg))
     }
 
     /// Sends a chat message as a reply to `parent_message_id`.
@@ -280,12 +289,7 @@ impl TwitchClient {
         text: &str,
         reply_to: Option<&str>,
     ) -> Result<(), ClientError> {
-        // IRC lines can't contain line breaks.
-        let text = text.replace(['\r', '\n'], " ");
-        let mut msg = IrcMessage::new(
-            "PRIVMSG",
-            [format!("#{}", normalize_channel(channel)), text],
-        );
+        let mut msg = privmsg(channel, text);
         if let Some(parent) = reply_to {
             msg.tags.insert("reply-parent-msg-id", parent);
         }
@@ -312,6 +316,24 @@ pub fn install_crypto_provider() {
         // Losing a race with another installer is fine.
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
+}
+
+/// A PRIVMSG of `text` to `channel`.
+fn privmsg(channel: &str, text: &str) -> IrcMessage {
+    // IRC lines can't contain line breaks.
+    let text = text.replace(['\r', '\n'], " ");
+    IrcMessage::new(
+        "PRIVMSG",
+        [format!("#{}", normalize_channel(channel)), text],
+    )
+}
+
+/// 32 lowercase hex digits from four random 32-bit numbers, like
+/// Technorino's nonce.
+fn client_nonce() -> String {
+    (0..4)
+        .map(|_| format!("{:08x}", fastrand::u32(..)))
+        .collect()
 }
 
 fn normalize_channel(channel: &str) -> String {
