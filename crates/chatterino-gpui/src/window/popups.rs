@@ -1,0 +1,430 @@
+//! Popup windows: the extra OS windows next to the main one, each with
+//! its own tabs and splits, saved in `window-layout.json` as
+//! `"type": "popup"` (`WindowType::Popup`).
+//!
+//! One [`ChatWindow`] owns the session and draws every window: a popup's
+//! root view only holds it and asks it to draw that window. Which window
+//! a click or key belongs to is set before any other handler runs (the
+//! capture phase), so the tab and split code works on "the current
+//! window" without knowing there are several.
+//!
+//! Ported from `Split::popup`, `SplitContainer::popup`,
+//! `WindowManager::openInPopup` / `closePopup` and `Window::closeEvent`;
+//! what goes in a new window comes from `chatterino_core::popup_window`.
+
+use std::collections::HashMap;
+
+use chatterino_core::layout::{self, SplitId, WindowLayout, WindowUid};
+use chatterino_core::popup_window;
+use chatterino_settings::Size;
+use chatterino_settings::keys;
+use gpui::{
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, IntoElement, Render, Window,
+    WindowBounds, WindowOptions, div, point, prelude::*, px, size,
+};
+
+use super::ChatWindow;
+
+/// Popup windows can't get smaller than this.
+const MIN_SIZE: (f32, f32) = (200.0, 150.0);
+/// The main window's size the first time, and its minimum.
+const MAIN_SIZE: Size = Size {
+    width: 420,
+    height: 640,
+};
+const MAIN_MIN_SIZE: (f32, f32) = (240.0, 200.0);
+
+/// Which window is which.
+#[derive(Default)]
+pub(super) struct Windows {
+    /// The uid of the window being drawn, else of the one last clicked or
+    /// typed in (`Window::event` on `WindowActivate`); `None` is the main
+    /// window.
+    current: Option<u64>,
+    /// The window last clicked or typed in.
+    selected: Option<u64>,
+    /// The window the open prompt belongs to.
+    prompt: Option<u64>,
+    /// The popups that have an OS window (`None` while it opens), by uid.
+    open: HashMap<u64, Option<AnyWindowHandle>>,
+}
+
+impl Windows {
+    /// The main window's uid.
+    pub(super) fn main(&self, layout: &WindowLayout) -> WindowUid {
+        layout
+            .main_index()
+            .map_or(WindowUid(0), |i| layout.windows[i].uid)
+    }
+
+    /// The index of the current window in the layout.
+    fn index(&self, layout: &WindowLayout) -> usize {
+        self.current
+            .and_then(|uid| layout.index_of(WindowUid(uid)))
+            .or_else(|| layout.main_index())
+            .unwrap_or(0)
+    }
+
+    /// Whether the window being drawn is the one last clicked or typed
+    /// in: the one that gets the keys.
+    fn drawing_selected(&self, layout: &WindowLayout) -> bool {
+        let uid = |w: Option<u64>| {
+            w.and_then(|uid| layout.index_of(WindowUid(uid)))
+                .or_else(|| layout.main_index())
+        };
+        uid(self.current) == uid(self.selected)
+    }
+}
+
+impl ChatWindow {
+    /// The window being drawn or clicked.
+    pub(super) fn window(&self) -> &layout::Window {
+        let index = self.windows.index(&self.session.layout);
+        &self.session.layout.windows[index]
+    }
+
+    pub(super) fn window_mut(&mut self) -> &mut layout::Window {
+        let index = self.windows.index(&self.session.layout);
+        &mut self.session.layout.windows[index]
+    }
+
+    /// Whether the window being drawn should take the keys (and show the
+    /// open prompt).
+    pub(super) fn drawing_selected(&self) -> bool {
+        self.windows.drawing_selected(&self.session.layout)
+    }
+
+    /// Whether the open prompt belongs to the window being drawn.
+    pub(super) fn drawing_prompt_window(&self) -> bool {
+        let layout = &self.session.layout;
+        let index = |w: Option<u64>| {
+            w.and_then(|uid| layout.index_of(WindowUid(uid)))
+                .or_else(|| layout.main_index())
+        };
+        index(self.windows.current) == index(self.windows.prompt)
+    }
+
+    /// The prompt that is opening belongs to the current window.
+    pub(super) fn prompt_opened(&mut self) {
+        self.windows.prompt = self.windows.current;
+    }
+
+    /// Draws the window `uid`: everything [`Self::window_contents`] draws,
+    /// for that window, and makes clicks and keys in it work on it.
+    pub(super) fn render_in(
+        &mut self,
+        uid: WindowUid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        self.open_popups(cx);
+        self.windows.current = Some(uid.0);
+        let contents = self.window_contents(window, cx);
+        self.windows.current = self.windows.selected;
+        let id = uid.0;
+        div()
+            .size_full()
+            .capture_any_mouse_down(cx.listener(move |this, _, _, _| this.select_window(id)))
+            .capture_key_down(cx.listener(move |this, _, _, _| this.select_window(id)))
+            .child(contents)
+    }
+
+    /// The user clicked or typed in this window.
+    fn select_window(&mut self, uid: u64) {
+        self.windows.selected = Some(uid);
+        self.windows.current = Some(uid);
+    }
+
+    /// `Split::popup`: the split's channel in a new popup window.
+    pub(super) fn popup_split_window(&mut self, id: SplitId) {
+        let split = self
+            .session
+            .layout
+            .windows
+            .iter()
+            .flat_map(|window| &window.tabs)
+            .find_map(|tab| tab.splits.splits().into_iter().find(|s| s.id == id))
+            .cloned();
+        if let Some(split) = split {
+            let window = popup_window::from_split(&split, &mut self.session.ids);
+            self.add_popup(window);
+        }
+    }
+
+    /// `SplitContainer::popup`: a copy of the current window's tab at
+    /// `index` in a new popup window.
+    #[expect(dead_code, reason = "for the tab menu and the `popup window` hotkey")]
+    pub(super) fn popup_tab_window(&mut self, index: usize) {
+        if let Some(tab) = self.window().tabs.get(index).cloned() {
+            let window = popup_window::from_tab(&tab, &mut self.session.ids);
+            self.add_popup(window);
+        }
+    }
+
+    /// `WindowManager::openInPopup`: a Twitch channel in a new popup
+    /// window.
+    pub(super) fn popup_channel(&mut self, channel: &str) {
+        let window = popup_window::for_channel(channel, &mut self.session.ids);
+        self.add_popup(window);
+    }
+
+    /// `WindowManager::createWindow(WindowType::Popup)`: the window joins
+    /// the layout now; its OS window opens on the next draw, as commands
+    /// that ask for one have no GPUI context to open it with. It takes
+    /// the keys.
+    fn add_popup(&mut self, window: layout::Window) {
+        let uid = window.uid.0;
+        self.focus_split = window.tabs[0].splits.splits().first().map(|s| s.id);
+        self.session.layout.windows.push(window);
+        self.select_window(uid);
+        self.focus_input = true;
+        self.session.sync_channels(std::iter::empty());
+        self.session.save_layout();
+    }
+
+    /// Opens an OS window for each popup in the layout that has none:
+    /// the ones restored from `window-layout.json`
+    /// (`WindowManager::initialize`) and the ones just added.
+    fn open_popups(&mut self, cx: &mut Context<Self>) {
+        let missing: Vec<usize> = (0..self.session.layout.windows.len())
+            .filter(|&i| {
+                let window = &self.session.layout.windows[i];
+                !window.main && !self.windows.open.contains_key(&window.uid.0)
+            })
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        self.session.layout.ensure_tabs();
+        let last = self.session.settings.get(&keys::LAST_POPUP_SIZE);
+        let top_most = self.session.settings.get(&keys::WINDOW_TOP_MOST);
+        let this = cx.entity();
+        for index in missing {
+            let window = &self.session.layout.windows[index];
+            let uid = window.uid;
+            let fallback = if last.width > 0 && last.height > 0 {
+                last
+            } else {
+                keys::LAST_POPUP_SIZE.default()
+            };
+            let options = window_options(window, fallback, MIN_SIZE, top_most, cx);
+            let app = this.clone();
+            let opened = cx.open_window(options, move |window, cx| {
+                cx.new(|cx| PopupWindow::new(uid, app, window, cx))
+            });
+            let this = cx.weak_entity();
+            cx.spawn(async move |_, cx| match opened.await {
+                Ok(handle) => {
+                    this.update(cx, |this, _| {
+                        // Unless it closed while it opened.
+                        if let Some(open) = this.windows.open.get_mut(&uid.0) {
+                            *open = Some(handle.into());
+                        }
+                    })
+                    .ok();
+                }
+                Err(err) => tracing::error!("could not open a popup window: {err:#}"),
+            })
+            .detach();
+            // Not opened twice while it opens.
+            self.windows.open.insert(uid.0, None);
+        }
+    }
+
+    /// `Window::closeEvent` and `WindowManager::closePopup`: the popup
+    /// leaves the layout, its size becomes `lastPopupSize`.
+    fn popup_closed(&mut self, uid: WindowUid, cx: &mut Context<Self>) {
+        self.windows.open.remove(&uid.0);
+        let Some(index) = self.session.layout.index_of(uid) else {
+            return;
+        };
+        let window = self.session.layout.windows.remove(index);
+        if let Some([_, _, w, h]) = window.geometry
+            && w > 0
+            && h > 0
+        {
+            self.session.settings.set(
+                &keys::LAST_POPUP_SIZE,
+                Size {
+                    width: w as i32,
+                    height: h as i32,
+                },
+            );
+        }
+        let gone = |w: Option<u64>| w == Some(uid.0);
+        if gone(self.windows.selected) {
+            self.windows.selected = None;
+            self.windows.current = None;
+            self.focus_split = None;
+        }
+        if gone(self.windows.prompt) {
+            self.prompt = None;
+            self.windows.prompt = None;
+        }
+        self.layout_changed(cx);
+    }
+
+    /// The main window opened: its place and size are kept like a
+    /// popup's, and closing it closes the popups too, so the app quits
+    /// with them still in the layout (`Window::closeEvent` on the main
+    /// window quits).
+    pub(crate) fn main_window_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let uid = self.windows.main(&self.session.layout);
+        self.window_moved(uid, window);
+        cx.observe_window_bounds(window, move |this, window, _| {
+            this.window_moved(uid, window)
+        })
+        .detach();
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            let popups: Vec<AnyWindowHandle> = this
+                .update(cx, |this, _| {
+                    this.windows.open.values().flatten().copied().collect()
+                })
+                .unwrap_or_default();
+            for popup in popups {
+                // Without asking: they stay in the saved layout.
+                popup.update(cx, |_, window, _| window.remove_window()).ok();
+            }
+            true
+        });
+    }
+
+    /// Keeps a window's place, size and maximized state in the layout, in
+    /// logical pixels like C++.
+    fn window_moved(&mut self, uid: WindowUid, window: &Window) {
+        let Some(index) = self.session.layout.index_of(uid) else {
+            return;
+        };
+        let saved = &mut self.session.layout.windows[index];
+        let (state, bounds) = match window.window_bounds() {
+            WindowBounds::Windowed(bounds) => (None, bounds),
+            WindowBounds::Maximized(bounds) | WindowBounds::Fullscreen(bounds) => {
+                (Some("maximized".to_owned()), bounds)
+            }
+        };
+        saved.state = state;
+        saved.geometry = Some([
+            bounds.origin.x.as_f32().round() as i64,
+            bounds.origin.y.as_f32().round() as i64,
+            bounds.size.width.as_f32().round() as i64,
+            bounds.size.height.as_f32().round() as i64,
+        ]);
+    }
+}
+
+impl ChatWindow {
+    /// How the main window opens: where it was last time.
+    pub(crate) fn main_window_options(&self, cx: &App) -> WindowOptions {
+        let layout = &self.session.layout;
+        let top_most = self.session.settings.get(&keys::WINDOW_TOP_MOST);
+        match layout.main_index() {
+            Some(main) => window_options(
+                &layout.windows[main],
+                MAIN_SIZE,
+                MAIN_MIN_SIZE,
+                top_most,
+                cx,
+            ),
+            None => window_options(
+                &layout::Window::main(Vec::new()),
+                MAIN_SIZE,
+                MAIN_MIN_SIZE,
+                top_most,
+                cx,
+            ),
+        }
+    }
+}
+
+/// Where a window opens: its saved place and size, else `fallback` in
+/// the middle of the screen.
+fn window_options(
+    window: &layout::Window,
+    fallback: Size,
+    min: (f32, f32),
+    top_most: bool,
+    cx: &App,
+) -> WindowOptions {
+    let (mut width, mut height) = (fallback.width, fallback.height);
+    let mut origin = None;
+    if let Some([x, y, w, h]) = window.geometry {
+        if w > 0 && h > 0 {
+            (width, height) = (w as i32, h as i32);
+        }
+        // -1 is C++'s "no geometry".
+        if x != -1 && y != -1 {
+            origin = Some(point(px(x as f32), px(y as f32)));
+        }
+    }
+    let window_size = size(
+        px((width as f32).max(min.0)),
+        px((height as f32).max(min.1)),
+    );
+    let bounds = match origin {
+        Some(origin) => Bounds::new(origin, window_size),
+        None => Bounds::centered(None, window_size, cx),
+    };
+    let window_bounds = if window.state.as_deref() == Some("maximized") {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    };
+    WindowOptions {
+        window_bounds: Some(window_bounds),
+        window_min_size: Some(size(px(min.0), px(min.1))),
+        titlebar: Some(gpui::TitlebarOptions {
+            title: Some(crate::WINDOW_TITLE.into()),
+            ..Default::default()
+        }),
+        kind: if top_most {
+            gpui::WindowKind::Floating
+        } else {
+            gpui::WindowKind::Normal
+        },
+        app_id: Some("chatterino".to_owned()),
+        ..Default::default()
+    }
+}
+
+/// A popup window's root: draws through the [`ChatWindow`].
+struct PopupWindow {
+    uid: WindowUid,
+    app: Entity<ChatWindow>,
+    _subscriptions: [gpui::Subscription; 2],
+}
+
+impl PopupWindow {
+    fn new(
+        uid: WindowUid,
+        app: Entity<ChatWindow>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // Whatever changes in the app may change what this window shows.
+        let changed = cx.observe(&app, |_, _, cx| cx.notify());
+        let moved = cx.observe_window_bounds(window, |this: &mut Self, window, cx| {
+            let uid = this.uid;
+            this.app.update(cx, |app, _| app.window_moved(uid, window));
+        });
+        let closing = app.clone();
+        window.on_window_should_close(cx, move |_, cx| {
+            closing.update(cx, |app, cx| app.popup_closed(uid, cx));
+            true
+        });
+        app.update(cx, |app, _| app.window_moved(uid, window));
+        Self {
+            uid,
+            app,
+            _subscriptions: [changed, moved],
+        }
+    }
+}
+
+impl Render for PopupWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let uid = self.uid;
+        self.app
+            .update(cx, |app, cx| app.render_in(uid, window, cx))
+    }
+}

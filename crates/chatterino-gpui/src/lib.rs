@@ -13,12 +13,15 @@ mod message;
 mod wake;
 mod window;
 
-use gpui::{App, AppContext as _, Bounds, WindowBounds, WindowOptions, px, size};
+use gpui::{App, AppContext as _};
 use tokio::runtime::Handle;
 
 /// The environment variable that overrides the "Renderer" setting:
 /// `egui` or `gpui`.
 pub const RENDERER_ENV: &str = "CHATTERINO_RENDERER";
+
+/// Every window's title.
+const WINDOW_TITLE: &str = "Chatterino (GPUI)";
 
 /// Runs the app with the GPUI renderer until its window closes.
 /// `on_started` is called once the window is open. Returns `false`
@@ -40,19 +43,13 @@ pub fn run(
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(420.0), px(640.0)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(240.0), px(200.0))),
-            titlebar: Some(gpui::TitlebarOptions {
-                title: Some("Chatterino (GPUI)".into()),
-                ..Default::default()
-            }),
-            app_id: Some("chatterino".to_owned()),
-            ..Default::default()
-        };
-        let opened = cx.open_window(options, move |_, cx| {
-            cx.new(|cx| window::ChatWindow::new(runtime, &extra_channels, cx))
+        // The app (and with it the saved layout) first: the main window
+        // opens where the layout says it was.
+        let app = cx.new(|cx| window::ChatWindow::new(runtime, &extra_channels, cx));
+        let options = app.read(cx).main_window_options(cx);
+        let opened = cx.open_window(options, move |window, cx| {
+            app.update(cx, |app, cx| app.main_window_opened(window, cx));
+            app
         });
         cx.activate(true);
         cx.spawn(async move |cx| match opened.await {

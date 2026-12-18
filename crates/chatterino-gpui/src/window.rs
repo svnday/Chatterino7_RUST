@@ -1,6 +1,7 @@
 //! The main window: the tab bar, the selected tab's splits and their chat.
 
 mod manage;
+mod popups;
 mod typing;
 
 use std::collections::HashMap;
@@ -136,6 +137,8 @@ pub struct ChatWindow {
     prompt: Option<manage::Prompt>,
     /// The split whose input gets the keys when focus is handed out.
     focus_split: Option<SplitId>,
+    /// The main window and the popup windows open next to it.
+    windows: popups::Windows,
     focus_prompt: bool,
     /// The built-in and custom commands a typed line is looked up in.
     commands: Commands,
@@ -190,6 +193,7 @@ impl ChatWindow {
             focus_input: true,
             prompt: None,
             focus_split: None,
+            windows: popups::Windows::default(),
             focus_prompt: false,
             commands: commands::load(),
             command_channel: String::new(),
@@ -272,23 +276,14 @@ impl ChatWindow {
             streamer_mode::hides(s, &keys::STREAMER_MODE_HIDE_RESTRICTED_USERS);
     }
 
+    /// The selected tab of the window being drawn or clicked.
     fn selected_tab(&self) -> usize {
-        let Some(main) = self.session.layout.main_index() else {
-            return 0;
-        };
-        let tabs = &self.session.layout.windows[main].tabs;
+        let tabs = &self.window().tabs;
         tabs.iter().position(|t| t.selected).unwrap_or(0)
     }
 
     fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
-        for (i, tab) in self
-            .session
-            .layout
-            .main_window_mut()
-            .tabs
-            .iter_mut()
-            .enumerate()
-        {
+        for (i, tab) in self.window_mut().tabs.iter_mut().enumerate() {
             tab.selected = i == index;
         }
         self.session.save_layout();
@@ -296,16 +291,14 @@ impl ChatWindow {
         self.sync_views(cx);
     }
 
-    /// Brings the selected tab's splits up to date with their channels.
+    /// Brings the splits of every window's selected tab up to date with
+    /// their channels.
     fn sync_views(&mut self, cx: &mut Context<Self>) {
-        let selected = self.selected_tab();
-        let Some(main) = self.session.layout.main_index() else {
-            return;
-        };
-        let Some(tab) = self.session.layout.windows[main].tabs.get(selected) else {
-            return;
-        };
-        for split in tab.splits.splits() {
+        let shown = self.session.layout.windows.iter().filter_map(|window| {
+            let tabs = &window.tabs;
+            tabs.iter().find(|t| t.selected).or(tabs.first())
+        });
+        for split in shown.flat_map(|tab| tab.splits.splits()) {
             let Some(channel) =
                 split_channel_name(split).and_then(|name| self.session.state.channel(&name))
             else {
@@ -335,19 +328,14 @@ impl ChatWindow {
     /// Typing goes to the shown tab's first split.
     fn focus_first_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.selected_tab();
-        let input = self
-            .session
-            .layout
-            .main_index()
-            .and_then(|main| self.session.layout.windows[main].tabs.get(selected))
-            .and_then(|tab| {
-                let splits = tab.splits.splits();
-                splits
-                    .iter()
-                    .find(|split| Some(split.id) == self.focus_split)
-                    .or(splits.first())
-                    .and_then(|split| self.inputs.get(&split.id))
-            });
+        let input = self.window().tabs.get(selected).and_then(|tab| {
+            let splits = tab.splits.splits();
+            splits
+                .iter()
+                .find(|split| Some(split.id) == self.focus_split)
+                .or(splits.first())
+                .and_then(|split| self.inputs.get(&split.id))
+        });
         if let Some(entry) = input {
             window.focus(&entry.input.focus_handle(cx), cx);
         }
@@ -451,8 +439,7 @@ impl ChatWindow {
             .overflow_hidden()
             .text_size(px(12.0))
             .bg(theme_color(tabs.regular.backgrounds.regular));
-        let main = self.session.layout.main_index().unwrap_or(0);
-        for (i, tab) in self.session.layout.windows[main].tabs.iter().enumerate() {
+        for (i, tab) in self.window().tabs.iter().enumerate() {
             let colors = if i == selected {
                 &tabs.selected
             } else {
@@ -660,8 +647,19 @@ impl ChatWindow {
 
 impl Render for ChatWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let main = self.windows.main(&self.session.layout);
+        self.render_in(main, window, cx)
+    }
+}
+
+impl ChatWindow {
+    /// What a window shows: its tabs, the selected tab's splits and the
+    /// open prompt. [`Self::render_in`] says which window.
+    fn window_contents(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.style.pixels_per_point = window.scale_factor();
-        if std::mem::take(&mut self.focus_prompt) {
+        // Keys go to the window last clicked or typed in.
+        if !self.drawing_selected() {
+        } else if std::mem::take(&mut self.focus_prompt) {
             self.focus_prompt(window, cx);
             self.focus_input = false;
         } else if std::mem::take(&mut self.focus_input) && self.prompt.is_none() {
@@ -675,14 +673,14 @@ impl Render for ChatWindow {
             (size.height.as_f32() - TAB_BAR_HEIGHT).max(0.0),
         );
         let selected = self.selected_tab();
-        let main = self.session.layout.main_index().unwrap_or(0);
-        let placement = self.session.layout.windows[main]
+        let placement = self
+            .window_mut()
             .tabs
             .get_mut(selected)
             .map(|tab| tab.splits.layout(area, 1.0))
             .unwrap_or_default();
         let mut body = div().relative().flex_1().w_full();
-        if let Some(tab) = self.session.layout.windows[main].tabs.get(selected) {
+        if let Some(tab) = self.window().tabs.get(selected) {
             for split in tab.splits.splits() {
                 if let Some((_, rect)) = placement.splits.iter().find(|(id, _)| *id == split.id) {
                     body = body.child(self.split(split, *rect, cx));
@@ -715,7 +713,11 @@ impl Render for ChatWindow {
             .relative()
             .child(self.tab_bar(cx))
             .child(body)
-            .children(self.prompt_overlay(cx))
+            .children(
+                self.drawing_prompt_window()
+                    .then(|| self.prompt_overlay(cx))
+                    .flatten(),
+            )
     }
 }
 
@@ -766,10 +768,7 @@ impl CommandHost for ChatWindow {
     /// The shown tab's split that has the keys, else its first, so `/popup`
     /// reaches [`Self::popup_split`] instead of printing its usage.
     fn main_selected_split(&mut self) -> Option<SplitId> {
-        let main = self.session.layout.main_index()?;
-        let tab = self.session.layout.windows[main]
-            .tabs
-            .get(self.selected_tab())?;
+        let tab = self.window().tabs.get(self.selected_tab())?;
         let splits = tab.splits.splits();
         self.focus_split
             .filter(|f| splits.iter().any(|s| s.id == *f))
@@ -780,12 +779,12 @@ impl CommandHost for ChatWindow {
         self.command_unavailable();
     }
 
-    fn open_in_popup(&mut self, _channel: &str) {
-        self.command_unavailable();
+    fn open_in_popup(&mut self, channel: &str) {
+        self.popup_channel(channel);
     }
 
-    fn popup_split(&mut self, _split: SplitId) {
-        self.command_unavailable();
+    fn popup_split(&mut self, split: SplitId) {
+        self.popup_split_window(split);
     }
 
     fn open_streamlink(&mut self, _channel_or_url: &str) {
