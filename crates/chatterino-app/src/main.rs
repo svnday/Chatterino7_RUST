@@ -31,6 +31,7 @@ mod selection;
 mod settings_dialog;
 mod sound;
 mod split_input;
+mod streamer_mode;
 mod toasts;
 mod twitch_services;
 mod user_card;

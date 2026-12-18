@@ -22,6 +22,9 @@ pub enum WindowAction {
     /// `changeMultichannelContext`: `next`, `prev` or an index; `None`
     /// when the hotkey has no argument.
     ChangeMultichannelContext(Option<String>),
+    /// `setStreamerMode`: `on`, `off`, `toggle` or `auto`; `None` when
+    /// the hotkey has no argument (toggle).
+    SetStreamerMode(Option<String>),
 }
 
 /// The window hotkeys that are bound to one key press.
@@ -39,6 +42,7 @@ pub fn load(hotkeys: &Hotkeys) -> Vec<Hotkey> {
                     | "selectTabHistoryBack"
                     | "selectTabHistoryForward"
                     | "toggleLocalR9K"
+                    | "setStreamerMode"
             ),
             Category::Split => h.action == "changeMultichannelContext",
             _ => false,
@@ -58,6 +62,9 @@ fn action_of(hotkey: &Hotkey) -> Option<WindowAction> {
         "selectTabHistoryBack" => Some(WindowAction::HistoryBack),
         "selectTabHistoryForward" => Some(WindowAction::HistoryForward),
         "toggleLocalR9K" => Some(WindowAction::ToggleLocalR9K),
+        "setStreamerMode" => Some(WindowAction::SetStreamerMode(
+            hotkey.arguments.first().cloned(),
+        )),
         "changeMultichannelContext" => Some(WindowAction::ChangeMultichannelContext(
             hotkey.arguments.first().cloned(),
         )),

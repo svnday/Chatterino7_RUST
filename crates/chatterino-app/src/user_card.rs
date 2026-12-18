@@ -77,6 +77,9 @@ pub struct CardEnv<'a> {
     pub user_data: &'a UserDataStore,
     /// Streamer mode is on and `/streamerMode/hideUserNotes` is set.
     pub hide_notes: bool,
+    /// Streamer mode is on and `/streamerMode/hideUsercardAvatars` is set:
+    /// the streamer mode picture is shown instead (`loadCurrentAvatar`).
+    pub hide_avatar: bool,
     /// `/misc/showPronouns`
     pub show_pronouns: bool,
     /// `/misc/displaySevenTVAnimatedProfile`
@@ -622,7 +625,10 @@ fn card_ui(
             .vertical(|ui| {
                 let (rect, avatar) =
                     ui.allocate_exact_size(vec2(AVATAR_SIZE, AVATAR_SIZE), egui::Sense::click());
-                if let Some(img) = shown.as_deref().and_then(|u| images.get(u)) {
+                if env.hide_avatar {
+                    egui::Image::new(egui::include_image!("../../../resources/streamerMode.png"))
+                        .paint_at(ui, rect);
+                } else if let Some(img) = shown.as_deref().and_then(|u| images.get(u)) {
                     ui.painter().image(
                         img.frame_at(ui.input(|i| i.time)),
                         rect,
@@ -636,7 +642,7 @@ fn card_ui(
                     }
                 }
                 // `switchAvatars`: only when 7TV has its own picture.
-                if card.seventv_avatar.is_some() {
+                if card.seventv_avatar.is_some() && !env.hide_avatar {
                     let text = if card.show_twitch_avatar {
                         "Show 7TV"
                     } else {
