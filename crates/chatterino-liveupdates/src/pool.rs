@@ -43,6 +43,11 @@ pub trait Protocol: Send + 'static {
     fn check(&self, _conn: &Self::Connection, _now: Instant) -> bool {
         false
     }
+    /// Text to send on an open connection after each [`Protocol::check`]
+    /// that kept it, e.g. Twitch PubSub's `PING`.
+    fn heartbeat(&self, _conn: &Self::Connection) -> Option<String> {
+        None
+    }
     /// How often to call [`Protocol::check`]; `None` never.
     fn check_interval(&self, _conns: &[&Self::Connection]) -> Option<Duration> {
         None
@@ -211,6 +216,10 @@ impl<P: Protocol> Manager<P> {
                     for client in self.clients.values() {
                         if self.protocol.check(&client.conn, now) {
                             let _ = client.outgoing.send(OutMsg::Close);
+                        } else if client.open
+                            && let Some(text) = self.protocol.heartbeat(&client.conn)
+                        {
+                            let _ = client.outgoing.send(OutMsg::Text(text));
                         }
                     }
                 }
