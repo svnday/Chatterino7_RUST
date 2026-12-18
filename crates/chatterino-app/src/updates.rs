@@ -192,20 +192,19 @@ struct Updater {
 static UPDATER: OnceLock<Arc<Updater>> = OnceLock::new();
 
 /// Starts the updater; without it nothing is checked.
-/// `Updates::deleteOldFiles` runs a little later.
+/// `Updates::deleteOldFiles` runs first.
 pub fn init(
     runtime: Handle,
     client: reqwest::Client,
     ctx: egui::Context,
     misc_dir: Option<PathBuf>,
 ) {
-    if let Some(dir) = misc_dir.clone() {
-        runtime.spawn(async move {
-            tokio::time::sleep(Duration::from_secs(30)).await;
-            for name in ["Update.exe", "update.zip", "update.ps1"] {
-                let _ = std::fs::remove_file(dir.join(name));
-            }
-        });
+    // Before any check, so a new download is never removed. By now the
+    // updater script that started this process is done with them.
+    if let Some(dir) = &misc_dir {
+        for name in ["Update.exe", "update.zip", "update.ps1"] {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
     }
     let _ = UPDATER.set(Arc::new(Updater {
         runtime,
@@ -264,7 +263,11 @@ pub fn check(beta: bool) {
         s.beta = Some(beta);
         s.last_check = Some(Instant::now());
     }
-    set_status(u, Status::Searching);
+    // A recheck while an update is shown keeps the button (and a dismissal)
+    // until the answer changes something.
+    if snapshot().status != Status::UpdateAvailable {
+        set_status(u, Status::Searching);
+    }
     let u = Arc::clone(u);
     let url = info_url(beta);
     let runtime = u.runtime.clone();
@@ -292,6 +295,10 @@ pub fn check(beta: bool) {
             Ok(Some(online)) => {
                 let available = is_update(current_build(), &online);
                 if let Ok(mut s) = u.state.lock() {
+                    // A newer build than the one dismissed shows again.
+                    if s.online.as_ref().is_some_and(|o| o.commit != online.commit) {
+                        s.dismissed = false;
+                    }
                     s.online = Some(online);
                 }
                 set_status(

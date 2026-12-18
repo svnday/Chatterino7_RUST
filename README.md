@@ -6,9 +6,9 @@ A Twitch chat client for Windows, rebuilt in Rust from
 and look like Chatterino7 while using far less memory and CPU, even with many
 channels and long scrollback.
 
-This is an **unofficial** project, made just for fun as a test. It is not
-made by or affiliated with the Chatterino or 7TV teams, so please report its
-bugs here, not to them.
+This is an **unofficial** project, made just for fun as a test for some
+friends. It is not made by or affiliated with the Chatterino or 7TV teams, so
+please report its bugs here, not to them.
 
 It is a port, not a reimagining: each feature was built by reading the C++
 code that implements it and reproducing its behavior. `PARITY.md` lists every
