@@ -1638,6 +1638,7 @@ impl ChatterinoApp {
         let env = crate::followed_channels::Env {
             runtime: &self.session.runtime,
             helix: &self.session.helix,
+            repaint: &self.session.repaint,
             user_id: self.session.account.as_ref().map(|a| a.user_id.as_str()),
             custom_scheme: &custom_scheme,
             hide_viewer_count_and_duration: crate::streamer_mode::hides(

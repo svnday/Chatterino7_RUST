@@ -174,7 +174,7 @@ impl ChatWindow {
         self.layout_changed(cx);
     }
 
-    fn apply_channel(&mut self, kind: PromptKind, channel: &str) {
+    pub(super) fn apply_channel(&mut self, kind: PromptKind, channel: &str) {
         match kind {
             PromptKind::NewTab => {
                 let id = self.session.ids.next_id();
@@ -229,7 +229,7 @@ impl ChatWindow {
 
     /// After any change to tabs or splits: joins and leaves channels,
     /// drops what belonged to splits that are gone, and saves.
-    fn layout_changed(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn layout_changed(&mut self, cx: &mut Context<Self>) {
         let alive: std::collections::HashSet<SplitId> = self
             .session
             .layout

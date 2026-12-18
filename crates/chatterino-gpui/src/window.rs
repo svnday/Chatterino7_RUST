@@ -4,6 +4,7 @@ mod chat;
 mod chatter_list;
 mod dialogs;
 mod emote_picker;
+mod followed;
 mod manage;
 mod quick_switcher;
 mod search;

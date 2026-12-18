@@ -9,6 +9,7 @@ mod chat_options;
 pub mod chatter_list;
 pub mod commands;
 pub mod emotes;
+pub mod followed_channels;
 mod repaint;
 mod session;
 pub mod sound;

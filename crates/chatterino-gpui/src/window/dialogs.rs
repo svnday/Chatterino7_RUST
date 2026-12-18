@@ -20,6 +20,7 @@ use chatterino_core::layout::SplitId;
 
 use super::ChatWindow;
 use super::chatter_list::ChatterListDialog;
+use super::followed::FollowedDialog;
 use super::search::SearchDialog;
 use super::user_card::CardDialog;
 use std::rc::Rc;
@@ -33,6 +34,7 @@ pub(super) enum Dialog {
     UserCard(Box<CardDialog>),
     Search(Box<SearchDialog>),
     ChatterList(Box<ChatterListDialog>),
+    Followed(Box<FollowedDialog>),
 }
 
 impl Dialog {
@@ -41,6 +43,7 @@ impl Dialog {
             Self::UserCard(card) => card.title(),
             Self::Search(search) => search.title(),
             Self::ChatterList(list) => list.title(),
+            Self::Followed(followed) => followed.title(),
         }
     }
 }
@@ -266,6 +269,16 @@ impl ChatWindow {
         });
     }
 
+    /// Brings a dialog's window to the front.
+    pub(super) fn raise_dialog(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(handle) = self.dialogs.open.get(&id).and_then(|open| open.window) else {
+            return;
+        };
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
+        });
+    }
+
     /// Closes every dialog: the main window is closing.
     pub(super) fn close_dialogs(&mut self, cx: &mut App) {
         for open in std::mem::take(&mut self.dialogs.open).into_values() {
@@ -279,6 +292,7 @@ impl ChatWindow {
     pub(super) fn tick_dialogs(&mut self, cx: &mut Context<Self>) {
         self.poll_user_cards(cx);
         self.poll_chatter_lists();
+        self.poll_followed(cx);
         // Each window's title follows its dialog's.
         for open in self.dialogs.open.values_mut() {
             let title = open.dialog.title();
@@ -302,12 +316,14 @@ impl ChatWindow {
             Some(Dialog::UserCard(_)) => DialogKind::UserCard,
             Some(Dialog::Search(_)) => DialogKind::Search,
             Some(Dialog::ChatterList(_)) => DialogKind::ChatterList,
+            Some(Dialog::Followed(_)) => DialogKind::Followed,
             None => return None,
         };
         Some(match kind {
             DialogKind::UserCard => self.render_user_card(id, window, cx),
             DialogKind::Search => self.render_search(id, window, cx),
             DialogKind::ChatterList => self.render_chatter_list(id, window, cx),
+            DialogKind::Followed => self.render_followed(id, window, cx),
         })
     }
 
@@ -317,6 +333,11 @@ impl ChatWindow {
         match self.dialogs.get_mut(id) {
             Some(Dialog::UserCard(card)) => {
                 let close = card.escape();
+                cx.notify();
+                close
+            }
+            Some(Dialog::Followed(followed)) => {
+                let close = followed.escape();
                 cx.notify();
                 close
             }
@@ -331,7 +352,7 @@ impl ChatWindow {
             .get(&chatterino_settings::keys::AUTO_CLOSE_USER_POPUP);
         match self.dialogs.get_mut(id) {
             Some(Dialog::UserCard(card)) => auto_close && card.closes_on_focus_loss(),
-            Some(Dialog::Search(_) | Dialog::ChatterList(_)) | None => false,
+            Some(Dialog::Search(_) | Dialog::ChatterList(_) | Dialog::Followed(_)) | None => false,
         }
     }
 }
@@ -341,6 +362,7 @@ enum DialogKind {
     UserCard,
     Search,
     ChatterList,
+    Followed,
 }
 
 /// A tooltip with one line of text.
