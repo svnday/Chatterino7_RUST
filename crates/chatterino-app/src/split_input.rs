@@ -159,6 +159,9 @@ pub struct SplitInput {
     in_thread_popup: bool,
     /// Set by the app before each frame.
     pub style: InputStyle,
+    /// The reply was picked with Ctrl+Up/Down (`replyNavigationTarget_`),
+    /// so the chat outlines it.
+    navigated: bool,
 }
 
 impl SplitInput {
@@ -205,7 +208,6 @@ impl SplitInput {
             .as_ref()
             .filter(|_| !self.in_thread_popup)
             .map(ReplyTarget::prefix);
-        let before = self.text.clone();
         let mut send_clicked = false;
         let response = ui
             .horizontal(|ui| {
@@ -257,7 +259,7 @@ impl SplitInput {
                         .return_key(None),
                 );
                 // `ui_.textEditLength`: red past the limit.
-                let length = self.text.chars().count();
+                let length = self.text.trim().chars().count();
                 if style.show_length && length > 0 {
                     let mut label = egui::RichText::new(length.to_string()).small();
                     label = if length > TWITCH_MESSAGE_LIMIT {
@@ -284,13 +286,6 @@ impl SplitInput {
             .inner;
         if open_picker {
             self.emote_popup.open();
-        }
-        // `shouldPreventInput`: text past the limit is refused.
-        if style.overflow == MessageOverflow::Prevent
-            && self.text != before
-            && self.text.chars().count() > TWITCH_MESSAGE_LIMIT
-        {
-            self.text = before;
         }
         if send_clicked {
             action = Some(InputAction::Send { keep_input: false });
@@ -327,6 +322,14 @@ impl SplitInput {
                 chatterino_core::emote_popup::insert_emote(&self.text, at, &name);
             self.text = text;
             self.set_text_cursor(&ctx, id, new_cursor);
+        }
+        // `shouldPreventInput` (`editTextChanged`): text past the limit is
+        // cut off and the cursor moves to the end.
+        if style.overflow == MessageOverflow::Prevent
+            && self.text.chars().count() > TWITCH_MESSAGE_LIMIT
+        {
+            self.text = self.text.chars().take(TWITCH_MESSAGE_LIMIT).collect();
+            self.set_text_cursor(&ctx, id, TWITCH_MESSAGE_LIMIT);
         }
         action
     }
@@ -621,6 +624,17 @@ impl SplitInput {
         self.reply.as_ref()
     }
 
+    /// The reply target picked with the reply navigation hotkeys.
+    pub fn navigation_target(&self) -> Option<&ReplyTarget> {
+        self.reply.as_ref().filter(|_| self.navigated)
+    }
+
+    /// `setReply` from `selectReplyTarget`: the chat outlines it.
+    pub fn set_navigated_reply(&mut self, ctx: &egui::Context, target: Option<ReplyTarget>) {
+        self.set_reply(ctx, target);
+        self.navigated = self.reply.is_some();
+    }
+
     /// `setIgnoredCompletionPrefix`: `@name ` while replying inline.
     fn ignored_prefix(&self) -> String {
         match &self.reply {
@@ -632,6 +646,7 @@ impl SplitInput {
     /// `SplitInput::setReply`: replaces the old reply's `@name` with the new
     /// one's, or removes it when `target` is `None`.
     pub fn set_reply(&mut self, ctx: &egui::Context, target: Option<ReplyTarget>) {
+        self.navigated = false;
         let inline = !self.in_thread_popup;
         let id = self.id.unwrap_or(egui::Id::NULL);
         if inline && let Some(old) = &self.reply {
