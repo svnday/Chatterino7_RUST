@@ -166,11 +166,10 @@ fn add_emotes(out: &mut Vec<EmoteItem>, map: &EmoteMap, provider_name: &'static 
 
 /// The emotes usable in a channel, in the order of
 /// `EmoteSource::initializeFromChannel`.
-///
-/// Not ported yet: "Local Twitch Emotes" (the channel's follower emotes).
 pub fn emote_items(channel: &Channel) -> Vec<EmoteItem> {
     let mut out = Vec::new();
     if !channel.is_special() {
+        add_emotes(&mut out, &channel.follower_emotes, "Local Twitch Emotes");
         if let Ok(own) = channel.own_twitch_emotes.read() {
             add_emotes(&mut out, &own.emotes, "Twitch Emote");
         }
@@ -905,9 +904,15 @@ mod tests {
             "Kappa".to_owned(),
             Arc::new(chatterino_providers::twitch::emote("25", "Kappa")),
         );
+        let mut c = c;
+        c.follower_emotes.insert(
+            "fFollow".to_owned(),
+            Arc::new(chatterino_providers::twitch::emote("9", "fFollow")),
+        );
         let all = items(&c);
-        assert_eq!(all[0].search_name, "Kappa");
-        assert_eq!(all[0].provider_name, "Twitch Emote");
+        assert_eq!(all[0].provider_name, "Local Twitch Emotes");
+        assert_eq!(all[1].search_name, "Kappa");
+        assert_eq!(all[1].provider_name, "Twitch Emote");
     }
 
     #[test]

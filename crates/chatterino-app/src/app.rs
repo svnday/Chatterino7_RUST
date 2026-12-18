@@ -515,7 +515,7 @@ impl ChatterinoApp {
             limiter: SendLimiter::default(),
             images,
             emotes,
-            chat_view: ChatView::default(),
+            chat_view: ChatView::pausable(),
             layout,
             ids,
             layout_path,
@@ -3074,6 +3074,8 @@ impl eframe::App for ChatterinoApp {
             &self.settings,
         ));
         self.chat_view.fade_history = self.settings.get(&keys::FADE_MESSAGE_HISTORY);
+        self.chat_view.pause_on_hover = self.settings.get(&keys::PAUSE_ON_HOVER_DURATION);
+        self.chat_view.pause_modifier = self.settings.get(&keys::PAUSE_CHAT_MODIFIER);
         self.chat_view.color_usernames = self.settings.get(&keys::COLOR_USERNAMES);
         self.chat_view.bold_usernames = self.settings.get(&keys::BOLD_USERNAMES);
         self.search_popups

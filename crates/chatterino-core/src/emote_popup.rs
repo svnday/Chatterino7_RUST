@@ -83,9 +83,14 @@ fn add_emotes(rows: &mut Vec<Row>, map: &EmoteMap, title: &str) {
     }
 }
 
-/// `EmotePopup::findEmote`: the account's Twitch emotes, then channel FFZ,
-/// BTTV, 7TV, then global FFZ, BTTV, 7TV.
+/// `EmotePopup::findEmote`: the channel's follower emotes, the account's
+/// Twitch emotes, then channel FFZ, BTTV, 7TV, then global FFZ, BTTV, 7TV.
 pub fn find_emote(channel: &Channel, name: &str) -> Option<Arc<Emote>> {
+    if !channel.is_special()
+        && let Some(emote) = channel.follower_emotes.get(name)
+    {
+        return Some(emote.clone());
+    }
     if !channel.is_special()
         && let Some(emote) = channel
             .own_twitch_emotes
@@ -102,9 +107,17 @@ pub fn find_emote(channel: &Channel, name: &str) -> Option<Arc<Emote>> {
         .find_map(|map| map.get(name).cloned())
 }
 
-/// `addTwitchEmoteSets`: the current channel's set first in Subs, then the
-/// other sets by title, sub-like ones in Subs and the rest in Global.
+/// `addTwitchEmoteSets`: the channel's follower emotes and the current
+/// channel's set first in Subs, then the other sets by title, sub-like ones
+/// in Subs and the rest in Global.
 fn add_twitch_emote_sets(rows: &mut Vec<Row>, channel: &Channel, subs: bool) {
+    if subs && !channel.follower_emotes.is_empty() {
+        add_emotes(
+            rows,
+            &channel.follower_emotes,
+            &format!("{} (Follower)", channel.name),
+        );
+    }
     let Ok(own) = channel.own_twitch_emotes.read() else {
         return;
     };
@@ -126,8 +139,8 @@ fn add_twitch_emote_sets(rows: &mut Vec<Row>, channel: &Channel, subs: bool) {
 
 /// The rows of one tab (`EmotePopup::reloadEmotes`).
 ///
-/// Not ported yet: the channel's follower emotes (`localTwitchEmotes`) and
-/// the per-provider enable settings (all on by default in C++).
+/// Not ported yet: the per-provider enable settings (all on by default in
+/// C++).
 pub fn page(tab: Tab, channel: &Channel, favourites: &[String]) -> Vec<Row> {
     let mut rows = Vec::new();
     match tab {
@@ -234,7 +247,12 @@ fn add_filtered(rows: &mut Vec<Row>, map: &EmoteMap, word: &str, tags: &[String]
 pub fn search(channel: &Channel, text: &str) -> Vec<Row> {
     let (word, tags) = search_word_and_tags(text);
     let mut rows = Vec::new();
-    // filterTwitchEmotes: the account's sets come first.
+    // filterTwitchEmotes: the follower emotes and the account's sets come
+    // first.
+    if !channel.is_special() {
+        let title = format!("{} (Follower)", channel.name);
+        add_filtered(&mut rows, &channel.follower_emotes, &word, &tags, &title);
+    }
     if !channel.is_special()
         && let Ok(own) = channel.own_twitch_emotes.read()
     {
@@ -392,6 +410,13 @@ mod tests {
         };
         // The current channel's set first, then by title.
         assert_eq!(titles(&page(Tab::Subs, &c, &[])), ["here", "aaa", "zzz"]);
+        c.follower_emotes.insert(
+            "fFollow".to_owned(),
+            Arc::new(chatterino_providers::twitch::emote("9", "fFollow")),
+        );
+        assert_eq!(titles(&page(Tab::Subs, &c, &[]))[0], "forsen (Follower)");
+        assert!(matches!(&search(&c, "ffol")[0], Row::Title(t) if t == "forsen (Follower)"));
+        assert!(find_emote(&c, "fFollow").is_some());
         assert_eq!(titles(&page(Tab::Global, &c, &[]))[0], "Twitch");
         assert_eq!(names(&search(&c, "kap")[1]), ["Kappa"]);
         assert!(find_emote(&c, "aaaHi").is_some());
