@@ -1209,6 +1209,11 @@ pub fn layout() -> Vec<Item> {
         .keywords(&["seventv"]),
     );
     l.add(
+        Widget::checkbox("\"7TV User\" usercard button", &keys::STV_USERCARD_BUTTON)
+            .tooltip("Add \"7TV User\" button to usercard directly (needs the 7TV profile picture setting, which loads the 7TV user)")
+            .keywords(&["seventv"]),
+    );
+    l.add(
         Widget::checkbox("Load AVIF images", &keys::ALLOW_AVIF_IMAGES)
             .keywords(&["seventv", "avif"])
             .tooltip(
@@ -1402,6 +1407,11 @@ pub fn layout() -> Vec<Item> {
             .tooltip(format!(
                 "Use %1 where the channel name should be inserted, for example: {DEFAULT_MESSAGE_HISTORY_URL}"
             )),
+    );
+    l.add(
+        Widget::line_edit("Logs URL", &keys::LOGS_URL, keys::DEFAULT_LOGS_URL).tooltip(
+            "Technorino: the page /logs and the user card's Logs button open. Use {channel} and {user}.",
+        ),
     );
     l.add(Widget::int_input(
         "Max number of history messages to load on connect",

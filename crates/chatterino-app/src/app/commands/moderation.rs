@@ -670,60 +670,6 @@ pub fn delete_one_message(app: &mut ChatterinoApp, ctx: &CommandContext) -> Stri
     String::new()
 }
 
-/// `/mods`.
-pub fn get_moderators(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
-    let Some(room_id) =
-        twitch_room_id_named(app, ctx, "The /mods command only works in Twitch Channels.")
-    else {
-        return String::new();
-    };
-    let helix = app.helix.clone();
-    app.services
-        .spawn_user_list(ctx.channel.clone(), async move {
-            match helix.get_moderators(&room_id, 500).await {
-                Ok(mods) if mods.is_empty() => {
-                    Err("This channel does not have any moderators.".to_owned())
-                }
-                Ok(mods) => Ok((
-                    "The moderators of this channel are".to_owned(),
-                    mods.into_iter()
-                        .map(|u| (u.user_name, u.user_login))
-                        .collect(),
-                )),
-                Err(error) => Err(format_mods_error(&error)),
-            }
-        });
-    String::new()
-}
-
-/// `/vips`.
-pub fn get_vips(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
-    let Some(room_id) = twitch_room_id(app, ctx, "/vips") else {
-        return String::new();
-    };
-    if app.account.is_none() {
-        app.add_system_message(&ctx.channel, VIPS_BROADCASTER_ONLY);
-        return String::new();
-    }
-    let helix = app.helix.clone();
-    app.services
-        .spawn_user_list(ctx.channel.clone(), async move {
-            match helix.get_channel_vips(&room_id).await {
-                Ok(vips) if vips.is_empty() => {
-                    Err("This channel does not have any VIPs.".to_owned())
-                }
-                Ok(vips) => Ok((
-                    "The VIPs of this channel are".to_owned(),
-                    vips.into_iter()
-                        .map(|u| (u.user_name, u.user_login))
-                        .collect(),
-                )),
-                Err(error) => Err(format_vips_error(&error)),
-            }
-        });
-    String::new()
-}
-
 /// `toggleShieldMode`.
 fn toggle_shield_mode(app: &mut ChatterinoApp, ctx: &CommandContext, activate: bool) -> String {
     let command = if activate { "/shield" } else { "/shieldoff" };

@@ -10,6 +10,7 @@ mod chat_settings;
 mod misc;
 mod moderation;
 mod reply;
+mod technorino;
 mod twitch;
 
 use std::path::PathBuf;
@@ -55,8 +56,9 @@ pub fn register_builtins(commands: &mut Commands) {
     commands.register("/usercard", misc::open_usercard);
     commands.register("/requests", misc::requests);
     commands.register("/lowtrust", misc::lowtrust);
+    commands.register("/logs", technorino::open_logs);
     commands.register("/chatters", twitch::chatters);
-    commands.register("/mods", moderation::get_moderators);
+    commands.register("/mods", technorino::get_moderators);
     commands.register("/clip", channel::clip);
     commands.register("/marker", channel::marker);
     commands.register("/popout", misc::popout);
@@ -81,6 +83,7 @@ pub fn register_builtins(commands: &mut Commands) {
     commands.register("/announcepurple", channel::announce_purple);
     commands.register("/vip", moderation::add_vip);
     commands.register("/unvip", moderation::remove_vip);
+    commands.register("/founders", technorino::get_founders);
     commands.register("/unban", moderation::unban_user);
     commands.register("/untimeout", moderation::unban_user);
     commands.register("/raid", channel::start_raid);
@@ -108,7 +111,7 @@ pub fn register_builtins(commands: &mut Commands) {
     for name in TWITCH_WHISPER_COMMANDS {
         commands.register(name, twitch::send_whisper);
     }
-    commands.register("/vips", moderation::get_vips);
+    commands.register("/vips", technorino::get_vips);
     commands.register("/commercial", channel::start_commercial);
     commands.register("/shield", moderation::shield_mode_on);
     commands.register("/shieldoff", moderation::shield_mode_off);
