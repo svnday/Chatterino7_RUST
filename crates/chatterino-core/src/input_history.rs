@@ -195,9 +195,6 @@ impl HistorySearch {
     ) -> SearchStatus {
         self.backwards = backwards;
         self.loop_around = loop_around;
-        if self.query.is_empty() {
-            return SearchStatus::Empty;
-        }
         self.result_index += if backwards { -1 } else { 1 };
         if loop_around {
             self.wrap();

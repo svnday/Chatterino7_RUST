@@ -289,6 +289,9 @@ struct SplitView {
     /// Whether the view followed new messages when reply navigation
     /// started (`returnToLatestMessagesAfterReplyNavigation_`).
     return_to_latest: bool,
+    /// Where this view's scroll position should be next frame; a
+    /// different one means the user scrolled.
+    expected_start: Option<f32>,
 }
 
 /// Measures with the chat font for height estimates: an average character
@@ -780,6 +783,17 @@ impl ChatView {
                 // and go back to the newest messages once it's cleared if
                 // the view followed them before (`setReplyNavigationTarget`).
                 let mut reveal = 0.0;
+                // `updateReplyNavigationScrollState`: scrolling by hand
+                // while a target is picked decides again whether to go
+                // back to the newest messages.
+                if reply_target.is_some()
+                    && view.revealing.is_none()
+                    && view
+                        .expected_start
+                        .is_some_and(|e| (e - viewport.min.y).abs() > 0.5)
+                {
+                    view.return_to_latest = follow;
+                }
                 if reply_target != view.revealed.as_deref() {
                     match reply_target {
                         Some(id) => {
@@ -823,6 +837,7 @@ impl ChatView {
                     }
                 }
                 let delta = settled.shift + reveal;
+                view.expected_start = Some(viewport.min.y + delta);
                 if delta != 0.0 {
                     ctx.ui.scroll_with_delta_animation(
                         vec2(0.0, -delta),

@@ -325,12 +325,11 @@ impl SplitInput {
                 ui.label(query);
             }
         });
-        if ui.input_mut(|i| {
+        let ended_by_key = ui.input_mut(|i| {
             i.consume_key(Modifiers::NONE, Key::Escape)
                 || i.consume_key(Modifiers::NONE, Key::Enter)
-        }) {
-            stop = true;
-        }
+        });
+        stop |= ended_by_key;
         if changed && !stop {
             let status = search.refresh(&mut self.history);
             self.apply_search_status(status);
@@ -339,9 +338,12 @@ impl SplitInput {
             self.search = None;
             self.search_label.clear();
             self.search_failed = false;
-            ui.ctx().memory_mut(|m| m.request_focus(id));
-            let end = self.text.chars().count();
-            self.set_text_cursor(ui.ctx(), id, end);
+            // Back to the box, unless the user clicked somewhere else.
+            if ended_by_key || ui.ctx().memory(|m| m.focused().is_none()) {
+                ui.ctx().memory_mut(|m| m.request_focus(id));
+                let end = self.text.chars().count();
+                self.set_text_cursor(ui.ctx(), id, end);
+            }
         }
     }
 
