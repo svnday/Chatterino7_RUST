@@ -2259,7 +2259,8 @@ impl LayoutCtx<'_> {
                 egui::Stroke::NONE
             },
             background: if style & CODE != 0 {
-                Color32::from_white_alpha(24)
+                // Follows the text color, so it shows on light themes too.
+                color.gamma_multiply(0.12)
             } else {
                 Color32::TRANSPARENT
             },

@@ -122,10 +122,9 @@ pub fn apply(text: &str, words: Vec<Word>) -> Vec<Word> {
             else {
                 continue;
             };
-            // Only the innermost open marker may close, so styles nest.
-            if pos != open.len() - 1 {
-                continue;
-            }
+            // Openers inside the pair that never closed (`**a _b c**`)
+            // stay as text.
+            open.truncate(pos + 1);
             let (ow, oli, _) = open.pop().unwrap_or_default();
             p.trail[ti].1 = true;
             ranges.push((ow, w, MARKERS[marker].1));
@@ -146,7 +145,13 @@ pub fn apply(text: &str, words: Vec<Word>) -> Vec<Word> {
     let mut out = Vec::with_capacity(words.len());
     for ((word, parsed), style) in words.into_iter().zip(parsed).zip(styles) {
         let Some(p) = parsed else {
-            out.push(word);
+            // A word without markers inside a styled range.
+            match word {
+                Word::Span { start, end } if style != 0 => {
+                    out.push(Word::Styled { start, end, style });
+                }
+                word => out.push(word),
+            }
             continue;
         };
         // Drop matched markers from the outside in; an unmatched one
@@ -235,6 +240,10 @@ mod tests {
             ]
         );
         assert_eq!(
+            styled("**a b c**"),
+            [s("a", BOLD), s("b", BOLD), s("c", BOLD)]
+        );
+        assert_eq!(
             styled("*it*, **b**!"),
             [
                 s("it", ITALIC | NO_SPACE),
@@ -268,10 +277,14 @@ mod tests {
         );
         assert_eq!(styled("close** only"), [s("close**", 0), s("only", 0)]);
         assert_eq!(styled("hi!** x"), [s("hi!**", 0), s("x", 0)]);
-        // Crossed markers: a closer only matches the innermost opener.
+        // Crossed markers: openers inside a closed pair stay text.
         assert_eq!(
             styled("**a *b** c*"),
-            [s("**a", 0), s("b**", ITALIC), s("c", ITALIC)]
+            [s("a", BOLD), s("*b", BOLD), s("c*", 0)]
+        );
+        assert_eq!(
+            styled("**a _b c**"),
+            [s("a", BOLD), s("_b", BOLD), s("c", BOLD)]
         );
     }
 }
