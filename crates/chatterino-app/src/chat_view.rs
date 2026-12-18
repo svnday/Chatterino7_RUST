@@ -41,6 +41,7 @@ use eframe::egui::{self, Color32, FontId, Galley, Pos2, Rect, Sense, Vec2, pos2,
 use crate::emotes::Badges;
 use crate::fonts::{FontStyle, Fonts};
 use crate::images::ImageStore;
+use crate::link_info;
 use crate::selection::{self, CopyMode, Part, Sel, Selection, SelectionItem, add_selection_text};
 
 /// The `timestampFormat` setting's default, Qt `h:mm`: 24-hour, no leading
@@ -990,8 +991,16 @@ impl ChatView {
                 // Drawn directly rather than with egui's tooltips, which
                 // wait for the pointer and content to stop moving, and chat
                 // keeps scrolling.
+                let tip_options = link_info::options();
                 if let (Some(tip), Some(pointer)) = (tooltip, hover) {
-                    show_tooltip(ctx.ui.ctx(), ctx.images, pointer, tip);
+                    let shift_only = ctx.ui.input(|i| i.modifiers == egui::Modifiers::SHIFT);
+                    let tip = emote_tooltip(tip, tip_options, shift_only);
+                    let style = TipStyle {
+                        scale: tip_options.scale,
+                        grid: tip.len() > 2,
+                        ..TipStyle::EMOTE
+                    };
+                    show_tooltip(ctx.ui.ctx(), ctx.images, pointer, &tip, style);
                 }
 
                 let link = hovered.and_then(|(_, i)| match i {
@@ -1000,6 +1009,19 @@ impl ChatView {
                 });
                 if link.is_some() {
                     ctx.ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if let (Some(ElementLink::Url(url)), Some(pointer)) = (&link, hover)
+                    && let Some(info) = link_info::lookup(url)
+                    // An empty tooltip hides it.
+                    && !info.tooltip.is_empty()
+                {
+                    let style = TipStyle {
+                        fit: Some(tip_options.thumbnail_size as f32),
+                        wrap: true,
+                        ..TipStyle::EMOTE
+                    };
+                    let tip = link_tooltip(&info, tip_options);
+                    show_tooltip(ctx.ui.ctx(), ctx.images, pointer, &tip, style);
                 }
                 // ChannelView::inferChannel: in a multi-channel split, the
                 // channel the hovered message is from.
@@ -1016,7 +1038,7 @@ impl ChatView {
                 };
                 if response.clicked() || response.middle_clicked() {
                     match link {
-                        Some(ElementLink::Url(url)) => open_url(&url),
+                        Some(ElementLink::Url(url)) => open_url(&link_info::open_url(&url)),
                         Some(ElementLink::UserInfo(user) | ElementLink::UserWhisper(user)) => {
                             actions.push(ChatAction::OpenUserCard {
                                 user,
@@ -2326,6 +2348,8 @@ impl LayoutCtx<'_> {
         if !link.prefix.is_empty() {
             self.text(lines, &link.prefix, color, false);
         }
+        // MessageBuilder resolves links as it builds the message.
+        let _ = link_info::lookup(&link.url);
         let url = Some(ElementLink::Url(link.url.clone()));
         self.text_with_link(
             lines,
@@ -2446,11 +2470,60 @@ impl LayoutCtx<'_> {
     }
 }
 
+/// How `TooltipWidget` lays out and sizes its entries.
+#[derive(Clone, Copy)]
+struct TipStyle {
+    /// `getTooltipScale`: multiplies the images' sizes.
+    scale: f32,
+    /// A box every image fits into (link thumbnails).
+    fit: Option<f32>,
+    /// `TooltipStyle::Grid`: the first entry on top, the rest in columns.
+    grid: bool,
+    wrap: bool,
+}
+
+impl TipStyle {
+    const EMOTE: Self = Self {
+        scale: 1.0,
+        fit: None,
+        grid: false,
+        wrap: false,
+    };
+}
+
+/// `TOOLTIP_EMOTE_ENTRIES_LIMIT` and `GRID_NUM_COLS`.
+const TOOLTIP_ENTRIES_LIMIT: usize = 7;
+const TOOLTIP_GRID_COLS: usize = 3;
+
 /// `TooltipWidget`: each entry's image at its own pixel size, with its text
 /// centered below.
-fn show_tooltip(ctx: &egui::Context, images: &mut ImageStore, pointer: Pos2, tooltip: &Tooltip) {
+fn show_tooltip(
+    ctx: &egui::Context,
+    images: &mut ImageStore,
+    pointer: Pos2,
+    tooltip: &Tooltip,
+    style: TipStyle,
+) {
     let ppp = ctx.pixels_per_point();
     let time = ctx.input(|i| i.time);
+    let entry = |ui: &mut egui::Ui, images: &mut ImageStore, url: &Option<String>, text: &str| {
+        ui.vertical_centered(|ui| {
+            if let Some(img) = url.as_deref().and_then(|u| images.get(u)) {
+                let mut size = vec2(img.size[0] as f32, img.size[1] as f32) / ppp * style.scale;
+                if let Some(fit) = style.fit {
+                    size *= fit / size.x.max(size.y).max(1.0);
+                }
+                ui.image((img.frame_at(time), size));
+            }
+            for line in text.lines() {
+                if style.wrap {
+                    ui.add(egui::Label::new(line).wrap());
+                } else {
+                    ui.label(line);
+                }
+            }
+        });
+    };
     egui::Area::new(egui::Id::unique("chat-tooltip"))
         .order(egui::Order::Tooltip)
         .interactable(false)
@@ -2459,19 +2532,53 @@ fn show_tooltip(ctx: &egui::Context, images: &mut ImageStore, pointer: Pos2, too
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_max_width(320.0);
-                for (url, text) in tooltip {
-                    ui.vertical_centered(|ui| {
-                        if let Some(img) = url.as_deref().and_then(|u| images.get(u)) {
-                            let size = vec2(img.size[0] as f32, img.size[1] as f32) / ppp;
-                            ui.image((img.frame_at(time), size));
-                        }
-                        for line in text.lines() {
-                            ui.label(line);
+                if style.grid && tooltip.len() > 1 {
+                    let (first, rest) = tooltip.split_first().expect("not empty");
+                    entry(ui, images, &first.0, &first.1);
+                    egui::Grid::new("chat-tooltip-grid").show(ui, |ui| {
+                        for (i, (url, text)) in rest.iter().enumerate() {
+                            entry(ui, images, url, text);
+                            if (i + 1) % TOOLTIP_GRID_COLS == 0 {
+                                ui.end_row();
+                            }
                         }
                     });
+                } else {
+                    for (url, text) in tooltip {
+                        entry(ui, images, url, text);
+                    }
                 }
             });
         });
+}
+
+/// What hovering an emote or badge shows, with the "Show emote & badge
+/// thumbnail" and size settings and the layered emote limit applied.
+fn emote_tooltip(tip: &Tooltip, options: link_info::TooltipOptions, shift_only: bool) -> Tooltip {
+    let thumbnails = options.show_thumbnail(shift_only);
+    let mut out: Tooltip = tip
+        .iter()
+        .take(if tip.len() > TOOLTIP_ENTRIES_LIMIT {
+            TOOLTIP_ENTRIES_LIMIT - 1
+        } else {
+            tip.len()
+        })
+        .map(|(url, text)| (url.clone().filter(|_| thumbnails), text.clone()))
+        .collect();
+    if tip.len() > TOOLTIP_ENTRIES_LIMIT {
+        out.push((None, "...".to_owned()));
+    }
+    out
+}
+
+/// `ChannelView::setLinkInfoTooltip`.
+fn link_tooltip(info: &link_info::LinkInfo, options: link_info::TooltipOptions) -> Tooltip {
+    // Streamer mode shows no thumbnails (C++ shows its streamer mode icon).
+    let thumbnail = info
+        .thumbnail
+        .clone()
+        .filter(|_| options.thumbnail_size > 0 && !options.hide_thumbnails);
+    vec![(thumbnail, info.tooltip.clone())]
 }
 
 fn text_item(galley: Arc<Galley>, link: Option<ElementLink>) -> Item {

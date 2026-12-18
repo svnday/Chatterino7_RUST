@@ -435,6 +435,7 @@ impl ChatterinoApp {
         let http = chatterino_providers::http_client();
         let helix = chatterino_helix::Helix::new(http.clone());
         update_helix(&helix, account.as_ref());
+        crate::link_info::init(runtime.clone(), http.clone(), cc.egui_ctx.clone());
         let images = ImageStore::new(
             runtime.clone(),
             http.clone(),
@@ -3090,6 +3091,9 @@ impl eframe::App for ChatterinoApp {
         self.apply_highlight_settings();
         self.apply_logging_settings();
         self.apply_appearance_settings();
+        crate::link_info::set_options(crate::link_info::TooltipOptions::from_settings(
+            &self.settings,
+        ));
         self.chat_view.fade_history = self.settings.get(&keys::FADE_MESSAGE_HISTORY);
         self.chat_view.color_usernames = self.settings.get(&keys::COLOR_USERNAMES);
         self.chat_view.bold_usernames = self.settings.get(&keys::BOLD_USERNAMES);
