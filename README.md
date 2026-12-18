@@ -59,13 +59,39 @@ and delete the `Chatterino2-Rust` folder.
 
 ## Features
 
+Everything you use in Chatterino7:
+
 - Tabs, splits and popup windows with Chatterino's layout and hotkeys
 - Twitch, BTTV, FFZ and 7TV emotes and badges, including 7TV name paints,
   personal emotes and animated avatars
 - Highlights, ignores, filters, mentions and whispers
 - Emote picker, tab completion, reply threads and chat commands
-- User cards, user notes, pronouns and moderation tools
-- Live notifications, chatter list, search, chat logging and themes
+- User cards, user notes, pronouns and moderation tools (AutoMod, moderation
+  buttons)
+- Live notifications, chatter list, search, chat logging, streamer mode and
+  themes
+
+And some things it doesn't have:
+
+- **Much lighter**: a stored chat message takes about 360 bytes, and with a
+  long scrollback limit the older lines move to a file on disk, so 100,000
+  lines of scrollback cost about 4 MB of memory. Only the messages on screen
+  are laid out, so an idle window uses next to no CPU.
+- **Tab groups**: gather tabs under one tab that opens like a folder.
+- **Overlay window**: a see-through, always-on-top chat for streaming or games
+  (split menu > Popup overlay).
+- **[Technorino](https://github.com/2547techno/technorino) extras**: client
+  detection (opt-in), Markdown in chat, uploading any file (not just images),
+  `#channel` links and `/mods`, `/vips`, `/founders` for any channel.
+- **Built-in updater** with a stable and a beta channel.
+
+### Renderers
+
+The app draws its window with [egui](https://github.com/emilk/egui), and that
+is what you should use. Under **Settings > General > Advanced > Renderer**
+there is also **GPUI (experimental, incomplete)**, a second renderer still
+being built: it shows tabs, splits and chat but misses most other features.
+Leave it on egui.
 
 ## Support
 

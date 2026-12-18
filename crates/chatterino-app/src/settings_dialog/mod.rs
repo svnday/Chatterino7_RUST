@@ -590,7 +590,7 @@ impl SettingsDialog {
                 ui.set_max_width(360.0);
                 ui.heading("Switch to the GPUI renderer?");
                 ui.label("GPUI is experimental. It shows tabs, splits and chat, and you can type in it; settings and everything else still need the egui renderer. \"Switch to egui\" in the GPUI window brings you back.");
-                ui.label("Chatterino will save your settings and restart automatically.");
+                ui.label("Rusterino will save your settings and restart automatically.");
                 ui.horizontal(|ui| {
                     if ui.button("Switch and restart").clicked() {
                         answer = Some(true);
