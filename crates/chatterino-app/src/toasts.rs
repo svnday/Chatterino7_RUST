@@ -160,7 +160,7 @@ fn register_app_id() {
         r"Software\Classes\AppUserModelId\{APP_USER_MODEL_ID}"
     ));
     if let Ok(key) = key {
-        let _ = key.set_string("DisplayName", "Chatterino");
+        let _ = key.set_string("DisplayName", "Rusterino");
     }
 }
 

@@ -1,4 +1,6 @@
-# Chatterino Rust
+<img src="resources/icon.png" width="96" align="right" alt="Rusterino logo">
+
+# Rusterino
 
 A Twitch chat client for Windows, rebuilt in Rust from
 [Chatterino 2](https://github.com/Chatterino/chatterino2) and its
@@ -6,33 +8,97 @@ A Twitch chat client for Windows, rebuilt in Rust from
 and look like Chatterino7 while using far less memory and CPU, even with many
 channels and long scrollback.
 
+Rusterino is an **unofficial** project, made just for fun as a test for some
+friends. It is not made by or affiliated with the Chatterino or 7TV teams, so
+please report its bugs here, not to them.
+
 It is a port, not a reimagining: each feature was built by reading the C++
 code that implements it and reproducing its behavior. `PARITY.md` lists every
 feature with the C++ files it came from.
 
+## Download
+
+**[⬇ Download the installer for Windows](https://github.com/svnday/rusterino/releases/latest/download/Rusterino.Installer.exe)**
+(64-bit Windows 10 or 11)
+
+1. Run `Rusterino.Installer.exe`.
+2. Windows may say **"Windows protected your PC"**, because the app is not
+   code-signed. Click **More info**, then **Run anyway**.
+3. Click through the installer, then start **Rusterino** from the Start menu.
+
+Other downloads:
+
+- **Portable** (no install, settings stay in its folder):
+  [Rusterino.Portable.zip](https://github.com/svnday/rusterino/releases/latest/download/Rusterino.Portable.zip).
+  Right-click it, **Extract All**, then run `rusterino.exe` from the extracted
+  folder.
+- **Beta**: the newest build of `master`, rebuilt after every change and
+  untested: [nightly installer](https://github.com/svnday/rusterino/releases/download/nightly/Rusterino.Nightly.Installer.exe),
+  [nightly portable](https://github.com/svnday/rusterino/releases/download/nightly/Rusterino.Nightly.Portable.zip).
+- Every version and its release notes: [Releases](https://github.com/svnday/rusterino/releases).
+
+**Updates** come by themselves: when a newer version is out, an update
+button appears at the top right of the window; click it, then **Install**.
+To get beta builds instead of stable releases, tick **Settings > General >
+Beta > Receive beta updates**.
+
+The installed app keeps its settings in `%APPDATA%\Chatterino2-Rust`,
+separate from C++ Chatterino. For maintainers: [making a release](docs/releasing.md).
+
+## Uninstall
+
+- **Installed**: open **Settings > Apps > Installed apps** (on Windows 10:
+  **Apps & features**), find **Rusterino**, click **...** (or the app)
+  and **Uninstall**.
+- **Portable**: close the app and delete its folder. That removes everything,
+  settings included.
+
+Uninstalling keeps your settings, accounts and logs in case you install it
+again. To remove those too, press **Win + R**, type `%APPDATA%`, press Enter,
+and delete the `Chatterino2-Rust` folder.
+
 ## Features
+
+Everything you use in Chatterino7:
 
 - Tabs, splits and popup windows with Chatterino's layout and hotkeys
 - Twitch, BTTV, FFZ and 7TV emotes and badges, including 7TV name paints,
   personal emotes and animated avatars
 - Highlights, ignores, filters, mentions and whispers
 - Emote picker, tab completion, reply threads and chat commands
-- User cards, user notes, pronouns and moderation tools
-- Live notifications, chatter list, search, chat logging and themes
+- User cards, user notes, pronouns and moderation tools (AutoMod, moderation
+  buttons)
+- Live notifications, chatter list, search, chat logging, streamer mode and
+  themes
 
-## Download
+And some things it doesn't have:
 
-Windows builds of `master` are published as the
-[nightly pre-release](https://github.com/svnday/Chatterino7_RustRebuild/releases/tag/nightly):
+- **Much lighter**: a stored chat message takes about 360 bytes, and with a
+  long scrollback limit the older lines move to a file on disk, so 100,000
+  lines of scrollback cost about 4 MB of memory. Only the messages on screen
+  are laid out, so an idle window uses next to no CPU.
+- **Tab groups**: gather tabs under one tab that opens like a folder.
+- **Overlay window**: a see-through, always-on-top chat for streaming or games
+  (split menu > Popup overlay).
+- **[Technorino](https://github.com/2547techno/technorino) extras**: client
+  detection (opt-in), Markdown in chat, uploading any file (not just images),
+  `#channel` links and `/mods`, `/vips`, `/founders` for any channel.
+- **Built-in updater** with a stable and a beta channel.
 
-- **Installer**: run `Chatterino.Rust.Nightly.Installer.exe`. The build is not
-  code-signed, so if SmartScreen says "Windows protected your PC", click
-  **More info**, then **Run anyway**.
-- **Portable**: extract `Chatterino.Rust.Nightly.Portable.zip` and run
-  `chatterino.exe`. Settings stay in that folder.
+### Renderers
 
-The installed version keeps its settings in `%APPDATA%\Chatterino2-Rust`,
-separate from C++ Chatterino.
+The app draws its window with [egui](https://github.com/emilk/egui), and that
+is what you should use. Under **Settings > General > Advanced > Renderer**
+there is also **GPUI (experimental, incomplete)**, a second renderer still
+being built: it shows tabs, splits and chat but misses most other features.
+Leave it on egui.
+
+## Support
+
+- **Bugs**: [open a bug report](https://github.com/svnday/rusterino/issues/new?template=bug_report.yml).
+  It asks for your app version (Settings > About) and Windows version.
+- **Questions and ideas**: [open an issue](https://github.com/svnday/rusterino/issues/new),
+  or message `sundei` on Discord.
 
 ## Building
 
@@ -69,7 +135,7 @@ git history: commit `c24d898` has it.
 
 ## Credits
 
-Chatterino Rust is based on the work of the
+Rusterino is based on the work of the
 [Chatterino 2](https://github.com/Chatterino/chatterino2) contributors and the
 [Chatterino7](https://github.com/SevenTV/chatterino7) team. Its behavior,
 resources (images, sounds, themes) and much of its design come from those

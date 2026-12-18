@@ -21,7 +21,7 @@ use tokio::runtime::Handle;
 pub const RENDERER_ENV: &str = "CHATTERINO_RENDERER";
 
 /// Every window's title.
-const WINDOW_TITLE: &str = "Chatterino (GPUI)";
+const WINDOW_TITLE: &str = "Rusterino (GPUI)";
 
 /// Runs the app with the GPUI renderer until its window closes.
 /// `on_started` is called once the window is open. Returns `false`
