@@ -111,6 +111,9 @@ enum Update {
     Bttv(bttv::Event),
     EventSub(chatterino_eventsub::Notification),
     Seventv(seventv::Event),
+    /// Forget what belonged to the previous account: its Twitch emotes and
+    /// the users it whispered with (`TwitchAccount::whisperUsers_`).
+    AccountChanged,
     /// The account's Twitch emotes, name to ID (`reloadEmotes`).
     OwnTwitchEmotes {
         for_user: String,
@@ -332,10 +335,8 @@ impl TwitchServices {
                 blocks: Vec::new(),
             });
             self.load_blocks();
-            let _ = self.tx.send(Update::OwnTwitchEmotes {
-                for_user: self.user_id.clone(),
-                emotes: std::collections::HashMap::new(),
-            });
+            // The emotes and whisper users belong to the account.
+            let _ = self.tx.send(Update::AccountChanged);
             self.load_own_emotes();
             self.seventv_me = None;
             self.next_seventv_activity.clear();
@@ -356,7 +357,8 @@ impl TwitchServices {
                 Ok(list) => {
                     let mut emotes = std::collections::HashMap::with_capacity(list.len());
                     for e in list {
-                        emotes.entry(e.name).or_insert(e.id);
+                        let name = chatterino_providers::twitch::clean_up_emote_code(&e.name);
+                        emotes.entry(name).or_insert(e.id);
                     }
                     let _ = tx.send(Update::OwnTwitchEmotes { for_user, emotes });
                     ctx.request_repaint();
@@ -888,6 +890,10 @@ impl TwitchServices {
                 target_login,
                 text,
             } => state.add_sent_whisper(&sender, &target, &target_login, &text),
+            Update::AccountChanged => {
+                state.own_twitch_emotes = std::sync::Arc::default();
+                state.whispers.chatters = Default::default();
+            }
             Update::OwnTwitchEmotes { for_user, emotes } => {
                 if for_user == self.user_id {
                     state.own_twitch_emotes = std::sync::Arc::new(emotes);

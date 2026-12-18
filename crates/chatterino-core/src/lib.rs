@@ -1263,9 +1263,11 @@ impl ChatState {
     /// users the whispers channel completes (`addWhisperUser`).
     pub fn add_sent_whisper(&mut self, sender: &str, target: &str, target_login: &str, text: &str) {
         let me = sender.to_owned();
-        self.whispers
-            .chatters
-            .add_recent_chatter(&target_login.to_lowercase());
+        if !target_login.is_empty() {
+            self.whispers
+                .chatters
+                .add_recent_chatter(&target_login.to_lowercase());
+        }
         let chat = ChatMessage {
             channel: target.to_owned(),
             room_id: None,
@@ -1316,9 +1318,11 @@ impl ChatState {
         msg.whisper_to = Some(m.channel.clone().into());
         self.last_user_that_whispered_me = Some(m.sender_login.clone());
         // addWhisperUser: the whispers channel completes this user.
-        self.whispers
-            .chatters
-            .add_recent_chatter(&m.sender_login.to_lowercase());
+        if !m.sender_login.is_empty() {
+            self.whispers
+                .chatters
+                .add_recent_chatter(&m.sender_login.to_lowercase());
+        }
         let highlighter = Highlighter {
             controller: &self.highlights,
             ignores: &self.ignores,
