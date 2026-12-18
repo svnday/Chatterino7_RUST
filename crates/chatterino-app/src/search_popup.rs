@@ -41,6 +41,8 @@ struct Popup {
 pub struct SearchPopups {
     popups: Vec<Popup>,
     next_id: u64,
+    /// `/appearance/messages/hideSimilar`.
+    hide_similar: bool,
 }
 
 /// `SearchPopup::buildSnapshot`: one channel's messages as they are, or
@@ -123,6 +125,11 @@ impl SearchPopups {
         }
     }
 
+    /// `MessageLayout`: `hideSimilar` hides similar messages in every view.
+    pub fn set_hide_similar(&mut self, hide: bool) {
+        self.hide_similar = hide;
+    }
+
     pub fn set_fade_history(&mut self, fade: bool) {
         for p in &mut self.popups {
             p.view.fade_history = fade;
@@ -139,6 +146,7 @@ impl SearchPopups {
         badge_generation: u64,
     ) -> Vec<(u64, ChatAction)> {
         let mut actions = Vec::new();
+        let hide_similar = self.hide_similar;
         for popup in &mut self.popups {
             let mut open = popup.open;
             egui::Window::new(&popup.title)
@@ -168,10 +176,13 @@ impl SearchPopups {
                     let generation = {
                         let mut h = std::collections::hash_map::DefaultHasher::new();
                         popup.query.hash(&mut h);
+                        hide_similar.hash(&mut h);
                         h.finish()
                     };
                     let predicates = &popup.predicates;
-                    let include = |m: &Message| search::matches(predicates, m);
+                    let include = |m: &Message| {
+                        !(hide_similar && m.similar) && search::matches(predicates, m)
+                    };
                     let size = ui.available_size().max(egui::vec2(300.0, 200.0));
                     ui.allocate_ui(size, |ui| {
                         let chat = popup.view.show(

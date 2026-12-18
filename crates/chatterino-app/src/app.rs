@@ -1105,7 +1105,7 @@ impl ChatterinoApp {
             for action in window_hotkeys::pressed(ctx, &self.window_hotkeys) {
                 match action {
                     WindowAction::OpenQuickSwitcher => self.quick_switcher.open(),
-                    WindowAction::OpenFollowedChannels => self.followed_channels.toggle(),
+                    WindowAction::OpenFollowedChannels => self.followed_channels.open(),
                     WindowAction::OpenTab(target) => self.open_tab_by(&target),
                     WindowAction::HistoryBack => self.select_history(false),
                     WindowAction::HistoryForward => self.select_history(true),
@@ -1810,6 +1810,7 @@ impl ChatterinoApp {
             hide_notes: self.hide_user_notes(),
             show_pronouns: self.settings.get(&keys::SHOW_PRONOUNS),
             show_seventv_avatar: self.settings.get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
+            hide_similar: self.settings.get(&keys::HIDE_SIMILAR),
         };
         let actions = self.user_cards.show(
             ctx,
@@ -2082,6 +2083,7 @@ impl ChatterinoApp {
                     .subscribed_thread_highlight_enabled(),
                 auto_close: self.settings.get(&keys::AUTO_CLOSE_THREAD_POPUP),
                 replies: reply_view_options(&self.settings),
+                hide_similar: self.settings.get(&keys::HIDE_SIMILAR),
             },
         );
         for event in events {
@@ -2125,6 +2127,7 @@ impl ChatterinoApp {
             hide_notes: false,
             show_pronouns: self.settings.get(&keys::SHOW_PRONOUNS),
             show_seventv_avatar: self.settings.get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
+            hide_similar: self.settings.get(&keys::HIDE_SIMILAR),
         };
         self.user_cards.open(user, channel, split, &env);
     }
@@ -3166,6 +3169,8 @@ impl eframe::App for ChatterinoApp {
         self.chat_view.bold_usernames = self.settings.get(&keys::BOLD_USERNAMES);
         self.search_popups
             .set_fade_history(self.chat_view.fade_history);
+        self.search_popups
+            .set_hide_similar(self.settings.get(&keys::HIDE_SIMILAR));
         self.thread_popups
             .set_fade_history(self.chat_view.fade_history);
         self.chat_view

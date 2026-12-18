@@ -81,6 +81,9 @@ pub struct CardEnv<'a> {
     pub show_pronouns: bool,
     /// `/misc/displaySevenTVAnimatedProfile`
     pub show_seventv_avatar: bool,
+    /// `/appearance/messages/hideSimilar` (`MessageLayout` hides them in
+    /// every view).
+    pub hide_similar: bool,
 }
 
 enum Loaded {
@@ -868,7 +871,7 @@ fn card_ui(
         messages.messages = source
             .messages
             .iter()
-            .filter(|m| is_users_message(&card.user_name, m))
+            .filter(|m| !(env.hide_similar && m.similar) && is_users_message(&card.user_name, m))
             .cloned()
             .collect();
     }
