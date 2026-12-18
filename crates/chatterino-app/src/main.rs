@@ -23,6 +23,7 @@ mod emote_popup;
 mod emotes;
 mod fonts;
 mod images;
+mod quick_switcher;
 mod reply_thread_popup;
 mod search_popup;
 mod selection;
@@ -33,6 +34,7 @@ mod toasts;
 mod twitch_services;
 mod user_card;
 mod user_notes;
+mod window_hotkeys;
 
 /// `FileLogger`: the file named by `CHATTERINO_LOG_TO_FILE`
 /// (`env::LOG_TO_FILE`), truncated at start.

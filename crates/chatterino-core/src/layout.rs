@@ -547,9 +547,31 @@ fn layout_node(
     }
 }
 
+/// A tab's runtime identity. Two tabs with different IDs but the same
+/// contents are equal.
+#[derive(Debug, Clone, Copy)]
+pub struct TabUid(pub u64);
+
+impl TabUid {
+    fn next() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+impl PartialEq for TabUid {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 /// One tab of a window (`TabDescriptor`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tab {
+    /// Identifies the tab while the app runs (the notebook's page pointer
+    /// in C++): tab history and the quick switcher refer to tabs by it.
+    /// Not saved.
+    pub uid: TabUid,
     pub custom_title: Option<String>,
     pub selected: bool,
     pub highlights_enabled: bool,
@@ -560,6 +582,7 @@ pub struct Tab {
 impl Tab {
     pub fn new(splits: SplitTree) -> Self {
         Self {
+            uid: TabUid::next(),
             custom_title: None,
             selected: false,
             highlights_enabled: true,
@@ -715,6 +738,7 @@ fn parse_tab(value: &Value, ids: &mut Ids) -> Tab {
         // A container with nothing in it is an empty tab.
         .filter(|n| !matches!(n, Node::Container(c) if c.items.is_empty()));
     Tab {
+        uid: TabUid::next(),
         custom_title: get("title").and_then(Value::as_str).map(str::to_owned),
         selected: get("selected").and_then(Value::as_bool).unwrap_or(false),
         highlights_enabled: get("highlightsEnabled")
