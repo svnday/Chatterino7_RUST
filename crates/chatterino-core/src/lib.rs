@@ -13,6 +13,7 @@ pub mod emoji;
 pub mod emote_popup;
 pub mod eventsub;
 pub mod filters;
+pub mod followed_channels;
 pub mod format_time;
 pub mod highlights;
 pub mod ignores;
@@ -35,7 +36,9 @@ pub mod quick_switcher;
 pub mod recent_messages;
 pub mod search;
 pub mod send;
+pub mod similarity;
 pub mod split_header;
+pub mod tab_highlight;
 pub mod tab_history;
 pub mod theme;
 pub mod threads;
@@ -108,6 +111,8 @@ pub struct Highlighter<'a> {
     pub moderation: moderation::ModerationOptions,
     /// How replies are built.
     pub replies: threads::ReplyOptions,
+    /// Unique chat (R9K) settings.
+    pub similarity: similarity::SimilarityOptions,
 }
 
 /// A message that triggered a highlight (`HighlightAlert`): what to play
@@ -411,6 +416,22 @@ impl Channel {
         self.limit
     }
 
+    /// Changes how many messages the channel keeps (the scrollback
+    /// setting); the oldest ones past a smaller limit are dropped.
+    pub fn set_limit(&mut self, limit: usize) {
+        let limit = limit.max(1);
+        if limit == self.limit {
+            return;
+        }
+        self.limit = limit;
+        while self.messages.len() > limit {
+            if let Some(removed) = self.messages.pop_front() {
+                self.log.popped += 1;
+                self.message_removed_from_start(&removed);
+            }
+        }
+    }
+
     /// How the message list changed; see [`MessageLog`].
     pub fn message_log(&self) -> MessageLog {
         self.log
@@ -584,8 +605,30 @@ impl Channel {
             login: None,
             moderation: moderation::ModerationOptions::default(),
             replies: threads::ReplyOptions::default(),
+            similarity: similarity::SimilarityOptions::default(),
         };
         self.apply_highlighted(event, &highlighter, &mut Vec::new())
+    }
+
+    /// `Channel::applySimilarityFilters` and the check before
+    /// `triggerHighlights`: flags `msg` when it is like a recent message,
+    /// and drops its alerts unless similar messages may trigger them.
+    fn apply_similarity(
+        &self,
+        msg: &mut Message,
+        highlighter: &Highlighter<'_>,
+        alerts: &mut Vec<HighlightAlert>,
+    ) {
+        let options = &highlighter.similarity;
+        similarity::apply(
+            msg,
+            self.messages.iter().map(|m| &**m),
+            highlighter.login,
+            options,
+        );
+        if !options.triggers_highlights(msg.similar) {
+            alerts.clear();
+        }
     }
 
     /// Like [`Channel::apply`], running highlights on new messages. Alerts
@@ -614,7 +657,16 @@ impl Channel {
                 if let Some(t) = thread.as_deref().and_then(|t| self.threads.get(t)) {
                     traits.subscribed_thread = t.subscribed();
                 }
-                highlighter.apply(&mut msg, &m.text, traits, self.live.status.live, alerts);
+                let mut own_alerts = Vec::new();
+                highlighter.apply(
+                    &mut msg,
+                    &m.text,
+                    traits,
+                    self.live.status.live,
+                    &mut own_alerts,
+                );
+                self.apply_similarity(&mut msg, highlighter, &mut own_alerts);
+                alerts.append(&mut own_alerts);
                 self.push(msg);
                 // IrcMessageHandler: chan->addRecentChatter(msg->displayName)
                 self.chatters.add_recent_chatter(&m.display_name);
@@ -658,7 +710,16 @@ impl Channel {
                     msg.external_badges = self.external_badges(&msg).into();
                     let mut traits = traits;
                     traits.first_message = m.first_message;
-                    highlighter.apply(&mut msg, &m.text, traits, self.live.status.live, alerts);
+                    let mut own_alerts = Vec::new();
+                    highlighter.apply(
+                        &mut msg,
+                        &m.text,
+                        traits,
+                        self.live.status.live,
+                        &mut own_alerts,
+                    );
+                    self.apply_similarity(&mut msg, highlighter, &mut own_alerts);
+                    alerts.append(&mut own_alerts);
                     self.push(msg);
                 }
             }
@@ -796,6 +857,8 @@ pub struct ChatState {
     /// `findAllUsernames`, copied to every channel.
     find_all_usernames: bool,
     stack_bits: bool,
+    /// `/misc/scrollback/splitLimit`: messages each opened channel keeps.
+    scrollback_limit: usize,
     /// Chat logging; every channel shares it.
     logger: Option<logging::SharedLogger>,
     /// The logged-in login, `None` when anonymous.
@@ -807,6 +870,8 @@ pub struct ChatState {
     pub moderation: moderation::ModerationOptions,
     /// How replies are built (from the settings).
     pub replies: threads::ReplyOptions,
+    /// Unique chat (R9K) settings (from the settings).
+    pub similarity: similarity::SimilarityOptions,
 }
 
 impl Default for ChatState {
@@ -828,6 +893,7 @@ impl Default for ChatState {
             inline_whispers: true,
             find_all_usernames: false,
             stack_bits: false,
+            scrollback_limit: DEFAULT_MESSAGE_LIMIT,
             logger: None,
             login: None,
             highlight_settings: HighlightSettings::default(),
@@ -835,6 +901,7 @@ impl Default for ChatState {
             ignores: IgnoreSettings::default(),
             moderation: moderation::ModerationOptions::default(),
             replies: threads::ReplyOptions::default(),
+            similarity: similarity::SimilarityOptions::default(),
         }
     }
 }
@@ -914,6 +981,14 @@ impl ChatState {
         }
     }
 
+    /// `scrollbackSplitLimit`, for every channel, now and later.
+    pub fn set_scrollback_limit(&mut self, limit: usize) {
+        self.scrollback_limit = limit.max(1);
+        for channel in &mut self.channels {
+            channel.set_limit(self.scrollback_limit);
+        }
+    }
+
     /// Sets the global emotes for every channel, now and later.
     pub fn set_global_emotes(&mut self, emotes: EmoteSets) {
         for channel in &mut self.channels {
@@ -934,7 +1009,7 @@ impl ChatState {
 
     /// Adds a channel if it isn't open yet. Returns its index.
     pub fn open(&mut self, name: &str) -> usize {
-        let mut channel = Channel::new(name);
+        let mut channel = Channel::with_limit(name, self.scrollback_limit);
         if name.starts_with('/') {
             // Special channels keep their slash.
             channel.name = name.to_lowercase();
@@ -1066,6 +1141,7 @@ impl ChatState {
                     login: self.login.as_deref(),
                     moderation: self.moderation,
                     replies: self.replies,
+                    similarity: self.similarity,
                 };
                 let mut mentions = Vec::new();
                 for channel in &mut self.channels {
@@ -1190,6 +1266,7 @@ impl ChatState {
             login: self.login.as_deref(),
             moderation: self.moderation,
             replies: self.replies,
+            similarity: self.similarity,
         };
         let traits = MessageTraits {
             received_whisper: true,
@@ -1216,6 +1293,22 @@ mod tests {
 
     fn event(line: &str) -> TwitchEvent {
         TwitchEvent::from_irc(IrcMessage::parse(line).unwrap())
+    }
+
+    #[test]
+    fn scrollback_limit_applies_to_open_and_new_channels() {
+        let mut state = ChatState::default();
+        state.open("a");
+        for i in 0..10 {
+            state.channels[0].push(Message::system(&format!("m{i}")));
+        }
+        state.set_scrollback_limit(4);
+        assert_eq!(state.channels[0].messages.len(), 4);
+        assert_eq!(state.channels[0].limit(), 4);
+        let b = state.open("b");
+        assert_eq!(state.channels[b].limit(), 4);
+        state.set_scrollback_limit(0);
+        assert_eq!(state.channels[0].limit(), 1);
     }
 
     #[test]
@@ -1357,6 +1450,53 @@ mod tests {
         assert_eq!(state.alerts.len(), 1);
         assert!(state.alerts[0].window_alert);
         assert_eq!(state.alerts[0].channel, "a");
+    }
+
+    #[test]
+    fn similar_messages_are_flagged_and_stay_in_the_channel() {
+        let mut state = ChatState::default();
+        state.similarity.enabled = true;
+        state.open("a");
+        state.apply(&ClientEvent::Connected {
+            login: "me".into(),
+            channels: None,
+        });
+        for id in 1..=2 {
+            state.apply(&ClientEvent::Event(event(&format!(
+                "@id={id} :bob!bob@bob PRIVMSG #a :hello there everyone"
+            ))));
+        }
+        let a = state.channel("a").unwrap();
+        let chat: Vec<_> = a
+            .messages
+            .iter()
+            .filter(|m| m.kind == MessageKind::Chat)
+            .collect();
+        assert_eq!(chat.len(), 2, "similar messages are still stored");
+        assert!(!chat[0].similar);
+        assert!(chat[1].similar && chat[1].disabled);
+    }
+
+    #[test]
+    fn similar_messages_trigger_no_highlight_sound_unless_asked() {
+        let mut state = ChatState::default();
+        state.similarity.enabled = true;
+        state.open("a");
+        state.apply(&ClientEvent::Connected {
+            login: "me".into(),
+            channels: None,
+        });
+        for id in 1..=2 {
+            state.apply(&ClientEvent::Event(event(&format!(
+                "@id={id} :bob!bob@bob PRIVMSG #a :hey me me me"
+            ))));
+        }
+        assert_eq!(state.alerts.len(), 1, "the repeat is silent");
+        state.similarity.shown_trigger_highlights = true;
+        state.apply(&ClientEvent::Event(event(
+            "@id=3 :bob!bob@bob PRIVMSG #a :hey me me me",
+        )));
+        assert_eq!(state.alerts.len(), 2);
     }
 
     #[test]

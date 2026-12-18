@@ -21,6 +21,7 @@ mod chatter_list;
 mod crash;
 mod emote_popup;
 mod emotes;
+mod followed_channels;
 mod fonts;
 mod images;
 mod quick_switcher;

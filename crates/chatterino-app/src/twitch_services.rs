@@ -110,6 +110,12 @@ enum Update {
     Bttv(bttv::Event),
     EventSub(chatterino_eventsub::Notification),
     Seventv(seventv::Event),
+    /// The account's blocked users (`TwitchAccount::loadBlocks`),
+    /// replacing the ones known.
+    Blocks {
+        for_user: String,
+        blocks: Vec<chatterino_helix::Block>,
+    },
     /// Our 7TV user (`loadSeventvUserID`), for the account `for_user`.
     OwnSeventvUser {
         for_user: String,
@@ -160,6 +166,9 @@ struct LiveChannel {
     channel: String,
     was_checked: bool,
 }
+
+/// How often `load_blocks` tries before giving up.
+const BLOCKS_ATTEMPTS: usize = 6;
 
 pub struct TwitchServices {
     runtime: Handle,
@@ -310,10 +319,50 @@ impl TwitchServices {
         self.user_id = user_id.to_owned();
         self.login = login.to_lowercase();
         if changed {
+            // `tryLoadBlocks` forgets the previous account's blocks.
+            let _ = self.tx.send(Update::Blocks {
+                for_user: self.user_id.clone(),
+                blocks: Vec::new(),
+            });
+            self.load_blocks();
             self.seventv_me = None;
             self.next_seventv_activity.clear();
             self.load_seventv_user();
         }
+    }
+
+    /// `TwitchAccount::loadBlocks`, on every account change: retries with
+    /// a growing delay, except when the token can't read blocks at all.
+    fn load_blocks(&self) {
+        if self.user_id.is_empty() {
+            return;
+        }
+        let (helix, tx, ctx) = (self.helix.clone(), self.tx.clone(), self.ctx.clone());
+        let for_user = self.user_id.clone();
+        self.runtime.spawn(async move {
+            let mut delay = Duration::from_secs(1);
+            for attempt in 0..BLOCKS_ATTEMPTS {
+                match helix.get_user_blocks(&for_user).await {
+                    Ok(blocks) => {
+                        let _ = tx.send(Update::Blocks { for_user, blocks });
+                        ctx.request_repaint();
+                        return;
+                    }
+                    Err(err) => {
+                        tracing::warn!(%err, attempt, "Fetching blocks failed");
+                        if matches!(
+                            err.kind,
+                            chatterino_helix::ErrorKind::UserMissingScope
+                                | chatterino_helix::ErrorKind::UserNotAuthorized
+                        ) {
+                            return;
+                        }
+                        tokio::time::sleep(delay).await;
+                        delay = (delay * 2).min(Duration::from_secs(60));
+                    }
+                }
+            }
+        });
     }
 
     /// `TwitchAccount::loadSeventvUserID`, on every account change.
@@ -811,6 +860,15 @@ impl TwitchServices {
                     ignores.blocked_user_logins.remove(&login);
                 }
                 state.set_ignores(ignores);
+            }
+            Update::Blocks { for_user, blocks } => {
+                if for_user == self.user_id {
+                    let mut ignores = state.ignores().clone();
+                    ignores.blocked_user_ids = blocks.iter().map(|b| b.user_id.clone()).collect();
+                    ignores.blocked_user_logins =
+                        blocks.iter().map(|b| b.user_login.to_lowercase()).collect();
+                    state.set_ignores(ignores);
+                }
             }
             Update::OwnSeventvUser { for_user, user } => {
                 if for_user == self.user_id {
