@@ -216,9 +216,11 @@ impl ChatterinoApp {
         match action {
             MenuAction::ChangeChannel => self.open_channel_dialog(id, "Change channel", false),
             MenuAction::Close => self.close_split(id),
+            MenuAction::Popup => self.popup_split(id),
             MenuAction::Search => self.show_search(Some(id)),
             MenuAction::SetFilters => {
                 self.select_filters = Some((id, split.filters.clone()));
+                self.dialogs_window = self.window().uid.0;
             }
             MenuAction::SetContext(index) => {
                 self.change_multichannel_context(id, Some(&index.to_string()));
@@ -322,7 +324,7 @@ impl ChatterinoApp {
         {
             return None;
         }
-        let tab = &self.main_window().tabs[self.selected_tab_index()];
+        let tab = &self.window().tabs[self.selected_tab_index()];
         if !tab.splits.splits().iter().any(|s| s.id == id) {
             return None;
         }

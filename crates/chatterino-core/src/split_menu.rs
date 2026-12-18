@@ -2,8 +2,8 @@
 //! data, plus the URLs and toggles its actions use. The app turns the
 //! entries into an egui menu; nothing here depends on the UI.
 //!
-//! Left out until their features exist: "Popup" and "Popup overlay"
-//! (popup windows), "Open in streamlink", "Reset
+//! Left out until their features exist: "Popup overlay" (chatterino7's
+//! transparent overlay window), "Open in streamlink", "Reset
 //! /watching" and "Reload subscriber emotes" (no Twitch user emotes yet).
 //! "Open mod view in browser", "Create a clip" and "Toggle moderation
 //! mode" are moderation tools, which are paused.
@@ -13,6 +13,8 @@
 pub enum MenuAction {
     ChangeChannel,
     Close,
+    /// "Popup" (`Split::popup`): the split in a new popup window.
+    Popup,
     Search,
     SetFilters,
     /// "Open stream in browser" (`Split::openInBrowser`).
@@ -121,6 +123,7 @@ pub fn main_menu(ctx: &MenuContext, shortcut: &dyn Fn(MenuAction) -> String) -> 
         item("Change channel", A::ChangeChannel, shortcut),
         item("Close", A::Close, shortcut),
         MenuEntry::Separator,
+        item("Popup", A::Popup, shortcut),
         item("Search…", A::Search, shortcut),
         item("Set filters…", A::SetFilters, shortcut),
     ];
@@ -253,6 +256,13 @@ pub fn hotkey_for(action: MenuAction) -> Option<HotkeyRef> {
             arguments: NONE,
         });
     }
+    if action == A::Popup {
+        return Some(HotkeyRef {
+            window: true,
+            action: "popup",
+            arguments: &[&["split"]],
+        });
+    }
     let (name, arguments) = match action {
         A::ChangeChannel => ("changeChannel", NONE),
         A::Close => ("delete", NONE),
@@ -272,6 +282,7 @@ pub fn hotkey_for(action: MenuAction) -> Option<HotkeyRef> {
         | A::ExplainSplitting
         | A::ToggleMentionTabHighlights
         | A::FollowedChannels
+        | A::Popup
         | A::SetContext(_) => return None,
     };
     Some(HotkeyRef {
@@ -427,6 +438,7 @@ mod tests {
                 "Change channel",
                 "Close",
                 "-",
+                "Popup",
                 "Search…",
                 "Set filters…",
                 "-",
