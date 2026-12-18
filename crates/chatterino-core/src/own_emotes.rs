@@ -20,6 +20,8 @@ pub struct OwnEmoteSet {
     pub title: String,
     /// Subscription, follower or bits emotes: shown in the Subs tab.
     pub is_sub_like: bool,
+    /// Bits emotes (titled `name (Bits)`).
+    pub is_bits: bool,
     pub emotes: EmoteMap,
 }
 
@@ -81,6 +83,7 @@ impl OwnTwitchEmotes {
                     owner_id,
                     title,
                     is_sub_like,
+                    is_bits,
                     emotes: EmoteMap::new(),
                 }
             });
@@ -94,6 +97,16 @@ impl OwnTwitchEmotes {
                 .then_with(|| a.owner_id.cmp(&b.owner_id))
         });
         Self { emotes, sets }
+    }
+
+    /// `hasEmoteSet(TWITCH_SUB_EMOTE_SET_PREFIX + room_id)`: whether the
+    /// account has the channel's sub (or follower) emotes.
+    pub fn has_sub_set(&self, room_id: &str) -> bool {
+        !room_id.is_empty()
+            && self
+                .sets
+                .iter()
+                .any(|s| s.is_sub_like && !s.is_bits && s.owner_id == room_id)
     }
 
     /// The owner IDs of sub-like emotes, to resolve to names.
@@ -142,6 +155,7 @@ mod tests {
         assert_eq!(titles, ["forsen", "forsen (Bits)", "Twitch"]);
         assert_eq!(own.sets[0].emotes.len(), 2);
         assert!(own.sets[0].is_sub_like && own.sets[1].is_sub_like);
+        assert!(own.has_sub_set("22") && !own.has_sub_set("33") && !own.has_sub_set(""));
         // BopBop has no owner or set: a global. The second Kappa is dropped.
         let globals = &own.sets[2];
         assert!(!globals.is_sub_like);
