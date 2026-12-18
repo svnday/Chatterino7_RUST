@@ -29,10 +29,68 @@ use chatterino_core::completion::{
 };
 use chatterino_core::input_history::InputHistory;
 use chatterino_core::{Channel, Message};
+use chatterino_settings::enums::MessageOverflow;
 use eframe::egui::{self, Key, Modifiers, vec2};
 
 use crate::emote_popup::EmotePopup;
 use crate::images::ImageStore;
+
+/// `TWITCH_MESSAGE_LIMIT`, in characters.
+pub const TWITCH_MESSAGE_LIMIT: usize = 500;
+
+/// How the box looks, from the settings (`showMessageLength`,
+/// `showSendButton`, `messageOverflow`) and the theme.
+#[derive(Clone, Copy)]
+pub struct InputStyle {
+    pub show_length: bool,
+    pub show_send_button: bool,
+    pub overflow: MessageOverflow,
+    /// The `@name ` of an inline reply (`messages.textColors.chatPlaceholder`).
+    pub reply_prefix: egui::Color32,
+}
+
+impl Default for InputStyle {
+    fn default() -> Self {
+        Self {
+            show_length: false,
+            show_send_button: false,
+            overflow: MessageOverflow::Highlight,
+            reply_prefix: egui::Color32::GRAY,
+        }
+    }
+}
+
+/// Character ranges of `text` that get their own color: the greyed reply
+/// prefix and, in "highlight" mode, everything past the message limit
+/// (`SplitInput::updateTextEditPalette`'s extra selections).
+fn color_spans(
+    text: &str,
+    reply_prefix: Option<&str>,
+    overflow: MessageOverflow,
+) -> Vec<(std::ops::Range<usize>, SpanKind)> {
+    let mut spans = Vec::new();
+    let chars = text.chars().count();
+    let mut prefix_end = 0;
+    if let Some(prefix) = reply_prefix
+        && (text == prefix || text.starts_with(&format!("{prefix} ")))
+    {
+        prefix_end = chars.min(prefix.chars().count() + 1);
+        spans.push((0..prefix_end, SpanKind::ReplyPrefix));
+    }
+    if overflow == MessageOverflow::Highlight && chars > TWITCH_MESSAGE_LIMIT {
+        spans.push((
+            TWITCH_MESSAGE_LIMIT.max(prefix_end)..chars,
+            SpanKind::Overflow,
+        ));
+    }
+    spans
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpanKind {
+    ReplyPrefix,
+    Overflow,
+}
 
 /// What the user asked the input box to do this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +119,7 @@ impl ReplyTarget {
         })
     }
 
-    fn prefix(&self) -> String {
+    pub fn prefix(&self) -> String {
         format!("@{}", self.display_name)
     }
 }
@@ -99,6 +157,8 @@ pub struct SplitInput {
     /// A reply thread popup's box (`enableInlineReplying_` off): no `@name`
     /// prefix, no reply bar, and Escape doesn't cancel the reply.
     in_thread_popup: bool,
+    /// Set by the app before each frame.
+    pub style: InputStyle,
 }
 
 impl SplitInput {
@@ -139,17 +199,78 @@ impl SplitInput {
         }
 
         let mut open_picker = false;
+        let style = self.style;
+        let reply_prefix = self
+            .reply
+            .as_ref()
+            .filter(|_| !self.in_thread_popup)
+            .map(ReplyTarget::prefix);
+        let before = self.text.clone();
+        let mut send_clicked = false;
         let response = ui
             .horizontal(|ui| {
+                let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
+                    let text = text.as_str();
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    let normal = ui.visuals().text_color();
+                    let mut job = egui::text::LayoutJob::default();
+                    job.wrap.max_width = wrap;
+                    let byte = |char_index: usize| {
+                        text.char_indices()
+                            .nth(char_index)
+                            .map_or(text.len(), |(b, _)| b)
+                    };
+                    let mut at = 0;
+                    let mut push = |job: &mut egui::text::LayoutJob, to: usize, color| {
+                        if to > at {
+                            job.append(
+                                &text[at..to],
+                                0.0,
+                                egui::TextFormat::simple(font.clone(), color),
+                            );
+                            at = to;
+                        }
+                    };
+                    for (range, kind) in color_spans(text, reply_prefix.as_deref(), style.overflow)
+                    {
+                        push(&mut job, byte(range.start), normal);
+                        let color = match kind {
+                            SpanKind::ReplyPrefix => style.reply_prefix,
+                            SpanKind::Overflow => egui::Color32::RED,
+                        };
+                        push(&mut job, byte(range.end), color);
+                    }
+                    push(&mut job, text.len(), normal);
+                    ui.fonts_mut(|f| f.layout_job(job))
+                };
+                let reserved = 28.0
+                    + if style.show_send_button { 48.0 } else { 0.0 }
+                    + if style.show_length { 36.0 } else { 0.0 };
                 let response = ui.add(
                     egui::TextEdit::multiline(&mut self.text)
                         .id(id)
                         .hint_text(hint)
                         .desired_rows(1)
-                        .desired_width(ui.available_width() - 28.0)
+                        .desired_width(ui.available_width() - reserved)
+                        .layouter(&mut layouter)
                         .lock_focus(true)
                         .return_key(None),
                 );
+                // `ui_.textEditLength`: red past the limit.
+                let length = self.text.chars().count();
+                if style.show_length && length > 0 {
+                    let mut label = egui::RichText::new(length.to_string()).small();
+                    label = if length > TWITCH_MESSAGE_LIMIT {
+                        label.color(egui::Color32::RED)
+                    } else {
+                        label.weak()
+                    };
+                    ui.label(label);
+                }
+                // `ui_.sendButton`.
+                if style.show_send_button && ui.button("SEND").clicked() {
+                    send_clicked = true;
+                }
                 // The emote button (`ui_.emoteButton`).
                 if ui
                     .add(egui::Button::new("☺").frame(false))
@@ -163,6 +284,16 @@ impl SplitInput {
             .inner;
         if open_picker {
             self.emote_popup.open();
+        }
+        // `shouldPreventInput`: text past the limit is refused.
+        if style.overflow == MessageOverflow::Prevent
+            && self.text != before
+            && self.text.chars().count() > TWITCH_MESSAGE_LIMIT
+        {
+            self.text = before;
+        }
+        if send_clicked {
+            action = Some(InputAction::Send { keep_input: false });
         }
 
         // Typing or moving the cursor ends a Tab completion and updates the
@@ -646,4 +777,26 @@ pub fn set_cursor(ctx: &egui::Context, id: egui::Id, char_index: usize) {
         .cursor
         .set_char_range(Some(egui::text::CCursorRange::one(cursor)));
     state.store(ctx, id);
+}
+
+#[cfg(test)]
+mod style_tests {
+    use super::*;
+
+    #[test]
+    fn greys_the_reply_prefix_and_marks_overflow() {
+        let spans = color_spans("@bob hi", Some("@bob"), MessageOverflow::Highlight);
+        assert_eq!(spans, [(0..5, SpanKind::ReplyPrefix)]);
+        // Only a prefix followed by a space (or alone) counts.
+        assert!(color_spans("@bobby hi", Some("@bob"), MessageOverflow::Highlight).is_empty());
+        let long = "a".repeat(TWITCH_MESSAGE_LIMIT + 3);
+        assert_eq!(
+            color_spans(&long, None, MessageOverflow::Highlight),
+            [(
+                TWITCH_MESSAGE_LIMIT..TWITCH_MESSAGE_LIMIT + 3,
+                SpanKind::Overflow
+            )]
+        );
+        assert!(color_spans(&long, None, MessageOverflow::Allow).is_empty());
+    }
 }

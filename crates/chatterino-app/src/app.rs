@@ -2714,6 +2714,12 @@ impl ChatterinoApp {
         );
         let input_id = input_ui.make_persistent_id(("split-input-text", id));
         let input = self.inputs.entry(id).or_default();
+        input.style = crate::split_input::InputStyle {
+            show_length: self.settings.get(&keys::SHOW_MESSAGE_LENGTH),
+            show_send_button: self.settings.get(&keys::SHOW_SEND_BUTTON),
+            overflow: self.settings.get(&keys::MESSAGE_OVERFLOW),
+            reply_prefix: rgba(self.theme.messages.text_colors.chat_placeholder),
+        };
         let completion = self.state.channel(&name).map(|channel| CompletionInput {
             channel,
             commands: &self.command_items,
@@ -2788,6 +2794,11 @@ impl ChatterinoApp {
             let filter: Option<crate::chat_view::MessageFilter<'_>> =
                 (!split.filters.is_empty()).then_some((&include, generation));
             self.chat_view.multi = merged.map(|m| m.indicator);
+            self.chat_view.reply_target = self
+                .inputs
+                .get(&id)
+                .and_then(SplitInput::reply_target)
+                .map(|r| r.id.to_string());
             let chat_actions = self.chat_view.show(
                 &mut chat_ui,
                 id,
