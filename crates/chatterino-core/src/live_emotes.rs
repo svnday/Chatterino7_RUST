@@ -141,6 +141,7 @@ impl Channel {
         self.next_seq += 1;
         self.live.last_update.seq = Some(replacement.seq);
         self.messages[index] = replacement;
+        self.structure_changed();
         true
     }
 
