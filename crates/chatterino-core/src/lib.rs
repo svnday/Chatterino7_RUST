@@ -411,6 +411,22 @@ impl Channel {
         self.limit
     }
 
+    /// Changes how many messages the channel keeps (the scrollback
+    /// setting); the oldest ones past a smaller limit are dropped.
+    pub fn set_limit(&mut self, limit: usize) {
+        let limit = limit.max(1);
+        if limit == self.limit {
+            return;
+        }
+        self.limit = limit;
+        while self.messages.len() > limit {
+            if let Some(removed) = self.messages.pop_front() {
+                self.log.popped += 1;
+                self.message_removed_from_start(&removed);
+            }
+        }
+    }
+
     /// How the message list changed; see [`MessageLog`].
     pub fn message_log(&self) -> MessageLog {
         self.log
@@ -796,6 +812,8 @@ pub struct ChatState {
     /// `findAllUsernames`, copied to every channel.
     find_all_usernames: bool,
     stack_bits: bool,
+    /// `/misc/scrollback/splitLimit`: messages each opened channel keeps.
+    scrollback_limit: usize,
     /// Chat logging; every channel shares it.
     logger: Option<logging::SharedLogger>,
     /// The logged-in login, `None` when anonymous.
@@ -828,6 +846,7 @@ impl Default for ChatState {
             inline_whispers: true,
             find_all_usernames: false,
             stack_bits: false,
+            scrollback_limit: DEFAULT_MESSAGE_LIMIT,
             logger: None,
             login: None,
             highlight_settings: HighlightSettings::default(),
@@ -914,6 +933,14 @@ impl ChatState {
         }
     }
 
+    /// `scrollbackSplitLimit`, for every channel, now and later.
+    pub fn set_scrollback_limit(&mut self, limit: usize) {
+        self.scrollback_limit = limit.max(1);
+        for channel in &mut self.channels {
+            channel.set_limit(self.scrollback_limit);
+        }
+    }
+
     /// Sets the global emotes for every channel, now and later.
     pub fn set_global_emotes(&mut self, emotes: EmoteSets) {
         for channel in &mut self.channels {
@@ -934,7 +961,7 @@ impl ChatState {
 
     /// Adds a channel if it isn't open yet. Returns its index.
     pub fn open(&mut self, name: &str) -> usize {
-        let mut channel = Channel::new(name);
+        let mut channel = Channel::with_limit(name, self.scrollback_limit);
         if name.starts_with('/') {
             // Special channels keep their slash.
             channel.name = name.to_lowercase();
@@ -1179,6 +1206,22 @@ mod tests {
 
     fn event(line: &str) -> TwitchEvent {
         TwitchEvent::from_irc(IrcMessage::parse(line).unwrap())
+    }
+
+    #[test]
+    fn scrollback_limit_applies_to_open_and_new_channels() {
+        let mut state = ChatState::default();
+        state.open("a");
+        for i in 0..10 {
+            state.channels[0].push(Message::system(&format!("m{i}")));
+        }
+        state.set_scrollback_limit(4);
+        assert_eq!(state.channels[0].messages.len(), 4);
+        assert_eq!(state.channels[0].limit(), 4);
+        let b = state.open("b");
+        assert_eq!(state.channels[b].limit(), 4);
+        state.set_scrollback_limit(0);
+        assert_eq!(state.channels[0].limit(), 1);
     }
 
     #[test]

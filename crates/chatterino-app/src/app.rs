@@ -2780,6 +2780,8 @@ impl ChatterinoApp {
         self.state
             .set_find_all_usernames(s.get(&keys::FIND_ALL_USERNAMES));
         self.state.set_stack_bits(s.get(&keys::STACK_BITS));
+        self.state
+            .set_scrollback_limit(s.get(&keys::SCROLLBACK_SPLIT_LIMIT).max(1) as usize);
         if let Ok(mut personal) = self.state.personal_emotes.write() {
             personal.set_enabled(s.get(&keys::ENABLE_SEVEN_TV_PERSONAL_EMOTES));
         }
