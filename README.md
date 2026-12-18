@@ -1,3 +1,5 @@
+<img src="resources/icon.png" alt="Chatterino Rust logo" width="96" align="right">
+
 # Chatterino Rust
 
 A Twitch chat client for Windows, rebuilt in Rust from
