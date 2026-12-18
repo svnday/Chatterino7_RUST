@@ -58,25 +58,91 @@ pub struct LoadedImage {
 
 impl LoadedImage {
     pub fn is_animated(&self) -> bool {
-        self.frames.len() > 1
+        self.frames.len() > 1 && !self.total.is_zero()
     }
 
-    /// The frame to show `time` seconds after start.
-    pub fn frame_at(&self, time: f64) -> TextureId {
-        if !self.is_animated() || self.total.is_zero() {
+    /// The frame to show `time` after the animation clock started.
+    fn frame_at(&self, time: Duration) -> TextureId {
+        if !self.is_animated() {
             return self.frames[0].0.id();
         }
-        let total = self.total.as_secs_f64();
-        let mut t = Duration::from_secs_f64(time.rem_euclid(total));
-        for (texture, delay) in &self.frames {
-            if t < *delay {
-                return texture.id();
-            }
-            t -= *delay;
-        }
-        self.frames[0].0.id()
+        let (index, _) = frame_position(self.frames.iter().map(|(_, d)| *d), self.total, time);
+        self.frames[index].0.id()
+    }
+
+    /// How long the frame shown at `time` stays up; `None` for a still.
+    fn until_next_frame(&self, time: Duration) -> Option<Duration> {
+        self.is_animated()
+            .then(|| frame_position(self.frames.iter().map(|(_, d)| *d), self.total, time).1)
     }
 }
+
+/// Which frame of a looping animation shows at `time`, and how long until
+/// the next one replaces it. `total` is the sum of `delays` and isn't zero.
+fn frame_position(
+    delays: impl Iterator<Item = Duration>,
+    total: Duration,
+    time: Duration,
+) -> (usize, Duration) {
+    let nanos = time.as_nanos() % total.as_nanos().max(1);
+    let mut t = Duration::from_nanos(nanos as u64);
+    for (index, delay) in delays.enumerate() {
+        if t < delay {
+            return (index, delay - t);
+        }
+        t -= delay;
+    }
+    (0, Duration::ZERO)
+}
+
+/// The animation clock for one pass of drawing, and when the earliest
+/// frame of the animated images drawn with it changes
+/// (`GIFTimer` + `WindowManager::repaintGifEmotes`, but waking only when a
+/// frame that's on screen is due).
+#[derive(Clone, Copy, Debug)]
+pub struct Animation {
+    time: Duration,
+    playing: bool,
+    wait: Option<Duration>,
+}
+
+impl Animation {
+    /// The texture to draw `image` with, noting when its next frame is due.
+    pub fn frame(&mut self, image: &LoadedImage) -> TextureId {
+        self.note(image);
+        image.frame_at(self.time)
+    }
+
+    /// [`Self::frame`] for an image that's drawn but can't be seen
+    /// (scrolled out of the clip rectangle): it wakes nothing.
+    pub fn frame_unseen(&self, image: &LoadedImage) -> TextureId {
+        image.frame_at(self.time)
+    }
+
+    fn note(&mut self, image: &LoadedImage) {
+        if self.playing
+            && let Some(wait) = image.until_next_frame(self.time)
+        {
+            self.wait = Some(self.wait.map_or(wait, |w| w.min(wait)));
+        }
+    }
+
+    /// Asks for a repaint when the next frame is due, and for none if no
+    /// animated image was drawn.
+    pub fn schedule(&self, ctx: &egui::Context) {
+        if let Some(wait) = self.wait {
+            // No more often than `GIFTimer` ticks, however many
+            // animations with frames out of step are on screen.
+            ctx.request_repaint_after(wait.max(MIN_WAKE));
+        }
+    }
+}
+
+/// The shortest wait before repainting for an animation. Each animated
+/// image asks for its own next frame, so without a floor a screen of
+/// emotes whose frames end at different times would repaint as fast as
+/// the display allows; the fixed 16 ms it replaces never did.
+pub(crate) const MIN_WAKE: Duration = Duration::from_millis(16);
 
 /// The first frame shrunk to a small grid of average colors, to color
 /// text with an image (egui can't clip an image to glyphs).
@@ -182,6 +248,13 @@ pub struct ImageStore {
     pub generation: u64,
     /// URLs whose images keep [`Samples`].
     sampled: std::collections::HashSet<String>,
+    /// `GIFTimer::position`: how long animations have played. It stands
+    /// still while they're off (`animateEmotes`) or the app isn't focused
+    /// (`animationsWhenFocused`), so they freeze on their current frame.
+    position: Duration,
+    playing: bool,
+    last_tick: Instant,
+    started: Instant,
 }
 
 impl ImageStore {
@@ -205,6 +278,45 @@ impl ImageStore {
             done_rx,
             generation: 0,
             sampled: std::collections::HashSet::new(),
+            position: Duration::ZERO,
+            playing: true,
+            last_tick: Instant::now(),
+            started: Instant::now(),
+        }
+    }
+
+    /// Whether animated images play (`GIFTimer`: `animateEmotes`, and with
+    /// `animationsWhenFocused` only while a window of ours is active).
+    pub fn set_playing(&mut self, playing: bool) {
+        self.tick(Instant::now());
+        self.playing = playing;
+    }
+
+    /// Moves the animation clock on by the time that passed, if playing.
+    fn tick(&mut self, now: Instant) {
+        if self.playing {
+            self.position += now.saturating_duration_since(self.last_tick);
+        }
+        self.last_tick = now;
+    }
+
+    /// The clock emotes and badges animate by this frame. Every copy of an
+    /// image drawn with it shows the same frame.
+    pub fn animation(&self) -> Animation {
+        Animation {
+            time: self.position,
+            playing: self.playing,
+            wait: None,
+        }
+    }
+
+    /// A clock that always runs, for images that play like a `QMovie`
+    /// whatever the emote animation settings say.
+    pub fn movie(&self) -> Animation {
+        Animation {
+            time: self.started.elapsed(),
+            playing: true,
+            wait: None,
         }
     }
 
@@ -253,6 +365,7 @@ impl ImageStore {
     /// Uploads images that finished decoding. Call once per frame.
     pub fn poll(&mut self) {
         let now = Instant::now();
+        self.tick(now);
         if now.duration_since(self.last_cleanup) >= CLEANUP_INTERVAL {
             self.last_cleanup = now;
             self.free_old(now);
@@ -263,40 +376,68 @@ impl ImageStore {
                 continue;
             }
             let entry = match decoded {
-                Some(decoded) => {
-                    let samples = self
-                        .sampled
-                        .contains(&url)
-                        .then(|| decoded.frames.first().map(|(f, _)| Samples::of(f)))
-                        .flatten();
-                    let frames: Vec<_> = decoded
-                        .frames
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, (pixels, delay))| {
-                            let texture = self.ctx.load_texture(
-                                format!("{url}#{i}"),
-                                pixels,
-                                TextureOptions::LINEAR,
-                            );
-                            (texture, delay)
-                        })
-                        .collect();
-                    let total = frames.iter().map(|(_, d)| *d).sum();
-                    Entry::Ready(
-                        LoadedImage {
-                            size: decoded.size,
-                            samples,
-                            frames,
-                            total,
-                        },
-                        Instant::now(),
-                    )
-                }
+                Some(decoded) => self.upload(&url, decoded),
                 None => Entry::Failed,
             };
             self.entries.insert(url, entry);
             self.generation += 1;
+        }
+    }
+
+    /// Uploads a decoded image's frames as textures.
+    fn upload(&self, url: &str, decoded: Decoded) -> Entry {
+        let samples = self
+            .sampled
+            .contains(url)
+            .then(|| decoded.frames.first().map(|(f, _)| Samples::of(f)))
+            .flatten();
+        let frames: Vec<_> = decoded
+            .frames
+            .into_iter()
+            .enumerate()
+            .map(|(i, (pixels, delay))| {
+                let texture =
+                    self.ctx
+                        .load_texture(format!("{url}#{i}"), pixels, TextureOptions::LINEAR);
+                (texture, delay)
+            })
+            .collect();
+        let total = frames.iter().map(|(_, d)| *d).sum();
+        Entry::Ready(
+            LoadedImage {
+                size: decoded.size,
+                samples,
+                frames,
+                total,
+            },
+            Instant::now(),
+        )
+    }
+
+    /// Test support: an image at `url` with one 28x28 frame per delay,
+    /// without a download.
+    #[cfg(test)]
+    pub fn insert_for_test(&mut self, url: &str, delays: &[Duration]) {
+        let frames = delays
+            .iter()
+            .map(|d| (ColorImage::filled([28, 28], egui::Color32::WHITE), *d))
+            .collect();
+        let entry = self.upload(
+            url,
+            Decoded {
+                size: [28, 28],
+                frames,
+            },
+        );
+        self.entries.insert(url.to_owned(), entry);
+        self.generation += 1;
+    }
+
+    /// Test support: moves the animation clock on as if `by` had passed.
+    #[cfg(test)]
+    pub fn advance_for_test(&mut self, by: Duration) {
+        if self.playing {
+            self.position += by;
         }
     }
 
@@ -573,6 +714,19 @@ mod tests {
         assert_eq!(decoded.frames.len(), 2);
         assert_eq!(decoded.frames[0].1, Duration::from_millis(100));
         assert_eq!(decoded.frames[1].1, Duration::from_millis(50));
+    }
+
+    #[test]
+    fn frame_position_loops_and_reports_the_next_change() {
+        let ms = Duration::from_millis;
+        let delays = [ms(100), ms(50), ms(20)];
+        let at = |t| frame_position(delays.into_iter(), ms(170), ms(t));
+        assert_eq!(at(0), (0, ms(100)));
+        assert_eq!(at(99), (0, ms(1)));
+        assert_eq!(at(100), (1, ms(50)));
+        assert_eq!(at(160), (2, ms(10)));
+        assert_eq!(at(170), (0, ms(100)));
+        assert_eq!(at(170 * 1000 + 120), (1, ms(30)));
     }
 
     #[test]

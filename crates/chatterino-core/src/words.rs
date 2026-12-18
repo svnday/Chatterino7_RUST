@@ -404,7 +404,13 @@ fn add_text_with_emoji(
     scope: &Scope<'_>,
     mentions: Option<&MentionCtx<'_>>,
 ) {
-    for piece in crate::emoji::emojis().parse(word) {
+    let emojis = crate::emoji::emojis();
+    // Most words can't hold an emoji and stay whole.
+    if !word.is_empty() && !emojis.may_contain_emoji(word) {
+        add_text_or_emote(words, base, word, scope, mentions);
+        return;
+    }
+    for piece in emojis.parse(word) {
         match piece {
             crate::emoji::Piece::Text(text) => {
                 add_text_or_emote(words, base, text, scope, mentions)
@@ -436,7 +442,7 @@ fn add_text_or_emote(
     let Some(emote) = found else {
         // Links win over mentions, then channel links, as in
         // `addWordFromUserMessage`.
-        let word_is_link = Link::from_word(word).is_some();
+        let word_is_link = crate::links::parse(word).is_some();
         if !word_is_link
             && mentions.is_some_and(|ctx| ctx.channel_links)
             && let Some(link) = channel_link_word(base, word)
@@ -472,11 +478,17 @@ pub fn text_or_link(word: &str) -> Word {
 
 /// A link if `word` (a slice of `base`) has one, else a span of `base`.
 pub fn span_or_link(base: &str, word: &str) -> Word {
-    match (Link::from_word(word), span(base, word)) {
-        (Some(_), Some(Word::Span { start, end })) => Word::LinkSpan { start, end },
-        (Some(link), _) => Word::Link(Box::new(link)),
-        (None, Some(span)) => span,
-        (None, None) => Word::text(word),
+    match span(base, word) {
+        // A span only needs to know whether there's a link; the link
+        // itself is built when it's used.
+        Some(Word::Span { start, end }) if crate::links::parse(word).is_some() => {
+            Word::LinkSpan { start, end }
+        }
+        Some(span) => span,
+        None => match Link::from_word(word) {
+            Some(link) => Word::Link(Box::new(link)),
+            None => Word::text(word),
+        },
     }
 }
 
