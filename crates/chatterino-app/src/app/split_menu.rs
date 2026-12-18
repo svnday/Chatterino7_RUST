@@ -275,7 +275,7 @@ impl ChatterinoApp {
                     open_url(&split_menu::subscription_url(name));
                 }
             }
-            MenuAction::FollowedChannels => self.followed_channels.show_window(),
+            MenuAction::FollowedChannels => self.followed_channels.open(),
             MenuAction::Reconnect => self.reconnect(),
             // SplitHeader::reloadChannelEmotes
             MenuAction::ReloadChannelEmotes => {

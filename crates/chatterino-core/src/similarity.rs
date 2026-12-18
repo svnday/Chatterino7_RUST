@@ -93,7 +93,7 @@ fn in_messages<'a>(
         if (msg.time - prev.time).num_seconds() >= i64::from(options.max_delay) {
             break;
         }
-        if options.by_same_user && msg.sender_login != prev.sender_login {
+        if options.by_same_user && msg.sender.login != prev.sender.login {
             continue;
         }
         best = best.max(relative_similarity(&msg.text, &prev.text));
@@ -113,7 +113,7 @@ pub fn is_similar<'a>(
     if !options.enabled {
         return false;
     }
-    let is_myself = match (&msg.sender_login, me) {
+    let is_myself = match (&msg.sender.login, me) {
         (Some(login), Some(me)) => login.eq_ignore_ascii_case(me),
         _ => false,
     };
@@ -145,7 +145,7 @@ mod tests {
 
     fn chat(login: &str, text: &str, secs: i64) -> Message {
         let mut m = Message::system(text);
-        m.sender_login = Some(login.into());
+        m.set_sender_login(Some(login));
         m.time = Local::now() + Duration::seconds(secs);
         m
     }

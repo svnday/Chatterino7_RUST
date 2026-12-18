@@ -17,6 +17,7 @@ pub struct EmotePopup {
     tab: Tab,
     search: String,
     focus_search: bool,
+    window: crate::popup_viewport::DialogWindow,
 }
 
 impl Default for EmotePopup {
@@ -25,6 +26,7 @@ impl Default for EmotePopup {
             open: false,
             tab: Tab::Subs,
             search: String::new(),
+            window: Default::default(),
             focus_search: false,
         }
     }
@@ -43,6 +45,10 @@ impl EmotePopup {
         self.focus_search = true;
     }
 
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
     /// Draws the window. Returns the text of an emote to insert.
     pub fn show(
         &mut self,
@@ -55,15 +61,17 @@ impl EmotePopup {
         if !self.open {
             return None;
         }
-        let mut open = true;
         let mut click = None;
-        egui::Window::new(format!("Emotes in #{}", channel.name))
-            .id(id)
-            .open(&mut open)
-            .default_size([300.0, 500.0])
-            .resizable(true)
-            .collapsible(false)
-            .show(ctx, |ui| {
+        // A window of its own (`EmotePopup` is a `BasePopup`).
+        let mut window = std::mem::take(&mut self.window);
+        let shown = crate::popup_viewport::show(
+            ctx,
+            id,
+            &format!("Emotes in #{}", channel.name),
+            egui::vec2(300.0, 500.0),
+            egui::vec2(200.0, 200.0),
+            &mut window,
+            |ui| {
                 let search = ui.add(
                     egui::TextEdit::singleline(&mut self.search)
                         .hint_text("Search all emotes...")
@@ -71,9 +79,6 @@ impl EmotePopup {
                 );
                 if std::mem::take(&mut self.focus_search) {
                     search.request_focus();
-                }
-                if search.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    self.open = false;
                 }
                 let searching = !self.search.trim().is_empty();
                 if !searching {
@@ -102,8 +107,10 @@ impl EmotePopup {
                         }
                         animation.schedule(ui.ctx());
                     });
-            });
-        if !open {
+            },
+        );
+        self.window = window;
+        if shown.close() {
             self.open = false;
         }
         match click? {

@@ -184,12 +184,14 @@ fn compare(a: &Entry, b: &Entry, column: Column, now: i64) -> Ordering {
     }
 }
 
-/// Sorts by a column; equal values fall back to the channel name, in the
-/// same direction.
+/// Sorts by a column; equal values fall back to the channel name A->Z in
+/// both directions (the C++ tie-break flips with the order, and Qt's
+/// descending sort flips it back).
 pub fn sort(entries: &mut [Entry], column: Column, descending: bool, now: i64) {
     entries.sort_by(|a, b| {
-        let order = compare(a, b, column, now).then_with(|| compare(a, b, Column::Channel, now));
-        if descending { order.reverse() } else { order }
+        let order = compare(a, b, column, now);
+        let order = if descending { order.reverse() } else { order };
+        order.then_with(|| compare(a, b, Column::Channel, now))
     });
 }
 
@@ -298,8 +300,8 @@ mod tests {
     fn default_sort_is_viewers_descending_offline_last_by_name() {
         let mut entries = sample();
         sort(&mut entries, Column::Viewers, true, 0);
-        // Offline ties: name descending, as the C++ follows the sort order.
-        assert_eq!(names(&entries), ["Beta", "Alpha", "Gamma", "Delta"]);
+        // Offline ties stay A->Z in both directions, like the C++.
+        assert_eq!(names(&entries), ["Beta", "Alpha", "Delta", "Gamma"]);
         sort(&mut entries, Column::Viewers, false, 0);
         assert_eq!(names(&entries), ["Delta", "Gamma", "Alpha", "Beta"]);
     }

@@ -655,8 +655,7 @@ pub fn delete_one_message(app: &mut ChatterinoApp, ctx: &CommandContext) -> Stri
     }
     if let Some(channel) = app.state.channel(&ctx.channel) {
         let broadcasters = channel.messages.iter().any(|m| {
-            m.id.as_deref() == Some(message_id.as_str())
-                && m.sender_login.as_deref() == Some(channel.name.as_str())
+            m.has_id(&message_id) && m.sender.login.as_deref() == Some(channel.name.as_str())
         });
         if broadcasters && !channel.is_broadcaster() {
             app.add_system_message(

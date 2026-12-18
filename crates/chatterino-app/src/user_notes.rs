@@ -242,7 +242,7 @@ pub struct NotesDialog {
     selection: (usize, usize),
     cache: CommonMarkCache,
     focus: bool,
-    raise: bool,
+    window: crate::popup_viewport::DialogWindow,
 }
 
 /// What the dialog's user did this frame.
@@ -270,25 +270,24 @@ impl NotesDialog {
             selection: (end, end),
             cache: CommonMarkCache::default(),
             focus: true,
-            raise: true,
+            window: Default::default(),
         }
     }
 
     pub fn show(&mut self, ctx: &egui::Context, id: egui::Id) -> NotesResult {
         let mut result = NotesResult::Open;
-        let mut open = true;
         let edit_id = id.with("edit");
-        if self.raise {
-            // Opened from the card: show above it.
-            ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, id));
-            self.raise = false;
-        }
-        egui::Window::new(&self.title)
-            .id(id)
-            .open(&mut open)
-            .fixed_size([700.0, 420.0])
-            .collapsible(false)
-            .show(ctx, |ui| {
+        // A window of its own (`EditUserNotesDialog` is a `BasePopup`).
+        let mut window = std::mem::take(&mut self.window);
+        let title = self.title.clone();
+        let shown = crate::popup_viewport::show(
+            ctx,
+            id,
+            &title,
+            egui::vec2(700.0, 420.0),
+            egui::vec2(700.0, 420.0),
+            &mut window,
+            |ui| {
                 let mut action: Option<fn(&mut Edit)> = None;
                 ui.horizontal(|ui| {
                     let tools: [Tool; 6] = [
@@ -400,8 +399,10 @@ impl NotesDialog {
                         result = NotesResult::Save(self.text.clone());
                     }
                 });
-            });
-        if !open {
+            },
+        );
+        self.window = window;
+        if shown.close() {
             result = NotesResult::Cancel;
         }
         result

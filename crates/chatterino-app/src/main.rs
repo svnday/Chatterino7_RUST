@@ -27,6 +27,7 @@ mod fonts;
 mod image_uploader;
 mod images;
 mod link_info;
+mod popup_viewport;
 mod quick_switcher;
 mod reply_thread_popup;
 mod search_popup;
@@ -128,16 +129,21 @@ fn main() -> eframe::Result {
     )
 }
 
-/// The window and taskbar icon, `resources/icon.png`.
+/// The window and taskbar icon, `resources/icon.png`, decoded once.
 pub(crate) fn window_icon() -> std::sync::Arc<eframe::egui::IconData> {
-    let png = include_bytes!("../../../resources/icon.png");
-    let icon = image::load_from_memory_with_format(png, image::ImageFormat::Png)
-        .map(|i| i.into_rgba8())
-        .map(|i| eframe::egui::IconData {
-            width: i.width(),
-            height: i.height(),
-            rgba: i.into_raw(),
-        })
-        .unwrap_or_default();
-    std::sync::Arc::new(icon)
+    static ICON: std::sync::OnceLock<std::sync::Arc<eframe::egui::IconData>> =
+        std::sync::OnceLock::new();
+    ICON.get_or_init(|| {
+        let png = include_bytes!("../../../resources/icon.png");
+        let icon = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+            .map(|i| i.into_rgba8())
+            .map(|i| eframe::egui::IconData {
+                width: i.width(),
+                height: i.height(),
+                rgba: i.into_raw(),
+            })
+            .unwrap_or_default();
+        std::sync::Arc::new(icon)
+    })
+    .clone()
 }
