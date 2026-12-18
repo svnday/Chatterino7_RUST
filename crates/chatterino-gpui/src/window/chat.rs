@@ -10,6 +10,8 @@ use gpui::{
     prelude::*, px,
 };
 
+use chatterino_session::link_info;
+
 use super::{ChatWindow, split_channel_name};
 use crate::message::{ChatAction, OnAction, theme_color};
 
@@ -144,7 +146,9 @@ impl ChatWindow {
             return;
         }
         match action {
-            ChatAction::OpenLink(url) => open_url(&url),
+            // The unshortened address, when that is on and known.
+            ChatAction::OpenLink(url) => open_url(&link_info::open_url(&url)),
+            ChatAction::JumpToChannel(name) => self.jump_to_channel(&name, cx),
             ChatAction::Mention(user) => {
                 if let Some(entry) = self.inputs.get(&split) {
                     entry.input.update(cx, |input, cx| {
@@ -269,7 +273,7 @@ impl ChatWindow {
                                 return;
                             }
                             match &item {
-                                Item::OpenLink(url) => open_url(url),
+                                Item::OpenLink(url) => open_url(&link_info::open_url(url)),
                                 Item::Copy(text) => {
                                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                                 }

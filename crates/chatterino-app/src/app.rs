@@ -446,7 +446,7 @@ impl ChatterinoApp {
         );
         migrate_highlight_settings(&mut session.settings, cc.storage);
         let current_username = accounts::current_username(&session.settings);
-        crate::link_info::init(runtime.clone(), http.clone(), cc.egui_ctx.clone());
+        crate::link_info::init(runtime.clone(), http.clone(), repaint_handle(&cc.egui_ctx));
         crate::updates::init(
             runtime.clone(),
             http.clone(),

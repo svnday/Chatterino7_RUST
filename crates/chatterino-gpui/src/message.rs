@@ -15,8 +15,8 @@ use chatterino_core::threads::Reply;
 use chatterino_core::{HeaderKind, Message, MessageKind, Word};
 use chatterino_providers::badges::{BadgeSource, ExternalBadge};
 use chatterino_providers::{Emote, ImageSet};
-use chatterino_session::BadgeOptions;
 use chatterino_session::emotes::Badges;
+use chatterino_session::{BadgeOptions, link_info};
 use chatterino_settings::enums::{KeyboardModifier, UsernameRightClickBehavior};
 use gpui::{
     AnyElement, App, Bounds, Div, FontWeight, Modifiers, MouseButton, Pixels, Rgba, SharedString,
@@ -64,6 +64,9 @@ pub struct Style {
 pub enum ChatAction {
     /// `Link::Url`.
     OpenLink(String),
+    /// A `#channel` word: show that channel's split, or open it in a
+    /// new tab (`Link::JumpToChannel`).
+    JumpToChannel(String),
     /// Left click on a name or mention (`Link::UserInfo`).
     UserCard { login: String },
     /// Right click on a name: `@name` goes to the input.
@@ -134,10 +137,22 @@ pub type OnAction = Rc<dyn Fn(ChatAction, &mut Window, &mut App)>;
 /// its image.
 struct Tip {
     lines: Vec<(Option<Loaded>, SharedString)>,
+    /// A link's preview (`ChannelView::setLinkInfoTooltip`): wrapped
+    /// text under a thumbnail fitted to the "thumbnail size" setting.
+    link: bool,
 }
 
+/// The widest a link preview's text gets before it wraps.
+const LINK_TIP_WIDTH: f32 = 400.0;
+
 impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let options = link_info::options();
+        // `emotesTooltipPreview`: emote and badge images can be off, or
+        // shown only while Shift alone is held.
+        let held = window.modifiers();
+        let only_shift = held.shift && !held.control && !held.alt && !held.platform;
+        let images = self.link || options.show_thumbnail(only_shift);
         let mut tip = div()
             .flex()
             .flex_col()
@@ -150,10 +165,20 @@ impl Render for Tip {
             .bg(gpui::rgb(0x00_0000))
             .text_color(gpui::rgb(0xff_ffff))
             .text_size(px(13.0));
+        if self.link {
+            tip = tip.max_w(px(LINK_TIP_WIDTH));
+        }
         for (i, (image, text)) in self.lines.iter().enumerate() {
-            if let Some(loaded) = image {
-                // Up to three times its size in chat, as the 3x image.
-                let scale = (112.0 / loaded.size[1].max(1.0)).clamp(1.0, 3.0);
+            if let Some(loaded) = image.as_ref().filter(|_| images) {
+                let scale = if self.link {
+                    // Fitted into the thumbnail box, never enlarged.
+                    let side = options.thumbnail_size as f32;
+                    (side / loaded.size[0].max(loaded.size[1]).max(1.0)).min(1.0)
+                } else {
+                    // Up to three times its size in chat, as the 3x
+                    // image, times `emoteTooltipScale`.
+                    (112.0 / loaded.size[1].max(1.0)).clamp(1.0, 3.0) * options.scale
+                };
                 tip = tip.child(
                     img(loaded.image.clone())
                         .id(i)
@@ -162,7 +187,13 @@ impl Render for Tip {
                 );
             }
             for line in text.lines() {
-                tip = tip.child(SharedString::from(line.to_owned()));
+                let line = SharedString::from(line.to_owned());
+                tip = if self.link {
+                    // Long previews wrap.
+                    tip.child(div().max_w(px(LINK_TIP_WIDTH - 16.0)).child(line))
+                } else {
+                    tip.child(line)
+                };
             }
         }
         tip
@@ -176,6 +207,22 @@ pub fn tooltip(
     move |_, cx| {
         cx.new(|_| Tip {
             lines: lines.clone(),
+            link: false,
+        })
+        .into()
+    }
+}
+
+/// A link's preview: its thumbnail, if any, over what the link resolver
+/// said about it.
+fn link_tooltip(
+    thumbnail: Option<Loaded>,
+    text: SharedString,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    move |_, cx| {
+        cx.new(|_| Tip {
+            lines: vec![(thumbnail.clone(), text.clone())],
+            link: true,
         })
         .into()
     }
@@ -457,7 +504,14 @@ impl Row<'_, '_> {
                 *hit.borrow_mut() = Some(url.clone());
             });
         }
-        word.on_click(move |_, window, cx| on(action.clone(), window, cx))
+        // `linksDoubleClickOnly`: only a double click opens links
+        // (`ChannelView::mouseDoubleClickEvent`).
+        let double = link_info::options().double_click_only;
+        word.on_click(move |event, window, cx| {
+            if !double || event.click_count() >= 2 {
+                on(action.clone(), window, cx);
+            }
+        })
     }
 
     /// A right click on the sender's name
@@ -527,7 +581,26 @@ impl Row<'_, '_> {
             return;
         }
         let word = self.word_div(text, color, bold);
-        let word = self.clickable(word, action, None);
+        // Every link shown asks the resolver about itself
+        // (`MessageBuilder::addLink`); the answer shows on hover.
+        let info = match &action {
+            ChatAction::OpenLink(url) => link_info::lookup(url),
+            _ => None,
+        };
+        let mut word = self.clickable(word, action, None);
+        // An empty tooltip hides it.
+        if let Some(info) = info.filter(|info| !info.tooltip.is_empty()) {
+            let options = link_info::options();
+            // Streamer mode shows no thumbnails.
+            let thumbnail = info
+                .thumbnail
+                .filter(|_| options.thumbnail_size > 0 && !options.hide_thumbnails)
+                .and_then(|url| match self.assets.images.get(&url) {
+                    Lookup::Ready(loaded) => Some(loaded),
+                    Lookup::Loading | Lookup::Failed => None,
+                });
+            word = word.tooltip(link_tooltip(thumbnail, info.tooltip.into()));
+        }
         self.push_any(word.into_any_element());
     }
 
@@ -686,8 +759,8 @@ impl Row<'_, '_> {
                 }
             }
             Word::ChannelLink { .. } => {
-                if let Some((text, _)) = word.channel_link(text) {
-                    self.text(text, link_color);
+                if let Some((text, name)) = word.channel_link(text) {
+                    self.link(text, link_color, false, ChatAction::JumpToChannel(name));
                 }
             }
             Word::Emote { emote, layers, .. } => {

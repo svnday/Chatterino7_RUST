@@ -16,8 +16,9 @@ use chatterino_settings::{
     enums::{EmoteTooltipScale, ThumbnailPreviewMode},
     keys,
 };
-use eframe::egui;
 use tokio::runtime::Handle;
+
+use crate::Repaint;
 
 /// How long a failed lookup is kept before asking again.
 const RETRY_AFTER: Duration = Duration::from_secs(60);
@@ -158,18 +159,18 @@ pub fn options() -> TooltipOptions {
 struct Resolver {
     runtime: Handle,
     client: reqwest::Client,
-    ctx: egui::Context,
+    repaint: Repaint,
     links: Mutex<HashMap<String, (LinkInfo, Instant)>>,
 }
 
 static RESOLVER: OnceLock<Arc<Resolver>> = OnceLock::new();
 
 /// Starts the resolver; without it links show no previews.
-pub fn init(runtime: Handle, client: reqwest::Client, ctx: egui::Context) {
+pub fn init(runtime: Handle, client: reqwest::Client, repaint: Repaint) {
     let _ = RESOLVER.set(Arc::new(Resolver {
         runtime,
         client,
-        ctx,
+        repaint,
         links: Mutex::new(HashMap::new()),
     }));
 }
@@ -339,7 +340,7 @@ pub fn lookup(url: &str) -> Option<LinkInfo> {
         if let Ok(mut links) = resolver.links.lock() {
             links.insert(url, (result, Instant::now()));
         }
-        resolver.ctx.request_repaint();
+        resolver.repaint.request_repaint();
     });
     Some(info)
 }

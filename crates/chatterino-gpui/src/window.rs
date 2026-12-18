@@ -169,6 +169,7 @@ impl ChatWindow {
             chatterino_session::disk_cache(&runtime),
             repaint.clone(),
         );
+        chatterino_session::link_info::init(runtime.clone(), http.clone(), repaint.clone());
         let session = Session::new(runtime, repaint, http, extra_channels, &Legacy::default());
         // Background work asks to draw through `repaint`; catch up here,
         // on the UI thread.
@@ -281,6 +282,9 @@ impl ChatWindow {
         self.style.header_timestamps = s.get(&keys::SHOW_HEADER_TIMESTAMPS);
         self.style.badges = chatterino_session::BadgeOptions::from_settings(s);
         self.style.reply_context = !s.get(&keys::HIDE_REPLY_CONTEXT);
+        chatterino_session::link_info::set_options(
+            chatterino_session::link_info::TooltipOptions::from_settings(s),
+        );
         self.style.name_right_click = crate::message::NameRightClick {
             plain: s.get(&keys::USERNAME_RIGHT_CLICK_BEHAVIOR),
             modified: s.get(&keys::USERNAME_RIGHT_CLICK_MODIFIER_BEHAVIOR),
