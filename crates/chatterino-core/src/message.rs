@@ -106,12 +106,14 @@ impl Message {
         channel_emotes: &EmoteSets,
         global_emotes: &EmoteSets,
     ) -> Self {
-        Self::from_chat_with(m, channel_emotes, global_emotes, None)
+        Self::from_chat_with(m, &[], channel_emotes, global_emotes, None)
     }
 
-    /// [`Self::from_chat`] with `@name` mentions colored.
+    /// [`Self::from_chat`] with the sender's 7TV personal emotes and
+    /// `@name` mentions colored.
     pub fn from_chat_with(
         m: &ChatMessage,
+        personal_emotes: &[std::sync::Arc<chatterino_providers::EmoteMap>],
         channel_emotes: &EmoteSets,
         global_emotes: &EmoteSets,
         mentions: Option<&words::MentionCtx<'_>>,
@@ -138,8 +140,14 @@ impl Message {
             external_badges: Box::default(),
             emotes: m.emotes.clone().into(),
             words: {
-                let mut words =
-                    words::split_with(&m.text, &m.emotes, channel_emotes, global_emotes, mentions);
+                let mut words = words::split_with(
+                    &m.text,
+                    &m.emotes,
+                    personal_emotes,
+                    channel_emotes,
+                    global_emotes,
+                    mentions,
+                );
                 words.shrink_to_fit();
                 words
             },

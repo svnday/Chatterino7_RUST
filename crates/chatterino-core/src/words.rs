@@ -180,6 +180,13 @@ impl EmoteSets {
     }
 }
 
+/// Where a message's words look for third-party emotes (`parseEmote`).
+struct Scope<'a> {
+    personal: &'a [Arc<EmoteMap>],
+    channel: &'a EmoteSets,
+    global: &'a EmoteSets,
+}
+
 /// Channel emotes win over global ones (`parseEmote`).
 pub fn find_emote<'a>(
     name: &str,
@@ -243,17 +250,24 @@ pub fn split(
     channel: &EmoteSets,
     global: &EmoteSets,
 ) -> Vec<Word> {
-    split_with(text, twitch_emotes, channel, global, None)
+    split_with(text, twitch_emotes, &[], channel, global, None)
 }
 
-/// [`split`], also finding user mentions.
+/// [`split`], also finding the sender's 7TV personal emotes (which win
+/// over every other third-party emote) and user mentions.
 pub fn split_with(
     text: &str,
     twitch_emotes: &[EmoteRange],
+    personal: &[Arc<EmoteMap>],
     channel: &EmoteSets,
     global: &EmoteSets,
     mentions: Option<&MentionCtx<'_>>,
 ) -> Vec<Word> {
+    let scope = Scope {
+        personal,
+        channel,
+        global,
+    };
     let mut words: Vec<Word> = Vec::new();
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let byte_at = |i: usize| chars.get(i).map_or(text.len(), |(b, _)| *b);
@@ -275,8 +289,7 @@ pub fn split_with(
             words,
             text,
             &text[byte_at(from)..byte_at(to)],
-            channel,
-            global,
+            &scope,
             mentions,
         );
     };
@@ -313,7 +326,7 @@ pub fn split_with(
 
 /// Joins plain words separated by one space into one [`Word::Span`], so a
 /// message of plain words takes a few entries instead of one per word.
-fn merge_spans(text: &str, words: Vec<Word>) -> Vec<Word> {
+pub(crate) fn merge_spans(text: &str, words: Vec<Word>) -> Vec<Word> {
     let mut out: Vec<Word> = Vec::with_capacity(words.len());
     for word in words {
         if let (
@@ -340,14 +353,13 @@ fn add_text_with_emoji(
     words: &mut Vec<Word>,
     base: &str,
     word: &str,
-    channel: &EmoteSets,
-    global: &EmoteSets,
+    scope: &Scope<'_>,
     mentions: Option<&MentionCtx<'_>>,
 ) {
     for piece in crate::emoji::emojis().parse(word) {
         match piece {
             crate::emoji::Piece::Text(text) => {
-                add_text_or_emote(words, base, text, channel, global, mentions)
+                add_text_or_emote(words, base, text, scope, mentions)
             }
             crate::emoji::Piece::Emoji(emote) => words.push(Word::Emote {
                 emote,
@@ -365,11 +377,12 @@ fn add_text_or_emote(
     words: &mut Vec<Word>,
     base: &str,
     word: &str,
-    channel: &EmoteSets,
-    global: &EmoteSets,
+    scope: &Scope<'_>,
     mentions: Option<&MentionCtx<'_>>,
 ) {
-    let Some(emote) = find_emote(word, channel, global) else {
+    let found = crate::personal_emotes::find(scope.personal, word)
+        .or_else(|| find_emote(word, scope.channel, scope.global));
+    let Some(emote) = found else {
         // Links win over mentions, as in `addWordFromUserMessage`.
         let word_is_link = Link::from_word(word).is_some();
         if word_is_link || !mentions.is_some_and(|ctx| mention_words(base, word, ctx, words)) {
@@ -409,6 +422,10 @@ pub fn span_or_link(base: &str, word: &str) -> Word {
 }
 
 /// `part` as a [`Word::Span`] of `base`, if it is a slice of it.
+pub(crate) fn span_of(base: &str, part: &str) -> Option<Word> {
+    span(base, part)
+}
+
 fn span(base: &str, part: &str) -> Option<Word> {
     let start = (part.as_ptr() as usize).checked_sub(base.as_ptr() as usize)?;
     let end = start + part.len();
@@ -609,7 +626,14 @@ mod tests {
             chatters: &chatters,
             find_all,
         };
-        let words = split_with("hi @Bob, @nobody! x", &[], &sets, &sets, Some(&ctx(false)));
+        let words = split_with(
+            "hi @Bob, @nobody! x",
+            &[],
+            &[],
+            &sets,
+            &sets,
+            Some(&ctx(false)),
+        );
         let mentions: Vec<_> = words
             .iter()
             .filter_map(|w| match w {
@@ -627,9 +651,9 @@ mod tests {
             ]
         );
         // Without `findAllUsernames`, plain names stay text.
-        let words = split_with("alice, hi", &[], &sets, &sets, Some(&ctx(false)));
+        let words = split_with("alice, hi", &[], &[], &sets, &sets, Some(&ctx(false)));
         assert!(words.iter().all(|w| !matches!(w, Word::Mention(_))));
-        let words = split_with("alice, bob", &[], &sets, &sets, Some(&ctx(true)));
+        let words = split_with("alice, bob", &[], &[], &sets, &sets, Some(&ctx(true)));
         let found: Vec<_> = words
             .iter()
             .filter_map(|w| match w {
@@ -639,7 +663,7 @@ mod tests {
             .collect();
         assert_eq!(found, ["alice"]);
         // Links stay links, a lone "@" stays text.
-        let words = split_with("@ @@x", &[], &sets, &sets, Some(&ctx(false)));
+        let words = split_with("@ @@x", &[], &[], &sets, &sets, Some(&ctx(false)));
         assert!(words.iter().all(|w| !matches!(w, Word::Mention(_))));
     }
 }

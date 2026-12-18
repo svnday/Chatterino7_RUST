@@ -86,6 +86,13 @@ enum Update {
         for_user: String,
         user: Option<seventv_emotes::OwnUser>,
     },
+    /// Our own personal emote set (`loadSeventvUserID`'s
+    /// `loadPersonalEmotes`).
+    OwnPersonalEmotes {
+        for_user: String,
+        emote_set_id: String,
+        emotes: EmoteMap,
+    },
     /// 7TV took our presence in this room (`updateTwitchPresence`'s
     /// success callback).
     SeventvPresenceSent {
@@ -127,6 +134,9 @@ pub struct TwitchServices {
     /// Our 7TV user (`TwitchAccount::seventvUserID_`); `None` until loaded,
     /// when anonymous, or without a 7TV account.
     seventv_me: Option<seventv_emotes::OwnUser>,
+    /// `lastPersonalEmoteAssignment_`: a personal set assigned while still
+    /// empty, and the login it was assigned to, waiting for its emotes.
+    pending_personal_set: Option<(String, String)>,
     /// `nextBttvActivity_` per room ID.
     next_bttv_activity: HashMap<String, Instant>,
     /// `nextSeventvActivity_` per room ID.
@@ -186,6 +196,7 @@ impl TwitchServices {
             user_id: String::new(),
             login: String::new(),
             seventv_me: None,
+            pending_personal_set: None,
             next_bttv_activity: HashMap::new(),
             next_seventv_activity: HashMap::new(),
             eventsub,
@@ -220,8 +231,28 @@ impl TwitchServices {
                     None
                 }
             };
-            let _ = tx.send(Update::OwnSeventvUser { for_user, user });
+            let personal_set = user.as_ref().and_then(|u| u.personal_emote_set_id.clone());
+            let _ = tx.send(Update::OwnSeventvUser {
+                for_user: for_user.clone(),
+                user,
+            });
             ctx.request_repaint();
+            let Some(emote_set_id) = personal_set else {
+                return;
+            };
+            match seventv_emotes::fetch_emote_set(&http, &emote_set_id).await {
+                Ok((emotes, _)) => {
+                    let _ = tx.send(Update::OwnPersonalEmotes {
+                        for_user,
+                        emote_set_id,
+                        emotes,
+                    });
+                    ctx.request_repaint();
+                }
+                Err(err) => {
+                    tracing::debug!(%err, emote_set_id, "Failed to fetch personal emote-set");
+                }
+            }
         });
     }
 
@@ -469,6 +500,9 @@ impl TwitchServices {
     /// Runs timers and applies finished work. Call once per frame.
     pub fn poll(&mut self, state: &mut ChatState, moderation: &ModerationOptions) {
         self.refresh_eventsub(state);
+        if let Ok(mut personal) = state.personal_emotes.write() {
+            personal.set_own_user(&self.user_id);
+        }
         self.moderation = *moderation;
         let now = Instant::now();
         // Forget channels that were closed.
@@ -532,6 +566,15 @@ impl TwitchServices {
             Update::OwnSeventvUser { for_user, user } => {
                 if for_user == self.user_id {
                     self.seventv_me = user;
+                }
+            }
+            Update::OwnPersonalEmotes {
+                for_user,
+                emote_set_id,
+                emotes,
+            } => {
+                if let Ok(mut personal) = state.personal_emotes.write() {
+                    personal.add_set_for_user(&emote_set_id, emotes, &for_user);
                 }
             }
             Update::SeventvPresenceSent { room_id } => {
@@ -686,6 +729,9 @@ impl TwitchServices {
     /// `TwitchIrcServer::initEventAPIs`, 7TV part: emote set events go to
     /// every channel using that set.
     fn apply_seventv(&mut self, state: &mut ChatState, event: seventv::Event) {
+        if self.apply_personal_seventv(state, &event) {
+            return;
+        }
         let now = Local::now();
         let channels_with_set = |set: &str| -> Vec<String> {
             self.seventv_channels
@@ -809,12 +855,119 @@ impl TwitchServices {
                     badges.seventv.clear(&ref_id, &user_id);
                 }
             }
-            // Paints and personal emote sets come with later work.
+            // Paints come with later work; personal emote sets are
+            // handled by apply_personal_seventv.
             seventv::Event::CosmeticCreated { .. }
             | seventv::Event::EntitlementCreated { .. }
-            | seventv::Event::EntitlementDeleted { .. } => {}
+            | seventv::Event::EntitlementDeleted { .. }
+            | seventv::Event::EmoteSetCreated { .. }
+            | seventv::Event::EmoteSetUpdated { .. } => {}
         }
     }
+
+    /// The personal emote parts of `TwitchIrcServer::initEventAPIs` and
+    /// `eventapi::Client` (`onEmoteSetCreate`, the `EmoteSet` entitlement,
+    /// the flush at the end of `onEmoteSetUpdate`). Returns `true` if the
+    /// event was about a personal set.
+    fn apply_personal_seventv(&mut self, state: &mut ChatState, event: &seventv::Event) -> bool {
+        let shared = state.personal_emotes.clone();
+        let Ok(mut personal) = shared.write() else {
+            return false;
+        };
+        match event {
+            seventv::Event::EmoteSetCreated {
+                emote_set_id,
+                personal_or_commercial: true,
+            } => {
+                personal.create_set(emote_set_id);
+                true
+            }
+            seventv::Event::EntitlementCreated {
+                kind: seventv::CosmeticKind::EmoteSet,
+                ref_id,
+                user_id,
+                user_name,
+            } => {
+                let Some(set) = personal.assign(ref_id, user_id) else {
+                    return true;
+                };
+                drop(personal);
+                if set.is_empty() {
+                    // Wait for the set's emotes.
+                    self.pending_personal_set = Some((ref_id.clone(), user_name.clone()));
+                } else {
+                    self.pending_personal_set = None;
+                    state.upsert_personal_emotes(std::slice::from_ref(user_name), &set);
+                }
+                true
+            }
+            seventv::Event::EmoteSetUpdated { emote_set_id } => {
+                let set = personal.set(emote_set_id);
+                drop(personal);
+                if let Some((pending, login)) = self.pending_personal_set.take()
+                    && pending == *emote_set_id
+                    && let Some(set) = set
+                {
+                    state.upsert_personal_emotes(&[login], &set);
+                }
+                false
+            }
+            seventv::Event::EmoteAdded {
+                emote_set_id,
+                emote,
+                ..
+            } if personal.has_set(emote_set_id) => {
+                let parsed =
+                    seventv_emotes::parse_set_emote(emote, seventv_emotes::SetKind::Personal);
+                personal.update_set(emote_set_id, |set| {
+                    if let Some(emote) = parsed
+                        && !set.contains_key(&emote.name)
+                    {
+                        set.insert(emote.name.clone(), std::sync::Arc::new(emote));
+                    }
+                });
+                true
+            }
+            seventv::Event::EmoteUpdated {
+                emote_set_id,
+                emote_id,
+                old_emote_name,
+                emote_name,
+                ..
+            } if personal.has_set(emote_set_id) => {
+                personal.update_set(emote_set_id, |set| {
+                    if let Some(key) = find_emote_key(set, old_emote_name, emote_id) {
+                        let old = set.remove(&key).expect("key was found");
+                        let new = seventv_emotes::renamed(&old, emote_name);
+                        set.insert(new.name.clone(), std::sync::Arc::new(new));
+                    }
+                });
+                true
+            }
+            seventv::Event::EmoteRemoved {
+                emote_set_id,
+                emote_id,
+                emote_name,
+                ..
+            } if personal.has_set(emote_set_id) => {
+                personal.update_set(emote_set_id, |set| {
+                    if let Some(key) = find_emote_key(set, emote_name, emote_id) {
+                        set.remove(&key);
+                    }
+                });
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// `EmoteMap::findEmote`: by name if it has the ID, else by ID.
+fn find_emote_key(map: &EmoteMap, name: &str, id: &str) -> Option<String> {
+    if map.get(name).is_some_and(|e| e.id == id) {
+        return Some(name.to_owned());
+    }
+    map.iter().find(|(_, e)| e.id == id).map(|(k, _)| k.clone())
 }
 
 /// `wss://host/path` through `CHATTERINO_MIRROR` (as `ws://mirror/host/path`)
