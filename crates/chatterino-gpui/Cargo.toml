@@ -19,6 +19,7 @@ image.workspace = true
 reqwest.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+webbrowser.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 gpui_platform_windows.workspace = true

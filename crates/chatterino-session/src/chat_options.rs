@@ -147,3 +147,32 @@ pub fn completion_settings(settings: &Settings) -> chatterino_core::completion::
         mention_users_with_comma: settings.get(&keys::MENTION_USERS_WITH_COMMA),
     }
 }
+
+/// A Twitch badge's tooltip (`MessageBuilder::appendTwitchBadges`): cheer
+/// badges say their amount, subscriber badges their tier and months.
+pub fn badge_tooltip(
+    title: &str,
+    badge: &chatterino_twitch::Badge,
+    msg: &chatterino_core::Message,
+) -> String {
+    if badge.name == "bits" {
+        return format!("Twitch cheer {}", badge.version);
+    }
+    if badge.name == "subscriber"
+        && let Some(info) = msg.badge_info.iter().find(|b| b.name == badge.name)
+    {
+        // A 4-digit version is tier then months, e.g. 3054 = tier 3.
+        let tier = if badge.version.len() > 3 {
+            badge.version.chars().next().unwrap_or('1')
+        } else {
+            '1'
+        };
+        let tier = if tier == '1' {
+            String::new()
+        } else {
+            format!("Tier {tier}, ")
+        };
+        return format!("{title} ({tier}{} months)", info.version);
+    }
+    title.to_owned()
+}

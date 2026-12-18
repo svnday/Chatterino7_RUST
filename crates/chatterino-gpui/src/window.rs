@@ -1,5 +1,6 @@
 //! The main window: the tab bar, the selected tab's splits and their chat.
 
+mod chat;
 mod manage;
 mod typing;
 
@@ -26,7 +27,7 @@ use tokio::runtime::Handle;
 use self::manage::PromptKind;
 use crate::images::Images;
 use crate::input::{ChatInput, InputColors, InputEvent, Submit};
-use crate::message::{Assets, Style, message_row, theme_color};
+use crate::message::{Assets, OnAction, Style, message_row, theme_color};
 
 const TAB_BAR_HEIGHT: f32 = 28.0;
 const HEADER_HEIGHT: f32 = 26.0;
@@ -130,6 +131,8 @@ pub struct ChatWindow {
     images: Images,
     /// Each split's input, and what listens for its Enter.
     inputs: HashMap<SplitId, typing::SplitInput>,
+    /// The open right-click menu.
+    menu: Option<chat::Menu>,
     /// The shown tab changed: its first split's input takes the keys.
     focus_input: bool,
     /// The one-line question that is open, if any.
@@ -187,6 +190,7 @@ impl ChatWindow {
             login_warned: false,
             images,
             inputs: HashMap::new(),
+            menu: None,
             focus_input: true,
             prompt: None,
             focus_split: None,
@@ -264,6 +268,7 @@ impl ChatWindow {
         self.style.watch_streak_header = s.get(&keys::SHOW_WATCH_STREAK_HEADER);
         self.style.header_timestamps = s.get(&keys::SHOW_HEADER_TIMESTAMPS);
         self.style.badges = chatterino_session::BadgeOptions::from_settings(s);
+        self.style.reply_context = !s.get(&keys::HIDE_REPLY_CONTEXT);
         self.style.hide_moderated = s.get(&keys::HIDE_MODERATED);
         // `hideModerationActions || shouldHideModActions()`.
         self.style.hide_moderation_actions = s.get(&keys::HIDE_MODERATION_ACTIONS)
@@ -398,12 +403,19 @@ impl ChatWindow {
     }
 
     /// The message a split's list shows at `index`.
-    fn message_element(&mut self, split: SplitId, channel: &str, index: usize) -> AnyElement {
+    fn message_element(
+        &mut self,
+        split: SplitId,
+        channel: &str,
+        index: usize,
+        on_action: &OnAction,
+    ) -> AnyElement {
         let message = self.splits.get(&split).and_then(|view| {
             let channel = self.session.state.channel(channel)?;
             Some((view.index.seq(index), view.index.message(channel, index)?))
         });
         let mut assets = Assets {
+            on_action,
             images: &mut self.images,
             badges: &self.session.emotes.badges,
             channel,
@@ -608,12 +620,15 @@ impl ChatWindow {
             (Some(channel), Some(view)) => {
                 let this = cx.weak_entity();
                 let id = split.id;
+                let on_action = Self::on_action(id, cx);
                 div().flex_1().overflow_hidden().child(
                     list(view.list.clone(), move |index, _, cx| {
                         this.upgrade().map_or_else(
                             || div().into_any_element(),
                             |this| {
-                                this.update(cx, |this, _| this.message_element(id, &channel, index))
+                                this.update(cx, |this, _| {
+                                    this.message_element(id, &channel, index, &on_action)
+                                })
                             },
                         )
                     })
@@ -716,6 +731,7 @@ impl Render for ChatWindow {
             .child(self.tab_bar(cx))
             .child(body)
             .children(self.prompt_overlay(cx))
+            .children(self.menu_overlay(window, cx))
     }
 }
 

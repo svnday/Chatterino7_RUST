@@ -1,0 +1,227 @@
+//! What clicks in the chat do (`ChannelView::handleLinkClick`) and the
+//! right-click menu (`ChannelView::addContextMenuItems`).
+
+use std::rc::Rc;
+
+use chatterino_core::Message;
+use chatterino_core::layout::SplitId;
+use gpui::{
+    ClipboardItem, Context, Focusable, MouseButton, Pixels, Point, SharedString, Window, div,
+    prelude::*, px,
+};
+
+use super::{ChatWindow, split_channel_name};
+use crate::message::{ChatAction, OnAction, theme_color};
+
+/// The open right-click menu.
+pub(super) struct Menu {
+    at: Point<Pixels>,
+    items: Vec<(&'static str, Item)>,
+}
+
+#[derive(Clone)]
+enum Item {
+    OpenLink(String),
+    Copy(String),
+}
+
+/// "Copy message" (`CopyMode::OnlyTextAndEmotes`) or, with `full`,
+/// "Copy full message": the time and the name too.
+pub(super) fn copy_text(msg: &Message, full: bool) -> String {
+    let text = msg.text.trim();
+    if !full {
+        return text.to_owned();
+    }
+    let time = msg.time.format("%-H:%M");
+    let name = &msg.sender.display_name;
+    if name.is_empty() {
+        format!("{time} {text}")
+    } else if msg.is_action {
+        format!("{time} {name} {text}")
+    } else {
+        format!("{time} {name}: {text}")
+    }
+}
+
+/// `formatUserMention` with `mentionUsersWithComma`: `@user` joins the
+/// input's end, with a comma when it is the first word.
+pub(super) fn add_mention(input: &str, user: &str) -> String {
+    let mut text = input.to_owned();
+    let first_word = text.trim().is_empty();
+    if !text.is_empty() && !text.ends_with(' ') {
+        text.push(' ');
+    }
+    text.push('@');
+    text.push_str(user);
+    if first_word {
+        text.push(',');
+    }
+    text.push(' ');
+    text
+}
+
+impl ChatWindow {
+    /// Where the clicks in `split`'s messages go.
+    pub(super) fn on_action(split: SplitId, cx: &mut Context<Self>) -> OnAction {
+        let this = cx.weak_entity();
+        Rc::new(move |action, window, cx| {
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |this, cx| this.chat_action(split, action, window, cx));
+            }
+        })
+    }
+
+    fn split_message(&self, split: SplitId, seq: u64) -> Option<std::sync::Arc<Message>> {
+        let name = self
+            .session
+            .layout
+            .windows
+            .iter()
+            .flat_map(|window| &window.tabs)
+            .flat_map(|tab| tab.splits.splits())
+            .find(|s| s.id == split)
+            .and_then(split_channel_name)?;
+        let channel = self.session.state.channel(&name)?;
+        let view = self.splits.get(&split)?;
+        view.index.message(channel, view.index.find(seq)?)
+    }
+
+    fn chat_action(
+        &mut self,
+        split: SplitId,
+        action: ChatAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            ChatAction::OpenLink(url) => open_url(&url),
+            ChatAction::Mention(user) => {
+                if let Some(entry) = self.inputs.get(&split) {
+                    entry.input.update(cx, |input, cx| {
+                        let text = add_mention(input.text(), &user);
+                        input.set_text_and_cursor(&text, usize::MAX, cx);
+                    });
+                    window.focus(&entry.input.read(cx).focus_handle(cx), cx);
+                }
+            }
+            // The user card and the reply thread popup aren't ported.
+            ChatAction::UserCard { .. } | ChatAction::ViewThread { .. } => {}
+            ChatAction::Menu { seq, link } => {
+                let mut items = Vec::new();
+                if let Some(link) = link {
+                    items.push(("Open link", Item::OpenLink(link.clone())));
+                    items.push(("Copy link", Item::Copy(link)));
+                }
+                if let Some(msg) = self.split_message(split, seq) {
+                    items.push(("Copy message", Item::Copy(copy_text(&msg, false))));
+                    items.push(("Copy full message", Item::Copy(copy_text(&msg, true))));
+                }
+                if !items.is_empty() {
+                    self.menu = Some(Menu {
+                        at: window.mouse_position(),
+                        items,
+                    });
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    /// The open menu over everything else; a click anywhere closes it.
+    pub(super) fn menu_overlay(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let menu = self.menu.as_ref()?;
+        let splits = &self.theme.splits;
+        let hover = theme_color(splits.input.background);
+        let size = window.viewport_size();
+        let height = px(menu.items.len() as f32 * 24.0 + 8.0);
+        let width = px(170.0);
+        // Kept inside the window.
+        let x = menu.at.x.min(size.width - width).max(px(0.0));
+        let y = menu.at.y.min(size.height - height).max(px(0.0));
+        let mut panel = div()
+            .absolute()
+            .left(x)
+            .top(y)
+            .w(width)
+            .py(px(4.0))
+            .rounded(px(3.0))
+            .border_1()
+            .border_color(theme_color(splits.header.border))
+            .bg(theme_color(splits.header.background))
+            .text_size(px(12.0))
+            .text_color(theme_color(splits.header.text));
+        for (i, (label, item)) in menu.items.iter().enumerate() {
+            let item = item.clone();
+            panel = panel.child(
+                div()
+                    .id(("menu-item", i))
+                    .h(px(24.0))
+                    .px(px(10.0))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            match &item {
+                                Item::OpenLink(url) => open_url(url),
+                                Item::Copy(text) => {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                                }
+                            }
+                            this.menu = None;
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
+                    .child(SharedString::from(*label)),
+            );
+        }
+        let close = cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
+            this.menu = None;
+            cx.notify();
+        });
+        Some(
+            div()
+                .id("menu-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .on_any_mouse_down(close)
+                .child(panel),
+        )
+    }
+}
+
+fn open_url(url: &str) {
+    if let Err(err) = webbrowser::open(url) {
+        tracing::warn!("could not open {url}: {err}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mention_joins_the_end_of_the_input() {
+        assert_eq!(add_mention("", "forsen"), "@forsen, ");
+        assert_eq!(add_mention("hi", "forsen"), "hi @forsen ");
+        assert_eq!(add_mention("hi ", "forsen"), "hi @forsen ");
+    }
+
+    #[test]
+    fn full_copy_has_time_and_name() {
+        let mut msg = Message::system("hello there");
+        assert_eq!(copy_text(&msg, false), "hello there");
+        let full = copy_text(&msg, true);
+        assert!(full.ends_with(" hello there"), "{full}");
+        msg.set_display_name("Forsen");
+        assert!(copy_text(&msg, true).ends_with(" Forsen: hello there"));
+    }
+}
