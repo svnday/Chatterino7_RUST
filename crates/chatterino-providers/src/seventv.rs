@@ -427,25 +427,46 @@ pub async fn fetch_own_user(
     Ok(parse_own_user(&get_text(client, &url, |r| r).await?)?)
 }
 
-/// The user card's 7TV avatar (`UserInfoPopup::loadSevenTVAvatar`): the
-/// `user.avatar_url` as an `https:` URL, `None` when there is none.
-pub fn parse_avatar_url(json: &str) -> Result<Option<String>, serde_json::Error> {
+/// What the user card reads from a user's 7TV profile
+/// (`UserInfoPopup::loadSevenTVAvatar`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Profile {
+    /// The 7TV user ID (`seventvUserID_`), empty without a 7TV account.
+    pub id: String,
+    /// `user.avatar_url` as an `https:` URL, `None` when there is none.
+    pub avatar_url: Option<String>,
+}
+
+/// Reads a [`Profile`] from `GET /v3/users/twitch/{id}`.
+pub fn parse_profile(json: &str) -> Result<Profile, serde_json::Error> {
     let user: User = serde_json::from_str(json)?;
-    let url = user.user.map(|u| u.avatar_url).unwrap_or_default();
-    Ok(match url {
+    let (id, url) = user.user.map(|u| (u.id, u.avatar_url)).unwrap_or_default();
+    let avatar_url = match url {
         url if url.is_empty() => None,
         url if url.starts_with("https:") => Some(url),
         url => Some(format!("https:{url}")),
-    })
+    };
+    Ok(Profile { id, avatar_url })
 }
 
-/// `GET /v3/users/twitch/{id}`, for [`parse_avatar_url`].
-pub async fn fetch_avatar_url(
+/// The user card's 7TV avatar: [`parse_profile`]'s `avatar_url`.
+pub fn parse_avatar_url(json: &str) -> Result<Option<String>, serde_json::Error> {
+    Ok(parse_profile(json)?.avatar_url)
+}
+
+/// `GET /v3/users/twitch/{id}`, for [`parse_profile`].
+pub async fn fetch_profile(
     client: &reqwest::Client,
     twitch_user_id: &str,
-) -> Result<Option<String>, FetchError> {
+) -> Result<Profile, FetchError> {
     let url = format!("{USER_URL}{twitch_user_id}");
-    Ok(parse_avatar_url(&get_text(client, &url, |r| r).await?)?)
+    Ok(parse_profile(&get_text(client, &url, |r| r).await?)?)
+}
+
+/// A 7TV user's page (`SEVENTV_USER_PAGE`), for the user card's
+/// "7TV User" button.
+pub fn user_page(seventv_user_id: &str) -> String {
+    format!("https://7tv.app/users/{seventv_user_id}")
 }
 
 /// The body of `SeventvAPI::updatePresence` for a Twitch channel:
@@ -539,6 +560,8 @@ mod tests {
         );
         assert_eq!(parse_avatar_url(r#"{"user":{"id":"u"}}"#).unwrap(), None);
         assert_eq!(parse_avatar_url("{}").unwrap(), None);
+        assert_eq!(parse_profile(r#"{"user":{"id":"u"}}"#).unwrap().id, "u");
+        assert_eq!(parse_profile("{}").unwrap(), Profile::default());
     }
 
     fn files() -> &'static str {

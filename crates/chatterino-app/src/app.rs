@@ -1809,6 +1809,7 @@ impl ChatterinoApp {
     fn user_cards_ui(&mut self, ctx: &egui::Context) {
         let timeout_buttons = self.settings.get(&keys::TIMEOUT_BUTTONS);
         let blacklist = self.state.highlight_settings().blacklist.clone();
+        let logs_url = self.settings.get(&keys::LOGS_URL);
         let env = CardEnv {
             state: &self.state,
             my_login: self.account.as_ref().map(|a| a.login.as_str()),
@@ -1820,6 +1821,8 @@ impl ChatterinoApp {
             hide_notes: self.hide_user_notes(),
             show_pronouns: self.settings.get(&keys::SHOW_PRONOUNS),
             show_seventv_avatar: self.settings.get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
+            seventv_button: self.settings.get(&keys::STV_USERCARD_BUTTON),
+            logs_url: &logs_url,
         };
         let actions = self.user_cards.show(
             ctx,
@@ -2124,6 +2127,7 @@ impl ChatterinoApp {
     /// Opens a user card (`UserInfoPopup::setData`).
     pub(crate) fn open_user_card(&mut self, split: SplitId, user: &str, channel: &str) {
         let blacklist = self.state.highlight_settings().blacklist.clone();
+        let logs_url = self.settings.get(&keys::LOGS_URL);
         let env = CardEnv {
             state: &self.state,
             my_login: self.account.as_ref().map(|a| a.login.as_str()),
@@ -2135,6 +2139,8 @@ impl ChatterinoApp {
             hide_notes: false,
             show_pronouns: self.settings.get(&keys::SHOW_PRONOUNS),
             show_seventv_avatar: self.settings.get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
+            seventv_button: self.settings.get(&keys::STV_USERCARD_BUTTON),
+            logs_url: &logs_url,
         };
         self.user_cards.open(user, channel, split, &env);
     }

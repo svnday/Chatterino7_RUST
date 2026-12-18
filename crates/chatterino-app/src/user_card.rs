@@ -18,7 +18,7 @@ use chatterino_helix::User;
 use chatterino_providers::ivr::{self, Subage};
 use chatterino_providers::pronouns::Pronouns;
 use chatterino_providers::seventv;
-use chatterino_settings::TimeoutButton;
+use chatterino_settings::{TimeoutButton, keys};
 use chrono::{DateTime, Local, Utc};
 use eframe::egui::{self, Color32, RichText, vec2};
 use tokio::runtime::Handle;
@@ -81,6 +81,34 @@ pub struct CardEnv<'a> {
     pub show_pronouns: bool,
     /// `/misc/displaySevenTVAnimatedProfile`
     pub show_seventv_avatar: bool,
+    /// Technorino `/misc/stvUsercardButton`: the "7TV User" button.
+    pub seventv_button: bool,
+    /// `/misc/logsUrl`, for the Logs button (see [`logs_url`]).
+    pub logs_url: &'a str,
+}
+
+/// The logs page for `user` in `channel` (Technorino's Logs button and
+/// `/logs`), from the `/misc/logsUrl` template with `{channel}` and
+/// `{user}`; an empty template means [`keys::DEFAULT_LOGS_URL`].
+pub fn logs_url(template: &str, channel: &str, user: &str) -> String {
+    let template = if template.trim().is_empty() {
+        keys::DEFAULT_LOGS_URL
+    } else {
+        template.trim()
+    };
+    let encode = |s: &str| {
+        s.bytes()
+            .map(|b| match b {
+                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'-' | b'.' => {
+                    (b as char).to_string()
+                }
+                _ => format!("%{b:02X}"),
+            })
+            .collect::<String>()
+    };
+    template
+        .replace("{channel}", &encode(channel))
+        .replace("{user}", &encode(user))
 }
 
 enum Loaded {
@@ -97,6 +125,10 @@ enum Loaded {
     Pronouns(Option<String>),
     /// `loadSevenTVAvatar`.
     SeventvAvatar(String),
+    /// The user's 7TV ID, from the same request (Technorino).
+    SeventvId(String),
+    /// Technorino's roles line (IVR), e.g. `"Partner "`.
+    Roles(String),
 }
 
 struct Card {
@@ -117,6 +149,10 @@ struct Card {
     /// shown first and `show_twitch_avatar` switches back.
     seventv_avatar: Option<String>,
     show_twitch_avatar: bool,
+    /// `seventvUserID_`: shows the "7TV User" button.
+    seventv_user_id: Option<String>,
+    /// Technorino's roles line (`rolesLabel`).
+    roles: Option<String>,
     followers: String,
     created: String,
     created_tooltip: Option<String>,
@@ -201,6 +237,8 @@ impl UserCards {
             id_label: (String::new(), String::new()),
             avatar: None,
             seventv_avatar: None,
+            seventv_user_id: None,
+            roles: None,
             show_twitch_avatar: false,
             followers: "Followers: ".to_owned(),
             created: "Created: ".to_owned(),
@@ -271,17 +309,36 @@ impl UserCards {
             };
             send(Loaded::User(Some(user.clone())));
 
-            let avatar = if seventv_avatar {
-                seventv::fetch_avatar_url(&http, &user.id).await
-            } else {
-                Ok(None)
-            };
-            match avatar {
-                Ok(Some(url)) if url != user.profile_image_url => {
-                    send(Loaded::SeventvAvatar(url));
+            if seventv_avatar {
+                match seventv::fetch_profile(&http, &user.id).await {
+                    Ok(profile) => {
+                        if !profile.id.is_empty() {
+                            send(Loaded::SeventvId(profile.id));
+                        }
+                        if let Some(url) = profile.avatar_url
+                            && url != user.profile_image_url
+                        {
+                            send(Loaded::SeventvAvatar(url));
+                        }
+                    }
+                    Err(err) => tracing::warn!("Error fetching 7TV profile picture: {err:?}"),
                 }
-                Ok(_) => {}
-                Err(err) => tracing::warn!("Error fetching 7TV profile picture: {err:?}"),
+            }
+
+            // Technorino: the roles line, from IVR. In parallel, so a slow IVR
+            // doesn't hold up the rest of the card.
+            {
+                let (http, tx, ctx, login) =
+                    (http.clone(), tx.clone(), ctx.clone(), user.login.clone());
+                tokio::spawn(async move {
+                    match ivr::get_user_roles(&http, &login).await {
+                        Ok(roles) => {
+                            let _ = tx.send((card, Loaded::Roles(roles.label())));
+                            ctx.request_repaint();
+                        }
+                        Err(err) => tracing::warn!("Error getting roles: {err:?}"),
+                    }
+                });
             }
 
             if let Some(pronouns) = pronouns {
@@ -386,6 +443,10 @@ impl UserCards {
                 Loaded::SeventvAvatar(url) => {
                     card.seventv_avatar = Some(url);
                     card.show_twitch_avatar = false;
+                }
+                Loaded::SeventvId(id) => card.seventv_user_id = Some(id),
+                Loaded::Roles(roles) => {
+                    card.roles = (!roles.trim().is_empty()).then(|| roles.trim_end().to_owned());
                 }
                 Loaded::Block { blocked, ok } => {
                     card.block_busy = false;
@@ -730,13 +791,17 @@ fn card_ui(
             if let Some(subage) = &card.subage {
                 ui.label(subage);
             }
+            if let Some(roles) = &card.roles {
+                ui.label(roles);
+            }
         });
     });
     ui.separator();
 
-    // Second line: block, ignore highlights, whisper, usercard, (un)mod
-    // and (un)vip.
-    ui.horizontal(|ui| {
+    // Second line: block, ignore highlights, whisper, usercard, logs, 7TV
+    // user, (un)mod and (un)vip. It wraps, since Technorino's two buttons
+    // make it wider than a narrow card.
+    ui.horizontal_wrapped(|ui| {
         if !is_myself {
             let mut blocked = card.blocked;
             let enabled = card.loaded && !card.block_busy && env.my_login.is_some();
@@ -800,6 +865,20 @@ fn card_ui(
                 "https://www.twitch.tv/popout/{}/viewercard/{}",
                 card.channel, card.user_name
             ));
+        }
+        // Technorino's Logs and "7TV User" buttons.
+        if !card.channel.starts_with('/')
+            && ui
+                .add_enabled(!card.user_name.is_empty(), egui::Button::new("Logs"))
+                .clicked()
+        {
+            open_url(&logs_url(env.logs_url, &card.channel, &card.user_name));
+        }
+        if env.seventv_button
+            && let Some(id) = &card.seventv_user_id
+            && ui.button("7TV User").clicked()
+        {
+            open_url(&seventv::user_page(id));
         }
         if is_broadcaster && !is_myself {
             for (label, cmd) in [
@@ -996,5 +1075,17 @@ mod tests {
         let mut whisper = chat.clone();
         whisper.whisper_to = Some("me".into());
         assert!(!is_users_message("forsen", &whisper));
+    }
+
+    #[test]
+    fn logs_urls_fill_the_template() {
+        assert_eq!(
+            logs_url("", "forsen", "a b"),
+            "https://lurkology.com/logs?c=forsen&u=a%20b"
+        );
+        assert_eq!(
+            logs_url("https://x.test/{channel}/{user}", "#c", "u"),
+            "https://x.test/%23c/u"
+        );
     }
 }

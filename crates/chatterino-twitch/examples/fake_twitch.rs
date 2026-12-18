@@ -434,6 +434,17 @@ mod mirror {
             "/api.pronouns.alejo.io/v1/users/chatter" => json(
                 r#"{"channel_id":"4242","channel_login":"chatter","pronoun_id":"sheher","alt_pronoun_id":"theythem"}"#.into(),
             ),
+            // Technorino's IVR lookups: /mods, /vips, /founders and the
+            // user card's roles line.
+            p if p.starts_with("/api.ivr.fi/v2/twitch/modvip/") => json(
+                r#"{"mods":[{"id":"2","login":"modguy","displayName":"ModGuy","grantedAt":"2020-01-01T00:00:00Z"}],"vips":[{"id":"3","login":"vipfriend","displayName":"VipFriend","grantedAt":"2020-01-01T00:00:00Z"},{"id":"6","login":"chatter","displayName":"Chatter","grantedAt":"2020-01-01T00:00:00Z"}]}"#.into(),
+            ),
+            p if p.starts_with("/api.ivr.fi/v2/twitch/founders/") => json(
+                r#"{"founders":[{"id":"5","login":"darkbluename","displayName":"DarkBlueName","entitlementStart":"2020-01-01T00:00:00Z","isSubscribed":true}]}"#.into(),
+            ),
+            p if p.starts_with("/api.ivr.fi/v2/twitch/user?") => json(
+                r#"[{"login":"x","verifiedBot":false,"roles":{"isAffiliate":false,"isPartner":true,"isStaff":null}}]"#.into(),
+            ),
             p if p.starts_with("/api.ivr.fi/v2/twitch/subage/") => json(
                 r#"{"statusHidden":false,"followedAt":null,"meta":{"type":"paid","tier":"1","endsAt":null,"renewsAt":null,"giftMeta":null},"cumulative":{"months":14,"start":null,"end":null},"streak":null}"#.into(),
             ),

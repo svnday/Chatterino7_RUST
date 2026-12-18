@@ -20,6 +20,9 @@ pub const DEFAULT_FONT_FAMILY: &str = "Helvetica Neue";
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub const DEFAULT_FONT_FAMILY: &str = "Arial";
 
+/// Technorino's logs page (`openLogs`), used when [`LOGS_URL`] is empty.
+pub const DEFAULT_LOGS_URL: &str = "https://lurkology.com/logs?c={channel}&u={user}";
+
 /// `DEFAULT_FONT_SIZE` in `Settings.hpp`.
 #[cfg(target_os = "windows")]
 pub const DEFAULT_FONT_SIZE: i32 = 10;
@@ -462,6 +465,11 @@ settings! {
     LOAD_TWITCH_MESSAGE_HISTORY_ON_CONNECT: bool = "/misc/twitch/loadMessageHistoryOnConnect", true;
     /// C++ `messageHistoryUrl`.
     MESSAGE_HISTORY_URL: String = "/misc/twitch/messageHistoryUrl", String::new();
+    /// The `/logs` command's and the user card Logs button's page, with
+    /// `{channel}` and `{user}`; empty uses Technorino's lurkology.com.
+    LOGS_URL: String = "/misc/logsUrl", String::new();
+    /// Technorino `stvUsercardButton`: the "7TV User" button on user cards.
+    STV_USERCARD_BUTTON: bool = "/misc/stvUsercardButton", true;
     /// C++ `twitchMessageHistoryLimit`.
     TWITCH_MESSAGE_HISTORY_LIMIT: i32 = "/misc/twitch/messageHistoryLimit", 800;
     /// C++ `scrollbackSplitLimit`.
