@@ -1490,7 +1490,7 @@ impl ChatterinoApp {
         if channel.is_special() {
             // CommandController::execCommand: nothing but commands can be
             // typed in the whispers channel.
-            if channel.name == WHISPERS_CHANNEL && !message.is_empty() {
+            if channel.name == WHISPERS_CHANNEL && !message.trim().is_empty() {
                 channel.push(Message::system("Use /w <username> <message> to whisper"));
             }
             return;

@@ -112,7 +112,11 @@ pub fn send_whisper(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         app.add_system_message(&ctx.channel, "Usage: /w <username> <message>");
         return String::new();
     }
-    let Some(me) = app.account.as_ref().map(|a| a.user_id.clone()) else {
+    let Some((me, my_login)) = app
+        .account
+        .as_ref()
+        .map(|a| (a.user_id.clone(), a.login.clone()))
+    else {
         app.add_system_message(&ctx.channel, "You must be logged in to send a whisper!");
         return String::new();
     };
@@ -129,6 +133,7 @@ pub fn send_whisper(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
             };
             match helix.send_whisper(&me, &user.id, &text).await {
                 Ok(()) => vec![CommandOutput::SentWhisper {
+                    sender: my_login,
                     target: shown_target,
                     text,
                 }],
@@ -222,7 +227,8 @@ going to be removed soon.",
 
 /// `/color <color>`.
 pub fn update_user_color(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
-    if !is_real_channel(app, &ctx.channel) {
+    // `isTwitchChannel()`: true for /whispers, /mentions and the like too.
+    if app.state.channel(&ctx.channel).is_none() {
         app.add_system_message(
             &ctx.channel,
             "The /color command only works in Twitch channels.",

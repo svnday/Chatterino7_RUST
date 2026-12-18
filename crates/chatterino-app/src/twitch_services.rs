@@ -63,7 +63,11 @@ pub enum CommandOutput {
     /// A system message in the channel the command ran in.
     System(String),
     /// A whisper that Helix accepted (`appendWhisperMessageWordsLocally`).
-    SentWhisper { target: String, text: String },
+    SentWhisper {
+        sender: String,
+        target: String,
+        text: String,
+    },
     /// `TwitchAccount::blockUser` / `unblockUser`'s local bookkeeping.
     Blocked {
         id: String,
@@ -130,6 +134,7 @@ enum Update {
         text: String,
     },
     SentWhisper {
+        sender: String,
         target: String,
         text: String,
     },
@@ -643,9 +648,15 @@ impl TwitchServices {
                         channel: channel.clone(),
                         text,
                     },
-                    CommandOutput::SentWhisper { target, text } => {
-                        Update::SentWhisper { target, text }
-                    }
+                    CommandOutput::SentWhisper {
+                        sender,
+                        target,
+                        text,
+                    } => Update::SentWhisper {
+                        sender,
+                        target,
+                        text,
+                    },
                     CommandOutput::Blocked { id, login, blocked } => {
                         Update::Blocked { id, login, blocked }
                     }
@@ -785,7 +796,11 @@ impl TwitchServices {
                     channel.push(chatterino_core::Message::system(&text));
                 }
             }
-            Update::SentWhisper { target, text } => state.add_sent_whisper(&target, &text),
+            Update::SentWhisper {
+                sender,
+                target,
+                text,
+            } => state.add_sent_whisper(&sender, &target, &text),
             Update::Blocked { id, login, blocked } => {
                 let mut ignores = state.ignores().clone();
                 if blocked {

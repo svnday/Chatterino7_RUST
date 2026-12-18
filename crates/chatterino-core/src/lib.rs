@@ -1134,10 +1134,8 @@ impl ChatState {
     /// `appendWhisperMessageWordsLocally`: a whisper we sent (`/w`) shows
     /// as `me -> target: text` in the whispers channel and, with inline
     /// whispers, in every channel. It doesn't highlight or notify.
-    pub fn add_sent_whisper(&mut self, target: &str, text: &str) {
-        let Some(me) = self.login.clone() else {
-            return;
-        };
+    pub fn add_sent_whisper(&mut self, sender: &str, target: &str, text: &str) {
+        let me = sender.to_owned();
         let chat = ChatMessage {
             channel: target.to_owned(),
             room_id: None,
@@ -1377,13 +1375,10 @@ mod tests {
 
     #[test]
     fn sent_whispers_show_in_whispers_and_inline() {
-        let mut state = ChatState {
-            login: Some("me".into()),
-            ..ChatState::default()
-        };
+        let mut state = ChatState::default();
         state.open("alice");
         state.open(WHISPERS_CHANNEL);
-        state.add_sent_whisper("bob", "psst");
+        state.add_sent_whisper("me", "bob", "psst");
         let w = &state.whispers.messages[0];
         assert_eq!(w.whisper_to.as_deref(), Some("bob"));
         assert_eq!(w.display_name.as_ref(), "me");
