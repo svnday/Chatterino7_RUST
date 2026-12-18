@@ -315,6 +315,17 @@ struct MenuTarget {
 struct SplitView {
     index: MessageIndex,
     memory: ViewMemory,
+    /// The reply target being brought into view, and frames left to try
+    /// (heights of messages laid out on the way can change).
+    revealing: Option<(String, u8)>,
+    /// The reply target last revealed, so it's revealed once.
+    revealed: Option<String>,
+    /// Whether the view followed new messages when reply navigation
+    /// started (`returnToLatestMessagesAfterReplyNavigation_`).
+    return_to_latest: bool,
+    /// Where this view's scroll position should be next frame; a
+    /// different one means the user scrolled.
+    expected_start: Option<f32>,
 }
 
 /// Measures with the chat font for height estimates: an average character
@@ -728,6 +739,7 @@ impl ChatView {
         let cache = self.splits.entry(split).or_default();
         let select = self.selections.entry(split).or_default();
         let view = self.views.entry(split).or_default();
+        let reply_target = self.reply_target.as_deref();
 
         egui::ScrollArea::vertical()
             .id_salt(("chat", split))
@@ -813,9 +825,68 @@ impl ChatView {
                         cache.get(&msg.seq).map(|l| l.height)
                     },
                 );
-                if settled.shift != 0.0 {
+                // Reply navigation: bring a newly picked target into view,
+                // and go back to the newest messages once it's cleared if
+                // the view followed them before (`setReplyNavigationTarget`).
+                let mut reveal = 0.0;
+                // `updateReplyNavigationScrollState`: scrolling by hand
+                // while a target is picked decides again whether to go
+                // back to the newest messages.
+                if reply_target.is_some()
+                    && view.revealing.is_none()
+                    && view
+                        .expected_start
+                        .is_some_and(|e| (e - viewport.min.y).abs() > 0.5)
+                {
+                    view.return_to_latest = follow;
+                }
+                if reply_target != view.revealed.as_deref() {
+                    match reply_target {
+                        Some(id) => {
+                            if view.revealed.is_none() {
+                                view.return_to_latest = follow;
+                            }
+                            view.revealing = Some((id.to_owned(), 4));
+                        }
+                        None => {
+                            view.revealing = None;
+                            if std::mem::take(&mut view.return_to_latest) {
+                                reveal = (view.index.total_height() - viewport.height()).max(0.0)
+                                    - settled.start;
+                            }
+                        }
+                    }
+                    view.revealed = reply_target.map(str::to_owned);
+                }
+                if let Some((id, tries)) = &mut view.revealing {
+                    let target = channel
+                        .messages
+                        .iter()
+                        .rev()
+                        .find(|m| m.id.as_deref() == Some(id.as_str()))
+                        .and_then(|m| view.index.find(m.seq));
+                    let goal = target.and_then(|i| {
+                        message_view::reveal_start(
+                            view.index.top(i),
+                            view.index.height(i),
+                            settled.start,
+                            viewport.height(),
+                        )
+                    });
+                    *tries = tries.saturating_sub(1);
+                    let done = goal.is_none() || *tries == 0;
+                    if let Some(goal) = goal {
+                        reveal = goal - settled.start;
+                    }
+                    if done {
+                        view.revealing = None;
+                    }
+                }
+                let delta = settled.shift + reveal;
+                view.expected_start = Some(viewport.min.y + delta);
+                if delta != 0.0 {
                     ctx.ui.scroll_with_delta_animation(
-                        vec2(0.0, -settled.shift),
+                        vec2(0.0, -delta),
                         egui::style::ScrollAnimation::none(),
                     );
                 }
