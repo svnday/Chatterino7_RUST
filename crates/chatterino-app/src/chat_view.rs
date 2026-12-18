@@ -487,6 +487,8 @@ struct Colors {
     background: Color32,
     /// `messages.selection`, drawn over selected text.
     selection: Color32,
+    /// `theme.accent`, the outline of the reply target.
+    accent: Color32,
 }
 
 impl Colors {
@@ -500,6 +502,7 @@ impl Colors {
             disabled: rgba(m.disabled),
             background: rgba(m.backgrounds.regular),
             selection: rgba(m.selection),
+            accent: rgba(theme.accent),
         }
     }
 }
@@ -532,6 +535,9 @@ pub struct ChatView {
     /// Set while drawing a multi-channel split: its channel indicator
     /// (`ChannelView::getMultiChannelInfo`).
     pub multi: Option<IndicatorMode>,
+    /// The message the input is replying to (`replyNavigationTarget_`);
+    /// drawn with an outline. Set before each `show`.
+    pub reply_target: Option<String>,
     replies: ReplyViewOptions,
     badge_options: BadgeOptions,
     colors: Colors,
@@ -567,6 +573,7 @@ impl Default for ChatView {
             search: None,
             thread_view: false,
             multi: None,
+            reply_target: None,
             replies: ReplyViewOptions::default(),
             badge_options: BadgeOptions::default(),
             menu: None,
@@ -810,6 +817,7 @@ impl ChatView {
                 let mut hovered: Option<(u64, Option<&Item>)> = None;
 
                 let fade_history = self.fade_history;
+                let reply_target = self.reply_target.as_deref();
                 for (i, &(seq, msg_top)) in settled.visible.clone().zip(&order) {
                     let (Some(msg), Some(layout)) = (index.message(channel, i), cache.get(&seq))
                     else {
@@ -918,6 +926,15 @@ impl ChatView {
                             Rect::from_min_size(origin, vec2(width, layout.height)),
                             0.0,
                             colors.disabled,
+                        );
+                    }
+                    // Outline the reply target (`ChannelView::paintEvent`).
+                    if reply_target.is_some() && msg.id.as_deref() == reply_target {
+                        painter.rect_stroke(
+                            Rect::from_min_size(origin, vec2(width, layout.height)).shrink(1.0),
+                            0.0,
+                            egui::Stroke::new(2.0, colors.accent),
+                            egui::StrokeKind::Inside,
                         );
                     }
                 }
