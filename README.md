@@ -1,101 +1,82 @@
-![chatterinoLogo](https://user-images.githubusercontent.com/41973452/272541622-52457e89-5f16-4c83-93e7-91866c25b606.png)
-Chatterino7 [![GitHub Actions Build (Windows, Ubuntu, MacOS)](https://github.com/seventv/chatterino7/actions/workflows/build.yml/badge.svg?branch=chatterino7)](https://github.com/SevenTV/chatterino7/actions?query=workflow%3ABuild+branch%3Achatterino7) [![Chocolatey Package](https://img.shields.io/chocolatey/v/chatterino7?include_prereleases)](https://chocolatey.org/packages/chatterino7)
-============
+# Chatterino Rust
 
-Chatterino7 is a fork of Chatterino 2. This fork mainly contains features that aren't accepted into Chatterino 2, most notably 7TV subscriber features.
+A Twitch chat client for Windows, rebuilt in Rust from
+[Chatterino 2](https://github.com/Chatterino/chatterino2) and its
+[Chatterino7](https://github.com/SevenTV/chatterino7) fork. It aims to work
+and look like Chatterino7 while using far less memory and CPU, even with many
+channels and long scrollback.
 
-### Features of Chatterino7
+It is a port, not a reimagining: each feature was built by reading the C++
+code that implements it and reproducing its behavior. `PARITY.md` lists every
+feature with the C++ files it came from.
 
-- 7TV Name Paints
+## Features
 
-- 7TV Personal Emotes
-
-- 7TV Animated Profile Avatars
-
-- 4x Images (7TV and FFZ)
-
-### Screenshots
-
-![Example of Personal Emotes](https://user-images.githubusercontent.com/27637025/227032811-837c56eb-7724-431b-b00e-b944c9289dff.png)
-![Example of Paints](https://user-images.githubusercontent.com/27637025/227034147-cb1fcd76-dbae-4878-9551-96ffa64dd1a9.png)
-
-### Downloads
-
-**Stable builds** can be downloaded from the [releases section](https://github.com/SevenTV/chatterino7/releases/latest).
-
-To test new features, you can download the **nighly build** [here](https://github.com/SevenTV/chatterino7/releases/tag/nightly-build).
-
-Windows users can install Chatterino7 [from Chocolatey](https://chocolatey.org/packages/chatterino7).
-
-### Issues
-
-If you have issues such as crashes or weird behaviour regarding 7TV features, report them [in the issue-section](https://github.com/SevenTV/chatterino7/issues). If you have issues with other features, please report them [in the upstream issue-section](https://github.com/Chatterino/chatterino2/issues).
-
-### Discord
-
-If you don't have a GitHub account and want to report issues or want to join the community you can join the official 7TV Discord using the link here: <https://discord.com/invite/7tv>.
-
-### AVIF Support
-
-When building Chatterino 7, you might not have access to a static build of `libavif`. In that case, you can define `CHATTERINO_NO_AVIF_PLUGIN` in CMake. If you have `qavif.so` from [kimageformats](https://invent.kde.org/frameworks/kimageformats) installed on your system, Chatterino will pick it up and use AVIF images.
-
-## Original Chatterino 2 Readme
-
-Chatterino 2 is a chat client for [Twitch.tv](https://twitch.tv).
-The Chatterino 2 wiki can be found [here](https://wiki.chatterino.com).
-Contribution guidelines can be found [here](https://wiki.chatterino.com/Contributing%20for%20Developers).
+- Tabs, splits and popup windows with Chatterino's layout and hotkeys
+- Twitch, BTTV, FFZ and 7TV emotes and badges, including 7TV name paints,
+  personal emotes and animated avatars
+- Highlights, ignores, filters, mentions and whispers
+- Emote picker, tab completion, reply threads and chat commands
+- User cards, user notes, pronouns and moderation tools
+- Live notifications, chatter list, search, chat logging and themes
 
 ## Download
 
-Current releases are available at [https://chatterino.com](https://chatterino.com).
-Windows users can also install Chatterino [from Chocolatey](https://chocolatey.org/packages/chatterino).
+Windows builds of `master` are published as the
+[nightly pre-release](https://github.com/svnday/Chatterino7_RustRebuild/releases/tag/nightly):
 
-## Nightly build
+- **Installer**: run `Chatterino.Rust.Nightly.Installer.exe`. The build is not
+  code-signed, so if SmartScreen says "Windows protected your PC", click
+  **More info**, then **Run anyway**.
+- **Portable**: extract `Chatterino.Rust.Nightly.Portable.zip` and run
+  `chatterino.exe`. Settings stay in that folder.
 
-You can download the latest Chatterino 2 build over [here](https://github.com/Chatterino/chatterino2/releases/tag/nightly-build)
-
-You might also need to install the [VC++ Redistributables](https://aka.ms/vs/17/release/vc_redist.x64.exe) from Microsoft if you do not have it installed already.  
-If you still receive an error about `MSVCR120.dll missing`, then you should install the [VC++ 2013 Restributable](https://download.microsoft.com/download/2/E/6/2E61CFA4-993B-4DD4-91DA-3737CD5CD6E3/vcredist_x64.exe).
+The installed version keeps its settings in `%APPDATA%\Chatterino2-Rust`,
+separate from C++ Chatterino.
 
 ## Building
 
-To get source code with required submodules run:
+Install [Rust](https://rustup.rs) (stable), then from the repository root:
 
-```shell
-git clone --recurse-submodules https://github.com/Chatterino/chatterino2.git
+```powershell
+cargo run --release -p chatterino-app
 ```
 
-or
+Run the checks that CI runs:
 
-```shell
-git clone https://github.com/Chatterino/chatterino2.git
-cd chatterino2
-git submodule update --init --recursive
+```powershell
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
 
-- [Building on Windows](../master/BUILDING_ON_WINDOWS.md)
-- [Building on Windows with vcpkg](../master/BUILDING_ON_WINDOWS_WITH_VCPKG.md)
-- [Building on Linux](../master/BUILDING_ON_LINUX.md)
-- [Building on macOS](../master/BUILDING_ON_MAC.md)
-- [Building on FreeBSD](../master/BUILDING_ON_FREEBSD.md)
+On Linux, the sound backend needs the ALSA headers (`libasound2-dev`).
 
-## Git blame
+## Layout
 
-This project has big commits in the history which touch most files while only doing stylistic changes. To improve the output of git-blame, consider setting:
+| Path              | What it holds                                              |
+| ----------------- | ---------------------------------------------------------- |
+| `crates/`         | The Cargo workspace: app, core, Twitch, Helix, settings    |
+| `resources/`      | Images, sounds, themes, emoji and TLD data the app embeds  |
+| `.CI/`            | Windows installer and portable zip packaging               |
+| `docs/rust-port/` | Screenshots used in `PARITY.md`                            |
+| `scripts/`        | Scripts that refresh the bundled emoji, TLD and badge data |
+| `PARITY.md`       | Feature inventory against the C++ app                      |
+| `RUST_ROADMAP.md` | How the port was planned and built                         |
 
-```shell
-git config blame.ignoreRevsFile .git-blame-ignore-revs
-```
+The C++ source used as the reference was removed after parity. It stays in
+git history: the last commit with it is `c24d898`.
 
-This will ignore all revisions mentioned in the [`.git-blame-ignore-revs`
-file](./.git-blame-ignore-revs). GitHub does this by default.
+## Credits
 
-## Code style
+Chatterino Rust is based on the work of the
+[Chatterino 2](https://github.com/Chatterino/chatterino2) contributors and the
+[Chatterino7](https://github.com/SevenTV/chatterino7) team. Its behavior,
+resources (images, sounds, themes) and much of its design come from those
+projects. The people who built Chatterino are listed in the app under
+Settings, About.
 
-The code is formatted using [clang-format](https://clang.llvm.org/docs/ClangFormat.html). Our configuration is found in the [.clang-format](.clang-format) file in the repository root directory.
+## License
 
-For more contribution guidelines, take a look at [the wiki](https://wiki.chatterino.com/Contributing%20for%20Developers/).
-
-## Doxygen
-
-Doxygen is used to generate project information daily and is available [here](https://doxygen.chatterino.com).
+MIT, see [LICENSE](LICENSE). Third-party licenses are in `LICENSES/` and
+`resources/licenses/`, and are shown in the app under Settings, About.
