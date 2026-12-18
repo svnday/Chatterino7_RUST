@@ -39,6 +39,7 @@ actions!(
         Cut,
         Paste,
         Send,
+        Cancel,
     ]
 );
 
@@ -67,11 +68,15 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-x", Cut, context),
         KeyBinding::new("ctrl-v", Paste, context),
         KeyBinding::new("enter", Send, context),
+        KeyBinding::new("escape", Cancel, context),
     ]);
 }
 
 /// Enter was pressed; the text that was typed.
 pub struct Submit(pub String);
+
+/// Escape was pressed.
+pub struct Cancelled;
 
 /// The input's colors.
 #[derive(Clone, Copy)]
@@ -94,6 +99,7 @@ pub struct ChatInput {
 }
 
 impl EventEmitter<Submit> for ChatInput {}
+impl EventEmitter<Cancelled> for ChatInput {}
 
 impl Focusable for ChatInput {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -112,6 +118,16 @@ impl ChatInput {
             line_height: px(0.0),
             selecting: false,
         }
+    }
+
+    pub fn text(&self) -> &str {
+        self.editor.text()
+    }
+
+    /// Replaces the text; the cursor goes to its end.
+    pub fn set_text(&mut self, text: &str) {
+        self.editor.take();
+        self.editor.replace(None, text);
     }
 
     /// After anything that changes the text or the selection.
@@ -352,6 +368,7 @@ impl Render for ChatInput {
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::send))
+            .on_action(cx.listener(|_, _: &Cancel, _, cx| cx.emit(Cancelled)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))

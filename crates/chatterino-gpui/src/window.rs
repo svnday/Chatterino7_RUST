@@ -1,5 +1,7 @@
 //! The main window: the tab bar, the selected tab's splits and their chat.
 
+mod manage;
+
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -19,6 +21,7 @@ use gpui::{
 };
 use tokio::runtime::Handle;
 
+use self::manage::PromptKind;
 use crate::images::Images;
 use crate::input::{ChatInput, InputColors, Submit};
 use crate::message::{Assets, Style, message_row, theme_color};
@@ -127,6 +130,11 @@ pub struct ChatWindow {
     inputs: HashMap<SplitId, (Entity<ChatInput>, Subscription)>,
     /// The shown tab changed: its first split's input takes the keys.
     focus_input: bool,
+    /// The one-line question that is open, if any.
+    prompt: Option<manage::Prompt>,
+    /// The split whose input gets the keys when focus is handed out.
+    focus_split: Option<SplitId>,
+    focus_prompt: bool,
     _wakes: Task<()>,
 }
 
@@ -170,6 +178,9 @@ impl ChatWindow {
             images,
             inputs: HashMap::new(),
             focus_input: true,
+            prompt: None,
+            focus_split: None,
+            focus_prompt: false,
             _wakes: wakes,
         };
         window.session.sync_channels(std::iter::empty());
@@ -312,10 +323,12 @@ impl ChatWindow {
             .main_index()
             .and_then(|main| self.session.layout.windows[main].tabs.get(selected))
             .and_then(|tab| {
-                tab.splits
-                    .splits()
-                    .into_iter()
-                    .find_map(|split| self.inputs.get(&split.id))
+                let splits = tab.splits.splits();
+                splits
+                    .iter()
+                    .find(|split| Some(split.id) == self.focus_split)
+                    .or(splits.first())
+                    .and_then(|split| self.inputs.get(&split.id))
             });
         if let Some((input, _)) = input {
             window.focus(&input.focus_handle(cx), cx);
@@ -426,13 +439,54 @@ impl ChatWindow {
                     .text_color(theme_color(colors.text))
                     .hover(move |style| style.bg(hover))
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_tab(i, cx);
-                        cx.notify();
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                        // Double click: rename (`NotebookTab`).
+                        if event.click_count() >= 2 {
+                            this.open_prompt(PromptKind::RenameTab(i), cx);
+                        } else {
+                            this.select_tab(i, cx);
+                            cx.notify();
+                        }
                     }))
-                    .child(SharedString::from(tab.title())),
+                    .child(SharedString::from(tab.title()))
+                    .when(i == selected, |tab| {
+                        tab.child(
+                            div()
+                                .id(("close-tab", i))
+                                .ml(px(6.0))
+                                .px(px(3.0))
+                                .rounded(px(3.0))
+                                .hover(move |style| style.bg(hover))
+                                .on_click(cx.listener(
+                                    move |this, event: &gpui::ClickEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        // The second click of a double click
+                                        // would close the tab that moved here.
+                                        if event.click_count() <= 1 {
+                                            this.close_tab(i, cx);
+                                        }
+                                    },
+                                ))
+                                .child("×"),
+                        )
+                    }),
             );
         }
+        let plus_hover = theme_color(tabs.regular.backgrounds.hover);
+        bar = bar.child(
+            div()
+                .id("new-tab")
+                .h_full()
+                .flex()
+                .flex_none()
+                .items_center()
+                .px(px(10.0))
+                .text_color(theme_color(tabs.regular.text))
+                .hover(move |style| style.bg(plus_hover))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.open_prompt(PromptKind::NewTab, cx)))
+                .child("+"),
+        );
         let state = &self.session.state;
         let status = if state.connected {
             String::new()
@@ -473,13 +527,49 @@ impl ChatWindow {
             .flex()
             .flex_none()
             .items_center()
-            .justify_center()
             .text_size(px(12.0))
             .bg(theme_color(splits.header.background))
             .border_1()
             .border_color(theme_color(splits.header.border))
-            .text_color(theme_color(splits.header.text))
-            .child(SharedString::from(split_title(split)));
+            .text_color(theme_color(splits.header.text));
+        let split_id = split.id;
+        let header_hover = theme_color(splits.header.border);
+        let header_button = |name: &'static str, label: &'static str| {
+            div()
+                .id((name, split_id))
+                .flex_none()
+                .px(px(7.0))
+                .rounded(px(3.0))
+                .cursor_pointer()
+                .hover(move |style| style.bg(header_hover))
+                .child(label)
+        };
+        let header = header
+            // As wide as the buttons on the right, to center the title.
+            .child(div().flex_none().w(px(44.0)))
+            .child(
+                div()
+                    .id(("split-title", split_id))
+                    .flex_1()
+                    .flex()
+                    .justify_center()
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    // `SplitHeader`: a click on the title changes the channel.
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_prompt(PromptKind::ChangeChannel(split_id), cx);
+                    }))
+                    .child(SharedString::from(split_title(split))),
+            )
+            .child(
+                header_button("add-split", "+").on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_prompt(PromptKind::AddSplit(Some(split_id)), cx)
+                })),
+            )
+            .child(
+                header_button("close-split", "×")
+                    .on_click(cx.listener(move |this, _, _, cx| this.close_split(split_id, cx))),
+            );
         let chat = match (split_channel_name(split), self.splits.get(&split.id)) {
             (Some(channel), Some(view)) => {
                 let this = cx.weak_entity();
@@ -537,7 +627,10 @@ impl ChatWindow {
 impl Render for ChatWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.style.pixels_per_point = window.scale_factor();
-        if std::mem::take(&mut self.focus_input) {
+        if std::mem::take(&mut self.focus_prompt) {
+            self.focus_prompt(window, cx);
+            self.focus_input = false;
+        } else if std::mem::take(&mut self.focus_input) && self.prompt.is_none() {
             self.focus_first_input(window, cx);
         }
         let size = window.viewport_size();
@@ -561,14 +654,34 @@ impl Render for ChatWindow {
                     body = body.child(self.split(split, *rect, cx));
                 }
             }
+            // `SplitContainer` with no splits: a button that adds one.
+            if tab.splits.splits().is_empty() {
+                body = body.flex().items_center().justify_center().child(
+                    div()
+                        .id("add-first-split")
+                        .px(px(14.0))
+                        .py(px(8.0))
+                        .rounded(px(4.0))
+                        .border_1()
+                        .border_color(theme_color(self.theme.splits.header.border))
+                        .text_color(theme_color(self.theme.splits.header.text))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_prompt(PromptKind::AddSplit(None), cx);
+                        }))
+                        .child("Click to add a split"),
+                );
+            }
         }
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(theme_color(self.theme.splits.background))
+            .relative()
             .child(self.tab_bar(cx))
             .child(body)
+            .children(self.prompt_overlay(cx))
     }
 }
 
