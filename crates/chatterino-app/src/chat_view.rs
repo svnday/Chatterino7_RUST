@@ -1427,9 +1427,8 @@ impl ChatView {
                             actions.push(ChatAction::JumpToChannel(name));
                         }
                         Some(ElementLink::UserAction(action)) => {
-                            let msg = hovered.and_then(|(seq, _)| {
-                                channel.messages.iter().find(|m| m.seq == seq)
-                            });
+                            let msg =
+                                hovered.and_then(|(seq, _)| index.message_by_key(channel, seq));
                             if let Some(msg) = msg {
                                 actions.push(ChatAction::ModerationAction {
                                     action,
