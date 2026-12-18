@@ -173,6 +173,7 @@ impl Channel {
         message.seq = self.next_seq;
         self.next_seq += 1;
         self.messages[index] = message;
+        self.structure_changed();
     }
 
     /// `Channel::disableAllMessages`: everything but system lines and

@@ -6,7 +6,9 @@
 //! line height ("compact emotes") and hang 2 px lower; messages have 8 px
 //! side and 4 px top/bottom margins.
 //!
-//! Only messages in view are painted. Layouts are cached per message and
+//! Only messages in view are laid out and painted
+//! (`ChannelView::layoutVisibleMessages`); the rest keep just a height in a
+//! [`MessageIndex`]. Layouts are cached per message while near the view and
 //! redone when the width, the screen scale, or a loaded image changes.
 //!
 //! Clicks follow `ChannelView::handleMouseClick` and `handleLinkClick`:
@@ -23,6 +25,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use chatterino_core::highlights::Rgba;
+use chatterino_core::message_view::{self, MessageIndex, TextMeasure, ViewMemory};
 use chatterino_core::theme::{Rgba as ThemeRgba, Theme};
 use chatterino_core::threads::{self, Reply};
 use chatterino_core::{
@@ -44,8 +47,9 @@ const TIMESTAMP_FORMAT: &str = "%-H:%M";
 const MARGIN_X: f32 = 8.0;
 const MARGIN_Y: f32 = 4.0;
 const COMPACT_EMOTES_OFFSET: f32 = 4.0;
-/// Stale layouts redone per frame outside the visible area.
-const RELAYOUT_BUDGET: usize = 50;
+/// Layouts kept for messages this many entries above and below the view,
+/// so small scrolls don't lay them out again.
+const KEEP_AROUND_VIEW: usize = 20;
 
 enum Item {
     Text {
@@ -253,6 +257,32 @@ struct MenuTarget {
     images: Vec<ImageMenu>,
     /// Shift was held: also offer "Copy message ID".
     shift: bool,
+    /// "Copy selection"'s text, taken when the menu opened.
+    selection: Option<String>,
+}
+
+/// A split's shown messages and scroll anchor.
+#[derive(Default)]
+struct SplitView {
+    index: MessageIndex,
+    memory: ViewMemory,
+}
+
+/// Measures with the chat font for height estimates: an average character
+/// width, which is close enough until a message is laid out.
+struct FontMeasure {
+    line: f32,
+    char_width: f32,
+}
+
+impl TextMeasure for FontMeasure {
+    fn line_height(&self) -> f32 {
+        self.line
+    }
+
+    fn text_width(&self, text: &str) -> f32 {
+        text.chars().count() as f32 * self.char_width
+    }
 }
 
 /// What hovering an emote or badge shows: for each entry, an image (URL)
@@ -464,13 +494,10 @@ pub type MessageFilter<'a> = (&'a dyn Fn(&Message) -> bool, u64);
 
 /// Per-channel layout caches.
 pub struct ChatView {
-    /// Laid-out messages by split, then by message seq.
+    /// Laid-out messages near the view, by split, then by message seq.
     splits: HashMap<u64, HashMap<u64, Layout>>,
-    /// Per split, the first message seq still shown after `/clearmessages`.
-    cleared_before: HashMap<u64, u64>,
-    /// Per split, channel filter results by message seq, and the filter
-    /// generation they were computed for.
-    filtered: HashMap<u64, (u64, HashMap<u64, bool>)>,
+    /// Per split, which messages show and their heights.
+    views: HashMap<u64, SplitView>,
     menu: Option<MenuTarget>,
     /// Per split, the text selection and the mouse state making it.
     selections: HashMap<u64, SelectState>,
@@ -517,12 +544,11 @@ impl Default for ChatView {
     fn default() -> Self {
         Self {
             splits: HashMap::new(),
-            cleared_before: HashMap::new(),
+            views: HashMap::new(),
             search: None,
             thread_view: false,
             replies: ReplyViewOptions::default(),
             badge_options: BadgeOptions::default(),
-            filtered: HashMap::new(),
             menu: None,
             selections: HashMap::new(),
             fade_history: false,
@@ -584,16 +610,20 @@ impl ChatView {
     /// Forgets the layouts of splits that were closed.
     pub fn retain(&mut self, splits: &std::collections::HashSet<u64>) {
         self.splits.retain(|id, _| splits.contains(id));
-        self.cleared_before.retain(|id, _| splits.contains(id));
-        self.filtered.retain(|id, _| splits.contains(id));
+        self.views.retain(|id, _| splits.contains(id));
         self.selections.retain(|id, _| splits.contains(id));
     }
 
     /// Hides the messages a split shows now; new ones still appear
     /// (`ChannelView::clearMessages`).
     pub fn clear_messages(&mut self, split: u64, channel: &Channel) {
-        let next = channel.messages.back().map_or(0, |m| m.seq + 1);
-        self.cleared_before.insert(split, next);
+        let next = channel
+            .messages
+            .iter()
+            .map(|m| m.seq + 1)
+            .max()
+            .unwrap_or(0);
+        self.views.entry(split).or_default().index.hide_before(next);
         if let Some(cache) = self.splits.get_mut(&split) {
             cache.clear();
         }
@@ -618,41 +648,19 @@ impl ChatView {
         let can_reply = self.can_reply(channel);
         let replies = self.replies;
         let menu = &mut self.menu;
-        let cleared_before = self.cleared_before.get(&split).copied().unwrap_or(0);
-        let skip = channel.messages.partition_point(|m| m.seq < cleared_before);
-        let all = channel.messages.range(skip..);
-        let messages: Vec<&Message> = match filter {
-            None => {
-                self.filtered.remove(&split);
-                all.collect()
-            }
-            Some((include, generation)) => {
-                let (seen, results) = self.filtered.entry(split).or_default();
-                if *seen != generation {
-                    *seen = generation;
-                    results.clear();
-                }
-                if let Some(first) = channel.messages.front() {
-                    results.retain(|seq, _| *seq >= first.seq);
-                }
-                all.filter(|m| *results.entry(m.seq).or_insert_with(|| include(m)))
-                    .collect()
-            }
-        };
-        let messages = messages.into_iter();
         let colors = self.colors;
         let fonts = self.fonts.clone();
         let cache = self.splits.entry(split).or_default();
         let select = self.selections.entry(split).or_default();
-        // Forget messages that scrolled out of the history.
-        if let Some(first) = channel.messages.front() {
-            cache.retain(|seq, _| *seq >= first.seq);
-        }
+        let view = self.views.entry(split).or_default();
 
         egui::ScrollArea::vertical()
             .id_salt(("chat", split))
             .auto_shrink(false)
             .stick_to_bottom(true)
+            // Keeping the view still while heights change moves the
+            // scroll position at once.
+            .animated(false)
             .show_viewport(ui, |ui, viewport| {
                 let width = ui.available_width();
                 let ppp = ui.ctx().pixels_per_point();
@@ -685,61 +693,80 @@ impl ChatView {
                     ppp,
                 };
 
-                // Lay out what's missing and what's in view; other stale
-                // layouts keep their old height for a few frames.
-                let mut budget = RELAYOUT_BUDGET;
-                let mut top = 0.0;
-                let mut tops = Vec::with_capacity(messages.len());
-                for msg in messages.clone() {
-                    let redo = match cache.get(&msg.seq) {
-                        None => true,
-                        // A timeout or deletion changes how it looks right away.
-                        Some(l) if l.state != (msg.disabled, msg.deleted) => true,
-                        Some(l) if l.key != key => {
-                            let visible = top <= viewport.max.y + 200.0
-                                && top + l.height >= viewport.min.y - 200.0;
-                            if visible {
-                                true
-                            } else if budget > 0 {
-                                budget -= 1;
-                                true
-                            } else {
-                                false
-                            }
+                // Follow the channel, guessing heights for new messages.
+                let sample = ctx.galley(
+                    "The quick brown fox jumps over the lazy dog".into(),
+                    colors.text,
+                );
+                let measure = FontMeasure {
+                    line: sample.size().y,
+                    char_width: sample.size().x / 43.0,
+                };
+                let removed = view.index.sync(channel, filter, &mut |m| {
+                    message_view::estimate_height(m, width, &measure)
+                });
+                // Lay out what's in view, keeping it still while real
+                // heights replace guesses.
+                let follow = viewport.max.y >= view.memory.total - 1.0;
+                let settled = message_view::settle(
+                    &mut view.index,
+                    channel,
+                    &mut view.memory,
+                    (viewport.min.y, viewport.height()),
+                    follow,
+                    removed,
+                    &mut |msg| {
+                        let redo = cache.get(&msg.seq).is_none_or(|l| {
+                            // A timeout or deletion changes how it looks.
+                            l.key != key || l.state != (msg.disabled, msg.deleted)
+                        });
+                        if redo {
+                            cache.insert(msg.seq, ctx.layout(msg, key));
                         }
-                        Some(_) => false,
-                    };
-                    if redo {
-                        let layout = ctx.layout(msg, key);
-                        cache.insert(msg.seq, layout);
-                    }
-                    tops.push(top);
-                    top += cache[&msg.seq].height;
+                        cache.get(&msg.seq).map(|l| l.height)
+                    },
+                );
+                if settled.shift != 0.0 {
+                    ctx.ui.scroll_with_delta_animation(
+                        vec2(0.0, -settled.shift),
+                        egui::style::ScrollAnimation::none(),
+                    );
                 }
-                if budget == 0 {
-                    ctx.ui.ctx().request_repaint();
-                }
+                let index = &view.index;
+                let total = index.total_height();
 
-                // Messages by seq with their tops, for finding the one
-                // under the pointer.
-                let order: Vec<(u64, f32)> = messages
-                    .clone()
-                    .map(|m| m.seq)
-                    .zip(tops.iter().copied())
-                    .collect();
+                // Messages in view by seq with their tops, for finding the
+                // one under the pointer.
+                let mut order: Vec<(u64, f32)> = Vec::with_capacity(settled.visible.len());
+                let mut top = index.top(settled.visible.start);
+                for i in settled.visible.clone() {
+                    order.push((index.seq(i), top));
+                    top += index.height(i);
+                }
                 // At least as tall as the view: pressing below the last
                 // message starts a selection at its end.
-                let (rect, response) = ctx.ui.allocate_exact_size(
-                    vec2(width, top.max(viewport.height())),
+                let (alloc, response) = ctx.ui.allocate_exact_size(
+                    vec2(width, total.max(viewport.height())),
                     Sense::click_and_drag(),
                 );
-                handle_selection(ctx.ui, rect, &order, cache, select, split);
+                // This frame shows `settled.start` where the scroll area
+                // put `viewport.min`; the scroll position catches up next
+                // frame.
+                let rect = alloc.translate(vec2(0.0, viewport.min.y - settled.start));
+                let copy = handle_selection(ctx.ui, rect, &order, cache, select, split);
+                if copy {
+                    let text = full_selection_text(
+                        &select.selection,
+                        index,
+                        channel,
+                        cache,
+                        &mut ctx,
+                        key,
+                    );
+                    ctx.ui.ctx().copy_text(text);
+                }
                 let painter = ctx.ui.painter_at(ctx.ui.clip_rect());
-                painter.rect_filled(
-                    viewport.translate(rect.min.to_vec2()),
-                    0.0,
-                    colors.background,
-                );
+                painter.rect_filled(ctx.ui.clip_rect(), 0.0, colors.background);
                 let time = ctx.ui.input(|i| i.time);
                 let hover = response.hover_pos();
                 let mut tooltip = None;
@@ -748,11 +775,11 @@ impl ChatView {
                 let mut hovered: Option<(u64, Option<&Item>)> = None;
 
                 let fade_history = self.fade_history;
-                for (msg, msg_top) in messages.zip(tops) {
-                    let layout = &cache[&msg.seq];
-                    if msg_top + layout.height < viewport.min.y || msg_top > viewport.max.y {
+                for (i, &(seq, msg_top)) in settled.visible.clone().zip(&order) {
+                    let (Some(msg), Some(layout)) = (index.message(channel, i), cache.get(&seq))
+                    else {
                         continue;
-                    }
+                    };
                     let origin = rect.min + vec2(0.0, msg_top);
                     if let Some(p) = hover
                         && p.y >= origin.y
@@ -903,13 +930,25 @@ impl ChatView {
                     } else if let Some(ElementLink::UserWhisper(user)) = link {
                         actions.push(ChatAction::Whisper(user));
                     } else {
+                        let images = match item {
+                            Some(Item::Image { menu, .. }) => menu.clone(),
+                            _ => Vec::new(),
+                        };
+                        let selection = (!select.selection.is_empty()).then(|| {
+                            full_selection_text(
+                                &select.selection,
+                                index,
+                                channel,
+                                cache,
+                                &mut ctx,
+                                key,
+                            )
+                        });
                         *menu = Some(MenuTarget {
                             seq,
+                            selection,
                             link,
-                            images: match item {
-                                Some(Item::Image { menu, .. }) => menu.clone(),
-                                _ => Vec::new(),
-                            },
+                            images,
                             shift: ctx.ui.input(|i| i.modifiers.shift_only()),
                         });
                     }
@@ -921,9 +960,8 @@ impl ChatView {
                             && let Some(layout) = cache.get(&target.seq)
                         {
                             let reply = can_reply.then(|| channel.thread_of(msg).map(|t| &*t.root));
-                            let selected = selected_text(&select.selection, &order, cache);
                             let copy = CopyTexts {
-                                selection: (!select.selection.is_empty()).then_some(selected),
+                                selection: target.selection.clone(),
                                 message: layout.text(0, usize::MAX, CopyMode::OnlyTextAndEmotes),
                                 full: layout.text(0, usize::MAX, CopyMode::EverythingButReplies),
                             };
@@ -933,6 +971,18 @@ impl ChatView {
                     if !response.context_menu_opened() {
                         *menu = None;
                     }
+                }
+
+                // Forget layouts that are far from the view; only their
+                // heights stay.
+                if cache.len() > settled.visible.len() + 2 * KEEP_AROUND_VIEW {
+                    let from = settled.visible.start.saturating_sub(KEEP_AROUND_VIEW);
+                    let to = (settled.visible.end + KEEP_AROUND_VIEW).min(index.len());
+                    let keep: std::collections::HashSet<u64> = (from..to)
+                        .map(|i| index.seq(i))
+                        .chain(menu.as_ref().map(|m| m.seq))
+                        .collect();
+                    cache.retain(|seq, _| keep.contains(seq));
                 }
             });
         actions
@@ -1067,6 +1117,31 @@ fn selected_text(
     lines.join("\n")
 }
 
+/// The selected text, laying out selected messages that are out of view
+/// for it.
+fn full_selection_text(
+    selection: &Selection,
+    index: &MessageIndex,
+    channel: &Channel,
+    cache: &mut HashMap<u64, Layout>,
+    ctx: &mut LayoutCtx<'_>,
+    key: (u32, u64),
+) -> String {
+    let (min, max) = (selection.min().seq, selection.max().seq);
+    let mut order = Vec::new();
+    for i in 0..index.len() {
+        let seq = index.seq(i);
+        order.push((seq, 0.0));
+        if (min..=max).contains(&seq)
+            && cache.get(&seq).is_none_or(|l| l.key != key)
+            && let Some(msg) = index.message(channel, i)
+        {
+            cache.insert(seq, ctx.layout(msg, key));
+        }
+    }
+    selected_text(selection, &order, cache)
+}
+
 /// The message under `p` (absolute), if any.
 fn hit_message<'a>(
     p: Pos2,
@@ -1103,7 +1178,7 @@ fn handle_selection(
     cache: &HashMap<u64, Layout>,
     state: &mut SelectState,
     split: u64,
-) {
+) -> bool {
     let ctx = ui.ctx().clone();
     let (buttons, down, pointer, time) = ui.input(|i| {
         let buttons: Vec<(Pos2, bool)> = i
@@ -1165,13 +1240,9 @@ fn handle_selection(
     // Ctrl+C copies the selection of the view last clicked, unless a text
     // box has text selected (`SplitInput`'s copy handling).
     let copy = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
-    if copy
-        && !state.selection.is_empty()
+    copy && !state.selection.is_empty()
         && ctx.data(|d| d.get_temp::<u64>(selection_owner_id())) == Some(split)
         && !text_box_has_selection(&ctx)
-    {
-        ctx.copy_text(selected_text(&state.selection, order, cache));
-    }
 }
 
 /// A left press: `mousePressEvent`, or `mouseDoubleClickEvent` for the
@@ -2255,5 +2326,229 @@ mod tests {
             badge_tooltip("cheer 1000", &bits, &msg),
             "Twitch cheer 1000"
         );
+    }
+}
+
+/// Frame cost and layout memory of a chat view over a big scrollback.
+/// Run with `cargo test --release -p chatterino-app chat_view_cost --
+/// --ignored --nocapture`.
+#[cfg(test)]
+mod cost {
+    use super::*;
+    use std::time::Instant;
+
+    /// Resident memory in bytes (Linux), a rough stand-in for heap use:
+    /// the workspace forbids the unsafe code a counting allocator needs.
+    fn rss() -> isize {
+        let statm = std::fs::read_to_string("/proc/self/statm").unwrap_or_default();
+        let pages: isize = statm
+            .split(' ')
+            .nth(1)
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(0);
+        pages * 4096
+    }
+
+    const WORDS: &[&str] = &[
+        "hello",
+        "chat",
+        "LUL",
+        "what",
+        "is",
+        "this",
+        "game",
+        "pog",
+        "the",
+        "streamer",
+        "just",
+        "missed",
+        "that",
+        "jump",
+        "again",
+        "xD",
+        "no",
+        "way",
+        "chatterino.com",
+        "@someone",
+        "monkaS",
+        "KEKW",
+        "true",
+        "real",
+        "W",
+        "L",
+        "ratio",
+        "gg",
+    ];
+
+    fn message(i: usize) -> Message {
+        let n = 3 + i * 7 % 17;
+        let text: Vec<&str> = (0..n)
+            .map(|k| WORDS[(i * 31 + k * 7) % WORDS.len()])
+            .collect();
+        let line = format!(
+            "@badges=subscriber/12,premium/1;color=#1E90FF;display-name=User{u};id=m{i};\
+             tmi-sent-ts=1700000000000;user-id={u} :user{u}!user{u}@user{u} PRIVMSG #c :{}",
+            text.join(" "),
+            u = i % 500,
+        );
+        let chatterino_twitch::TwitchEvent::Message(m) = chatterino_twitch::TwitchEvent::from_irc(
+            chatterino_twitch::irc::IrcMessage::parse(&line).unwrap(),
+        ) else {
+            panic!()
+        };
+        Message::from_chat(&m, &Default::default(), &Default::default())
+    }
+
+    #[test]
+    #[ignore]
+    fn chat_view_cost() {
+        let n: usize = std::env::var("MESSAGES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(20_000);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ctx = egui::Context::default();
+        let dir = std::env::temp_dir().join("chatterino-cost-cache");
+        let mut images = ImageStore::new(
+            rt.handle().clone(),
+            chatterino_providers::http_client(),
+            ctx.clone(),
+            chatterino_providers::cache::DiskCache::new(dir, None),
+        );
+        let badges = Badges::default();
+        let mut channel = Channel::with_limit("c", n + 10);
+        let before = rss();
+        for i in 0..n {
+            channel.push(message(i));
+        }
+        let messages = rss() - before;
+        let mut view = ChatView::default();
+        let input = |events: Vec<egui::Event>| egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(500.0, 800.0))),
+            events,
+            ..Default::default()
+        };
+        let frame = |view: &mut ChatView, channel: &Channel, images: &mut ImageStore, ev| {
+            let t = Instant::now();
+            let mut out = ctx.run_ui(input(ev), |ui| {
+                view.show(ui, 1, channel, images, &badges, 0, None);
+            });
+            out.textures_delta.clear();
+            t.elapsed().as_secs_f64() * 1000.0
+        };
+        let base = rss();
+        let first = frame(&mut view, &channel, &mut images, vec![]);
+        let mut steady = 0.0;
+        for _ in 0..20 {
+            steady += frame(&mut view, &channel, &mut images, vec![]);
+        }
+        let view_bytes = rss() - base;
+        let mut live = 0.0;
+        for i in 0..20 {
+            channel.push(message(n + i));
+            live += frame(&mut view, &channel, &mut images, vec![]);
+        }
+        let mut scrolling = 0.0;
+        for _ in 0..20 {
+            let ev = vec![
+                egui::Event::PointerMoved(pos2(250.0, 400.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, 2000.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                    source: egui::MouseWheelSource::Unknown,
+                },
+            ];
+            scrolling += frame(&mut view, &channel, &mut images, ev);
+        }
+        println!(
+            "{n} messages: {} B/message stored; view {} B ({} B/message); \
+             first frame {first:.1} ms, steady {:.2} ms, new message {:.2} ms, scrolling {:.2} ms",
+            messages / n as isize,
+            view_bytes,
+            view_bytes / n as isize,
+            steady / 20.0,
+            live / 20.0,
+            scrolling / 20.0,
+        );
+    }
+
+    /// Scrolled up, the view stays on the same messages while new ones
+    /// arrive and old ones leave; at the bottom it follows new ones.
+    #[test]
+    fn scrolled_up_view_stays_put() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ctx = egui::Context::default();
+        let mut images = ImageStore::new(
+            rt.handle().clone(),
+            chatterino_providers::http_client(),
+            ctx.clone(),
+            chatterino_providers::cache::DiskCache::new(std::env::temp_dir().join("cv-test"), None),
+        );
+        let badges = Badges::default();
+        let mut channel = Channel::with_limit("c", 300);
+        for i in 0..300 {
+            channel.push(message(i));
+        }
+        let mut view = ChatView::default();
+        let mut frame = |view: &mut ChatView, channel: &Channel, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                view.show(ui, 1, channel, &mut images, &badges, 0, None);
+            });
+            out.textures_delta.clear();
+        };
+        let anchor = |view: &ChatView| view.views[&1].memory.anchor.map(|(seq, _)| seq);
+        for _ in 0..3 {
+            frame(&mut view, &channel, vec![]);
+        }
+        // Following: the view ends with the last message.
+        let v = &view.views[&1];
+        assert_eq!(v.memory.total, v.index.total_height());
+        let wheel = |dy: f32| {
+            vec![
+                egui::Event::PointerMoved(pos2(200.0, 300.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, dy),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                    source: egui::MouseWheelSource::Unknown,
+                },
+            ]
+        };
+        for _ in 0..10 {
+            frame(&mut view, &channel, wheel(400.0));
+        }
+        for _ in 0..30 {
+            frame(&mut view, &channel, vec![]);
+        }
+        let first = anchor(&view).unwrap();
+        let last = channel.messages.back().unwrap().seq;
+        assert!(first < last - 20, "scrolled up: {first} vs {last}");
+        for i in 0..10 {
+            channel.push(message(1000 + i));
+            frame(&mut view, &channel, vec![]);
+            frame(&mut view, &channel, vec![]);
+            assert_eq!(anchor(&view), Some(first));
+        }
+        // Back to the bottom: follows again.
+        for _ in 0..60 {
+            frame(&mut view, &channel, wheel(-4000.0));
+        }
+        for _ in 0..30 {
+            frame(&mut view, &channel, vec![]);
+        }
+        let before = anchor(&view);
+        for i in 0..5 {
+            channel.push(message(2000 + i));
+            frame(&mut view, &channel, vec![]);
+        }
+        assert_ne!(anchor(&view), before);
     }
 }

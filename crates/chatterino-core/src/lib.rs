@@ -21,6 +21,7 @@ pub mod live;
 pub mod live_emotes;
 mod message;
 pub mod message_json;
+pub mod message_view;
 pub mod moderation;
 pub mod paths;
 pub mod recent_messages;
@@ -206,6 +207,38 @@ pub struct Channel {
     next_seq: u64,
     prev_seq: u64,
     limit: usize,
+    /// How the message list changed, for views that follow it
+    /// incrementally ([`message_view::MessageIndex`]).
+    log: MessageLog,
+}
+
+/// Counts changes to a channel's message list, so a view can catch up by
+/// popping from the front and appending at the back instead of
+/// rescanning every message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MessageLog {
+    /// Unique per channel instance.
+    pub channel: u64,
+    /// Bumped on any change other than appending at the back or dropping
+    /// from the front: history put at the start, inserted or replaced
+    /// messages.
+    pub structure: u64,
+    /// Messages dropped from the front since the last structure change.
+    pub popped: u64,
+    /// Messages appended at the back since the last structure change.
+    pub pushed: u64,
+}
+
+impl MessageLog {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self {
+            channel: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            structure: 0,
+            popped: 0,
+            pushed: 0,
+        }
+    }
 }
 
 impl Channel {
@@ -239,6 +272,7 @@ impl Channel {
             next_seq: FIRST_SEQ,
             prev_seq: FIRST_SEQ,
             limit: limit.max(1),
+            log: MessageLog::new(),
         }
     }
 
@@ -260,9 +294,23 @@ impl Channel {
         if self.messages.len() == self.limit
             && let Some(removed) = self.messages.pop_front()
         {
+            self.log.popped += 1;
             self.message_removed_from_start(&removed);
         }
         self.messages.push_back(message);
+        self.log.pushed += 1;
+    }
+
+    /// How the message list changed; see [`MessageLog`].
+    pub fn message_log(&self) -> MessageLog {
+        self.log
+    }
+
+    /// Notes a change other than appending or dropping from the front.
+    pub(crate) fn structure_changed(&mut self) {
+        self.log.structure += 1;
+        self.log.popped = 0;
+        self.log.pushed = 0;
     }
 
     /// The thread a reply belongs to, by root id: the known thread, or a

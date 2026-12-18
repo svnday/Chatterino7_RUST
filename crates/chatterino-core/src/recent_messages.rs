@@ -289,6 +289,7 @@ impl Channel {
             msg.seq = self.prev_seq;
             self.messages.push_front(msg);
         }
+        self.structure_changed();
         self.index_threads();
     }
 
@@ -338,6 +339,7 @@ impl Channel {
         while self.messages.len() > self.limit {
             self.messages.pop_front();
         }
+        self.structure_changed();
         self.index_threads();
     }
 }
