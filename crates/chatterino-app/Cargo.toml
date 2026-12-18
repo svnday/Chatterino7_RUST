@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 arboard.workspace = true
 chatterino-core.workspace = true
+chatterino-gpui.workspace = true
 chatterino-helix.workspace = true
 chatterino-providers.workspace = true
 chatterino-settings.workspace = true

@@ -990,6 +990,15 @@ pub fn layout() -> Vec<Item> {
     );
 
     l.title("Advanced");
+    l.add(
+        Widget::enum_dropdown(
+            "Renderer (requires restart)",
+            &keys::RENDERER,
+            Renderer::ALL,
+            Renderer::name,
+        )
+        .tooltip("GPUI is an experimental second renderer. It shows tabs, splits and chat; everything else still needs egui. Use \"Switch to egui\" in the GPUI window to come back."),
+    );
     l.subtitle("Chat title");
     l.description("In live channels show:");
     l.add(

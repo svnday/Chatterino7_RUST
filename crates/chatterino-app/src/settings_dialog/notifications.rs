@@ -12,7 +12,7 @@ use eframe::egui;
 use super::table::{Column, ColumnKind, EditableTable, Row, TableOptions};
 
 /// `NotificationController::twitchSetting_`.
-pub const TWITCH_CHANNELS: &str = "/notifications/twitch";
+pub const TWITCH_CHANNELS: &str = chatterino_session::NOTIFIED_CHANNELS;
 
 const COLUMNS: [Column; 1] = [Column::new("Twitch channels", ColumnKind::Text, true)];
 

@@ -208,6 +208,12 @@ string_enum! {
 }
 
 string_enum! {
+    /// Which UI toolkit draws the app (a Rust addition). Read once at
+    /// startup, so a change needs a restart.
+    Renderer { Egui = "egui", Gpui = "GPUI (experimental)" }
+}
+
+string_enum! {
     /// `BrowserManifestFormat` in `singletons/NativeMessaging.hpp`.
     BrowserManifestFormat { Chrome = "Chrome", Firefox = "Firefox" }
 }

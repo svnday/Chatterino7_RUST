@@ -1,0 +1,504 @@
+//! The main window: the tab bar, the selected tab's splits and their chat.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use chatterino_core::layout::{Rect, Split, SplitId};
+use chatterino_core::message_view::MessageIndex;
+use chatterino_core::paths::Paths;
+use chatterino_core::theme::{self, Theme, available_themes};
+use chatterino_core::{
+    AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, Message, WHISPERS_CHANNEL,
+};
+use chatterino_session::{Legacy, Session, TokenNotice, streamer_mode};
+use chatterino_settings::enums::Renderer;
+use chatterino_settings::{SaveResult, keys};
+use gpui::{
+    AnyElement, Context, Div, FollowMode, ListAlignment, ListOffset, ListState, SharedString, Task,
+    Window, WindowAppearance, div, list, prelude::*, px,
+};
+use tokio::runtime::Handle;
+
+use crate::message::{Style, message_row, theme_color};
+
+const TAB_BAR_HEIGHT: f32 = 28.0;
+const HEADER_HEIGHT: f32 = 26.0;
+const NOTE_HEIGHT: f32 = 24.0;
+
+/// What a split shows of its channel.
+struct SplitView {
+    /// The messages shown, in order; also reads the ones kept on disk.
+    index: MessageIndex,
+    list: ListState,
+    /// What `list` was last told about.
+    seen: Option<Seen>,
+}
+
+struct Seen {
+    /// `MessageLog::channel` and `structure`.
+    channel: u64,
+    structure: u64,
+    len: usize,
+    /// The number of the last message shown.
+    last: Option<u64>,
+}
+
+impl SplitView {
+    fn new() -> Self {
+        let list = ListState::new(0, ListAlignment::Bottom, px(400.0));
+        list.set_follow_mode(FollowMode::Tail);
+        Self {
+            index: MessageIndex::default(),
+            list,
+            seen: None,
+        }
+    }
+
+    /// Catches up with the channel and tells the list what changed:
+    /// messages only ever leave at the front and arrive at the back,
+    /// unless the channel says its structure changed.
+    fn sync(&mut self, channel: &Channel) {
+        // Where a scrolled-up view is, to stay there if the list has to
+        // start over.
+        let top = (!self.list.is_following_tail())
+            .then(|| self.list.logical_scroll_top())
+            .filter(|top| top.item_ix < self.index.len())
+            .map(|top| (self.index.seq(top.item_ix), top.offset_in_item));
+        self.index.sync(channel, None, &mut |_| 0.0);
+        let log = channel.message_log();
+        let len = self.index.len();
+        let last = len.checked_sub(1).map(|i| self.index.seq(i));
+        let kept = self
+            .seen
+            .as_ref()
+            .filter(|seen| seen.channel == log.channel && seen.structure == log.structure)
+            .and_then(|seen| {
+                // How many of the messages shown before are still there.
+                let kept = match seen.last {
+                    Some(seq) => self.index.find(seq)? + 1,
+                    None => 0,
+                };
+                (kept <= seen.len).then_some((seen.len - kept, kept))
+            });
+        match kept {
+            Some((dropped, kept)) => {
+                if dropped > 0 {
+                    self.list.splice(0..dropped, 0);
+                }
+                if len > kept {
+                    self.list.splice(kept..kept, len - kept);
+                }
+            }
+            None => {
+                self.list.reset(len);
+                if let Some((seq, offset_in_item)) = top
+                    && let Some(item_ix) = self.index.find(seq)
+                {
+                    self.list.scroll_to(ListOffset {
+                        item_ix,
+                        offset_in_item,
+                    });
+                }
+            }
+        }
+        self.seen = Some(Seen {
+            channel: log.channel,
+            structure: log.structure,
+            len,
+            last,
+        });
+    }
+}
+
+pub struct ChatWindow {
+    session: Session,
+    theme: Theme,
+    style: Style,
+    splits: HashMap<SplitId, SplitView>,
+    /// The settings generation (and streamer mode) last applied.
+    applied: Option<u64>,
+    /// Shown in every channel once: logging in again needs egui.
+    login_warned: bool,
+    _wakes: Task<()>,
+}
+
+impl ChatWindow {
+    pub fn new(runtime: Handle, extra_channels: &[String], cx: &mut Context<Self>) -> Self {
+        let (repaint, mut wakes) = crate::wake::channel();
+        let session = Session::new(
+            runtime,
+            repaint,
+            chatterino_providers::http_client(),
+            extra_channels,
+            &Legacy::default(),
+        );
+        // Background work asks to draw through `repaint`; catch up here,
+        // on the UI thread.
+        let wakes = cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            while wakes.next(|after: Duration| executor.timer(after)).await {
+                if this.update(cx, |this, cx| this.tick(cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        // When the window closes: save, and end the logs.
+        cx.on_release(|this, _| {
+            this.session.save_layout();
+            this.session.settings.save();
+            this.session.shutdown();
+        })
+        .detach();
+        let theme = Theme::default();
+        let style = Style::new(&theme, "", 13.0);
+        let mut window = Self {
+            session,
+            theme,
+            style,
+            splits: HashMap::new(),
+            applied: None,
+            login_warned: false,
+            _wakes: wakes,
+        };
+        window.session.sync_channels(std::iter::empty());
+        window.tick(cx);
+        window
+    }
+
+    /// Applies what arrived since the last call, like one egui frame's
+    /// worth of bookkeeping.
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        let generation = self.session.settings.generation() << 1
+            | u64::from(streamer_mode::is_active(&self.session.settings));
+        if self.applied != Some(generation) {
+            self.applied = Some(generation);
+            self.session.apply_chat_settings();
+            self.load_appearance(cx);
+        }
+        self.session.apply_frame_settings();
+        let auth_failed = self.session.pump().auth_failed;
+        let expired = self.session.check_token() == Some(TokenNotice::Expired);
+        if (auth_failed || expired) && !std::mem::replace(&mut self.login_warned, true) {
+            let text = "Your saved login no longer works. Switch to egui to log in again.";
+            for channel in &mut self.session.state.channels {
+                channel.push(Message::system(text));
+            }
+        }
+        self.session.emotes.poll(&mut self.session.state);
+        // Sounds, toasts and taskbar flashes aren't ported yet.
+        self.session.state.alerts.clear();
+        self.session.services.take_alerts();
+        self.sync_views();
+        cx.notify();
+    }
+
+    /// `Theme::update` and the chat font, from the settings.
+    fn load_appearance(&mut self, cx: &mut Context<Self>) {
+        let s = &self.session.settings;
+        let paths = Paths::new(None).ok();
+        let themes = available_themes(paths.as_ref().map(|p| p.themes.as_path()));
+        let os_light = matches!(
+            cx.window_appearance(),
+            WindowAppearance::Light | WindowAppearance::VibrantLight
+        );
+        let key = theme::current_key(
+            &s.get(&keys::THEME_NAME),
+            &s.get(&keys::LIGHT_SYSTEM_THEME_NAME),
+            &s.get(&keys::DARK_SYSTEM_THEME_NAME),
+            Some(os_light),
+        )
+        .to_owned();
+        self.theme = Theme::load(&key, &themes);
+        chatterino_core::color::set_light_theme(self.theme.is_light);
+        // Points to pixels, as Qt does at 96 DPI.
+        let size = f64::from(s.get(&keys::CHAT_FONT_SIZE)) * 96.0 / 72.0;
+        self.style = Style::new(&self.theme, &s.get(&keys::CHAT_FONT_FAMILY), size as f32);
+        self.style.announcement_header = s.get(&keys::SHOW_ANNOUNCEMENT_HEADER);
+        self.style.subscription_header = s.get(&keys::SHOW_SUBSCRIPTION_HEADER);
+        self.style.watch_streak_header = s.get(&keys::SHOW_WATCH_STREAK_HEADER);
+        self.style.header_timestamps = s.get(&keys::SHOW_HEADER_TIMESTAMPS);
+        self.style.hide_moderated = s.get(&keys::HIDE_MODERATED);
+        // `hideModerationActions || shouldHideModActions()`.
+        self.style.hide_moderation_actions = s.get(&keys::HIDE_MODERATION_ACTIONS)
+            || streamer_mode::hides(s, &keys::STREAMER_MODE_HIDE_MOD_ACTIONS);
+        self.style.hide_restricted =
+            streamer_mode::hides(s, &keys::STREAMER_MODE_HIDE_RESTRICTED_USERS);
+    }
+
+    fn selected_tab(&self) -> usize {
+        let Some(main) = self.session.layout.main_index() else {
+            return 0;
+        };
+        let tabs = &self.session.layout.windows[main].tabs;
+        tabs.iter().position(|t| t.selected).unwrap_or(0)
+    }
+
+    fn select_tab(&mut self, index: usize) {
+        for (i, tab) in self
+            .session
+            .layout
+            .main_window_mut()
+            .tabs
+            .iter_mut()
+            .enumerate()
+        {
+            tab.selected = i == index;
+        }
+        self.session.save_layout();
+        self.sync_views();
+    }
+
+    /// Brings the selected tab's splits up to date with their channels.
+    fn sync_views(&mut self) {
+        let selected = self.selected_tab();
+        let Some(main) = self.session.layout.main_index() else {
+            return;
+        };
+        let Some(tab) = self.session.layout.windows[main].tabs.get(selected) else {
+            return;
+        };
+        for split in tab.splits.splits() {
+            let Some(channel) =
+                split_channel_name(split).and_then(|name| self.session.state.channel(&name))
+            else {
+                continue;
+            };
+            self.splits
+                .entry(split.id)
+                .or_insert_with(SplitView::new)
+                .sync(channel);
+        }
+    }
+
+    /// The message a split's list shows at `index`.
+    fn message_element(&self, split: SplitId, channel: &str, index: usize) -> AnyElement {
+        let message = self.splits.get(&split).and_then(|view| {
+            let channel = self.session.state.channel(channel)?;
+            view.index.message(channel, index)
+        });
+        match message {
+            Some(message) => message_row(&message, &self.style).into_any_element(),
+            None => div().into_any_element(),
+        }
+    }
+
+    /// `Settings: Renderer` back to egui, then the app starts again.
+    fn switch_to_egui(&mut self, cx: &mut Context<Self>) {
+        self.session.settings.set(&keys::RENDERER, Renderer::Egui);
+        self.session.save_layout();
+        // Restarting with the setting unsaved would come right back here.
+        if self.session.settings.save() == SaveResult::Failed {
+            tracing::error!("could not save the settings; not restarting");
+            return;
+        }
+        match std::env::current_exe() {
+            Ok(exe) => {
+                let mut command = std::process::Command::new(exe);
+                // Channels given as arguments are saved tabs by now, and
+                // the override would bring the restarted app right back.
+                command.env_remove(crate::RENDERER_ENV);
+                if let Err(err) = command.spawn() {
+                    tracing::error!("could not restart: {err}");
+                    return;
+                }
+                cx.quit();
+            }
+            Err(err) => tracing::error!("could not find the app to restart: {err}"),
+        }
+    }
+
+    fn tab_bar(&self, cx: &mut Context<Self>) -> Div {
+        let tabs = &self.theme.tabs;
+        let selected = self.selected_tab();
+        let mut bar = div()
+            .h(px(TAB_BAR_HEIGHT))
+            .w_full()
+            .flex()
+            .flex_none()
+            .items_center()
+            .overflow_hidden()
+            .text_size(px(12.0))
+            .bg(theme_color(tabs.regular.backgrounds.regular));
+        let main = self.session.layout.main_index().unwrap_or(0);
+        for (i, tab) in self.session.layout.windows[main].tabs.iter().enumerate() {
+            let colors = if i == selected {
+                &tabs.selected
+            } else {
+                &tabs.regular
+            };
+            let hover = theme_color(colors.backgrounds.hover);
+            bar = bar.child(
+                div()
+                    .id(("tab", i))
+                    .h_full()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .px(px(10.0))
+                    .bg(theme_color(colors.backgrounds.regular))
+                    .border_t_2()
+                    .border_color(theme_color(colors.line.regular))
+                    .text_color(theme_color(colors.text))
+                    .hover(move |style| style.bg(hover))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_tab(i);
+                        cx.notify();
+                    }))
+                    .child(SharedString::from(tab.title())),
+            );
+        }
+        let state = &self.session.state;
+        let status = if state.connected {
+            String::new()
+        } else {
+            state.status.clone()
+        };
+        let text = theme_color(tabs.regular.text);
+        bar.child(div().flex_1())
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(8.0))
+                    .text_color(theme_color(self.theme.messages.text_colors.system))
+                    .child(SharedString::from(status)),
+            )
+            .child(
+                div()
+                    .id("switch-to-egui")
+                    .flex_none()
+                    .mx(px(4.0))
+                    .px(px(8.0))
+                    .py(px(2.0))
+                    .rounded(px(3.0))
+                    .border_1()
+                    .border_color(theme_color(tabs.divider_line))
+                    .text_color(text)
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.switch_to_egui(cx)))
+                    .child("Switch to egui"),
+            )
+    }
+
+    fn split(&self, split: &Split, rect: Rect, cx: &mut Context<Self>) -> Div {
+        let splits = &self.theme.splits;
+        let header = div()
+            .h(px(HEADER_HEIGHT))
+            .w_full()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .text_size(px(12.0))
+            .bg(theme_color(splits.header.background))
+            .border_1()
+            .border_color(theme_color(splits.header.border))
+            .text_color(theme_color(splits.header.text))
+            .child(SharedString::from(split_title(split)));
+        let chat = match (split_channel_name(split), self.splits.get(&split.id)) {
+            (Some(channel), Some(view)) => {
+                let this = cx.weak_entity();
+                let id = split.id;
+                div().flex_1().overflow_hidden().child(
+                    list(view.list.clone(), move |index, _, cx| {
+                        this.upgrade().map_or_else(
+                            || div().into_any_element(),
+                            |this| this.read(cx).message_element(id, &channel, index),
+                        )
+                    })
+                    .size_full(),
+                )
+            }
+            _ => div().flex_1(),
+        };
+        let note = div()
+            .h(px(NOTE_HEIGHT))
+            .w_full()
+            .flex()
+            .flex_none()
+            .items_center()
+            .px(px(8.0))
+            .text_size(px(11.0))
+            .bg(theme_color(splits.input.background))
+            .text_color(theme_color(self.theme.messages.text_colors.system))
+            .child("Typing isn't in the GPUI renderer yet. Switch to egui to chat.");
+        div()
+            .absolute()
+            .left(px(rect.x))
+            .top(px(rect.y))
+            .w(px(rect.w))
+            .h(px(rect.h))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(theme_color(self.theme.messages.backgrounds.regular))
+            .child(header)
+            .child(chat)
+            .child(note)
+    }
+}
+
+impl Render for ChatWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let size = window.viewport_size();
+        let area = Rect::new(
+            0.0,
+            0.0,
+            size.width.as_f32(),
+            (size.height.as_f32() - TAB_BAR_HEIGHT).max(0.0),
+        );
+        let selected = self.selected_tab();
+        let main = self.session.layout.main_index().unwrap_or(0);
+        let placement = self.session.layout.windows[main]
+            .tabs
+            .get_mut(selected)
+            .map(|tab| tab.splits.layout(area, 1.0))
+            .unwrap_or_default();
+        let mut body = div().relative().flex_1().w_full();
+        if let Some(tab) = self.session.layout.windows[main].tabs.get(selected) {
+            for split in tab.splits.splits() {
+                if let Some((_, rect)) = placement.splits.iter().find(|(id, _)| *id == split.id) {
+                    body = body.child(self.split(split, *rect, cx));
+                }
+            }
+        }
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme_color(self.theme.splits.background))
+            .child(self.tab_bar(cx))
+            .child(body)
+    }
+}
+
+/// The channel whose messages a split shows.
+fn split_channel_name(split: &Split) -> Option<String> {
+    match split.kind.as_str() {
+        // Merged multi-channel chat isn't ported: the active channel.
+        "multi" => split
+            .multi
+            .as_ref()
+            .and_then(|m| {
+                m.children
+                    .get(m.active.min(m.children.len().saturating_sub(1)))
+            })
+            .cloned(),
+        "mentions" => Some(MENTIONS_CHANNEL.to_owned()),
+        "automod" => Some(AUTOMOD_CHANNEL.to_owned()),
+        "live" => Some(LIVE_CHANNEL.to_owned()),
+        "whispers" => Some(WHISPERS_CHANNEL.to_owned()),
+        _ => split.twitch_channel().map(|c| Channel::new(c).name),
+    }
+}
+
+/// What a split's header shows.
+fn split_title(split: &Split) -> String {
+    match split.kind.as_str() {
+        "mentions" => "Mentions".to_owned(),
+        "automod" => "AutoMod".to_owned(),
+        "live" => "Live".to_owned(),
+        "whispers" => "Whispers".to_owned(),
+        _ => split_channel_name(split).unwrap_or_else(|| "empty".to_owned()),
+    }
+}

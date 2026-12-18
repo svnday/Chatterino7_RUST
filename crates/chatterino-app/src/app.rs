@@ -42,10 +42,9 @@ use crate::split_input::{CompletionInput, InputAction, ReplyTarget, SplitInput};
 use crate::user_card::{CardAction, CardEnv, UserCards};
 use crate::window_hotkeys::{self, WindowAction};
 use chatterino_core::highlights::HighlightSettings;
-use chatterino_core::ignores::{IgnoreSettings, ShowBlockedUsersMessages};
 use chatterino_core::split_header::{self, HeaderSettings};
 use chatterino_core::split_menu::MenuAction;
-use chatterino_session::{Legacy, Session, TokenNotice, moderation_options, settings_dir};
+use chatterino_session::{Legacy, Session, TokenNotice, settings_dir};
 use commands::{CommandContext, Commands};
 
 const TABS_KEY: &str = "tabs";
@@ -375,9 +374,6 @@ pub struct ChatterinoApp {
     pub crash_dialog: Option<LastRunCrashDialog>,
     /// The window title last sent to the OS.
     title: String,
-    /// Writes the chat logs (`Logging`).
-    logger: chatterino_core::logging::SharedLogger,
-    applied_logging_generation: Option<u64>,
     /// `Notebook::tabHistory_` of the main window.
     tab_history: chatterino_core::tab_history::TabHistory,
     /// `NotebookTab::highlightState`.
@@ -464,7 +460,6 @@ impl ChatterinoApp {
             helix.clone(),
             cc.egui_ctx.clone(),
         );
-        let logger = chatterino_core::logging::Logger::new(log_settings(&session.settings));
         let uploader = crate::image_uploader::ImageUploader::new(
             runtime.clone(),
             http.clone(),
@@ -510,8 +505,6 @@ impl ChatterinoApp {
             theme_reload: None,
             crash_dialog: None,
             title: String::new(),
-            logger,
-            applied_logging_generation: None,
             tab_history: Default::default(),
             tab_highlights: Default::default(),
             quick_switcher: QuickSwitcher::default(),
@@ -532,7 +525,6 @@ impl ChatterinoApp {
             applied_hotkeys_generation: None,
             session,
         };
-        app.session.state.set_logger(Some(app.logger.clone()));
         app.command_items = commands::completion_items(&app.commands);
         app.load_theme();
         app.load_appearance();
@@ -3080,18 +3072,6 @@ impl ChatterinoApp {
 }
 
 impl ChatterinoApp {
-    /// Hands the `/logging` settings to the logger when they change
-    /// (`Logging` and `LoggingChannel` listen to them).
-    fn apply_logging_settings(&mut self) {
-        let generation = self.session.settings.generation();
-        if self.applied_logging_generation == Some(generation) {
-            return;
-        }
-        self.applied_logging_generation = Some(generation);
-        self.logger
-            .set_settings(log_settings(&self.session.settings));
-    }
-
     /// Rebuilds highlights and ignores when their settings change
     /// (`HighlightController` listens to `sharedHighlights`; ignores are
     /// read from the settings for every message).
@@ -3104,46 +3084,8 @@ impl ChatterinoApp {
             return;
         }
         self.applied_settings_generation = Some(generation);
+        self.session.apply_chat_settings();
         let s = &self.session.settings;
-        self.session
-            .state
-            .set_highlight_settings(HighlightSettings::from_values(
-                s.get_raw(HighlightSettings::HIGHLIGHTS_PATH),
-                s.get_raw(HighlightSettings::BLACKLIST_PATH),
-            ));
-        let old = self.session.state.ignores();
-        self.session.state.set_ignores(IgnoreSettings {
-            phrases: s.get_serde(keys::IGNORED_MESSAGES),
-            enable_twitch_blocked_users: s.get(&keys::ENABLE_TWITCH_BLOCKED_USERS),
-            show_blocked_users_messages: ShowBlockedUsersMessages::from_setting(i64::from(
-                s.get(&keys::SHOW_BLOCKED_USERS_MESSAGES),
-            )),
-            blocked_user_ids: old.blocked_user_ids.clone(),
-            blocked_user_logins: old.blocked_user_logins.clone(),
-        });
-        // IrcMessageHandler: `streamerModeSuppressInlineWhispers`.
-        self.session.state.inline_whispers = s.get(&keys::INLINE_WHISPERS)
-            && !crate::streamer_mode::hides(s, &keys::STREAMER_MODE_SUPPRESS_INLINE_WHISPERS);
-        self.session.services.set_notify_options(notify_options(s));
-        self.session
-            .state
-            .set_find_all_usernames(s.get(&keys::FIND_ALL_USERNAMES));
-        self.session
-            .state
-            .set_channel_links(s.get(&keys::CHANNEL_LINKS));
-        self.session.state.set_abnormal_nonces(
-            s.get(&keys::CLIENT_DETECTION) && s.get(&keys::ABNORMAL_NONCE_DETECTION),
-        );
-        self.session
-            .state
-            .set_markdown(s.get(&keys::MARKDOWN_PARSING));
-        self.session.state.set_stack_bits(s.get(&keys::STACK_BITS));
-        self.session
-            .state
-            .set_scrollback_limit(s.get(&keys::SCROLLBACK_SPLIT_LIMIT).max(1) as usize);
-        if let Ok(mut personal) = self.session.state.personal_emotes.write() {
-            personal.set_enabled(s.get(&keys::ENABLE_SEVEN_TV_PERSONAL_EMOTES));
-        }
         self.filter_records = chatterino_core::filters::records_from_json(
             s.get_raw(chatterino_core::filters::FILTERS_PATH),
         );
@@ -3216,24 +3158,6 @@ fn notification_sound(settings: &Settings) -> chatterino_core::highlights::Sound
         Sound::Custom(settings.get(&keys::NOTIFICATION_PATH_SOUND))
     } else {
         Sound::Default(&DEFAULT_SOUNDS[0])
-    }
-}
-
-/// What `notifyTwitchChannelLive` looks at.
-fn notify_options(settings: &Settings) -> chatterino_core::notifications::NotifyOptions {
-    chatterino_core::notifications::NotifyOptions {
-        channels: settings
-            .get_serde::<Vec<String>>(crate::settings_dialog::notifications::TWITCH_CHANNELS),
-        suppress_initial: settings.get(&keys::SUPPRESS_INITIAL_LIVE_NOTIFICATION),
-        suppress_all: crate::streamer_mode::hides(
-            settings,
-            &keys::STREAMER_MODE_SUPPRESS_LIVE_NOTIFICATIONS,
-        ),
-        // Toasts are for Windows (`Toasts::isEnabled`).
-        toast: cfg!(windows) && settings.get(&keys::NOTIFICATION_TOAST),
-        play_sound: settings.get(&keys::NOTIFICATION_PLAY_SOUND),
-        flash_taskbar: settings.get(&keys::NOTIFICATION_FLASH_TASKBAR),
-        on_any_channel: settings.get(&keys::NOTIFICATION_ON_ANY_CHANNEL),
     }
 }
 
@@ -3417,7 +3341,6 @@ struct Appearance {
 impl eframe::App for ChatterinoApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.apply_highlight_settings();
-        self.apply_logging_settings();
         self.apply_appearance_settings();
         crate::link_info::set_options(crate::link_info::TooltipOptions::from_settings(
             &self.session.settings,
@@ -3469,16 +3392,7 @@ impl eframe::App for ChatterinoApp {
         self.search_popups.set_badge_options(badge_options);
         self.thread_popups.set_badge_options(badge_options);
         self.user_cards.set_badge_options(badge_options);
-        self.session.state.replies = chatterino_core::threads::ReplyOptions {
-            strip_reply_mention: self.session.settings.get(&keys::STRIP_REPLY_MENTION),
-            hide_reply_context: self.session.settings.get(&keys::HIDE_REPLY_CONTEXT),
-            auto_sub_to_participated_threads: self
-                .session
-                .settings
-                .get(&keys::AUTO_SUB_TO_PARTICIPATED_THREADS),
-        };
-        self.session.state.moderation = moderation_options(&self.session.settings);
-        self.session.state.similarity = similarity_options(&self.session.settings);
+        self.session.apply_frame_settings();
         if let Some(dialog) = &self.crash_dialog
             && !dialog.show(&self.ctx)
         {
@@ -3608,7 +3522,7 @@ impl eframe::App for ChatterinoApp {
 
     fn on_exit(&mut self) {
         // The logs get their closing lines.
-        self.logger.shutdown();
+        self.session.shutdown();
     }
 
     fn auto_save_interval(&self) -> std::time::Duration {
@@ -3624,26 +3538,6 @@ fn repaint_handle(ctx: &egui::Context) -> chatterino_session::Repaint {
         None => ctx.request_repaint(),
         Some(after) => ctx.request_repaint_after(after),
     })
-}
-
-/// The `/logging` settings, and the reply options the log lines depend on.
-fn log_settings(settings: &Settings) -> chatterino_core::logging::LogSettings {
-    let listed: Vec<crate::settings_dialog::moderation::ChannelLog> =
-        settings.get_serde(chatterino_settings::keys::LOGGED_CHANNELS);
-    chatterino_core::logging::LogSettings {
-        enabled: settings.get(&keys::ENABLE_LOGGING),
-        only_listed: settings.get(&keys::ONLY_LOG_LISTED_CHANNELS),
-        listed: listed
-            .into_iter()
-            .map(|c| c.channel_name.to_lowercase())
-            .collect(),
-        separate_stream_logs: settings.get(&keys::SEPARATELY_STORE_STREAM_LOGS),
-        timestamp_format: settings.get(&keys::LOG_TIMESTAMP_FORMAT),
-        use_twitch_timestamps: settings.get(&keys::TRY_USE_TWITCH_TIMESTAMPS),
-        base_dir: crate::settings_dialog::moderation::logs_dir(settings).unwrap_or_default(),
-        strip_reply_mention: settings.get(&keys::STRIP_REPLY_MENTION),
-        hide_reply_context: settings.get(&keys::HIDE_REPLY_CONTEXT),
-    }
 }
 
 /// The folder the first Rust builds kept the layout in, before
@@ -3769,21 +3663,6 @@ fn disk_cache(runtime: &Handle) -> DiskCache {
         let _ = tokio::task::spawn_blocking(move || old.remove_old()).await;
     });
     cache
-}
-
-/// The `similarity/*` settings, for the chat state.
-fn similarity_options(settings: &Settings) -> chatterino_core::similarity::SimilarityOptions {
-    chatterino_core::similarity::SimilarityOptions {
-        enabled: settings.get(&keys::SIMILARITY_ENABLED),
-        color_disabled: settings.get(&keys::COLOR_SIMILAR_DISABLED),
-        by_same_user: settings.get(&keys::HIDE_SIMILAR_BY_SAME_USER),
-        hide_myself: settings.get(&keys::HIDE_SIMILAR_MYSELF),
-        shown_trigger_highlights: settings.get(&keys::SHOWN_SIMILAR_TRIGGER_HIGHLIGHTS),
-        hide: settings.get(&keys::HIDE_SIMILAR),
-        percentage: settings.get(&keys::SIMILARITY_PERCENTAGE),
-        max_delay: settings.get(&keys::HIDE_SIMILAR_MAX_DELAY),
-        max_messages: settings.get(&keys::HIDE_SIMILAR_MAX_MESSAGES_TO_CHECK),
-    }
 }
 
 /// `Window::onAccountSelected`: `Version::fullVersion`, plus the account

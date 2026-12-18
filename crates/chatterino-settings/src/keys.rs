@@ -557,6 +557,8 @@ settings! {
     PLUGINS_ENABLED: bool = "/plugins/supportEnabled", false;
     /// C++ `enabledPlugins`.
     ENABLED_PLUGINS: Vec<String> = "/plugins/enabledPlugins", Vec::new();
+    /// The UI toolkit that draws the app (a Rust addition).
+    RENDERER: Renderer = "/appearance/renderer", Renderer::Egui;
     /// C++ `soundBackend`.
     SOUND_BACKEND: SoundBackend = "/sound/backend", SoundBackend::Miniaudio;
     /// C++ `soundMiniaudioKeepEngineAlive`.
