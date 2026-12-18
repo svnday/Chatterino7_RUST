@@ -75,7 +75,7 @@ pub fn estimate_height(msg: &Message, width: f32, measure: &dyn TextMeasure) -> 
                     flow.add(measure.text_width(w), line);
                 }
             }
-            Word::LinkSpan { start, end } => {
+            Word::LinkSpan { start, end } | Word::ChannelLink { start, end } => {
                 let link = msg.text.get(*start as usize..*end as usize).unwrap_or("");
                 flow.add(measure.text_width(link), line)
             }
