@@ -187,7 +187,7 @@ jobs:
 
             Windows 10 or 11, 64-bit. The app updates itself: an update button appears at the top right when a newer version is out.
 
-            An unofficial rebuild of Chatterino7, made for fun as a test for some friends and not affiliated with the Chatterino or 7TV teams. Report bugs in this repository's [issues](https://github.com/svnday/Chatterino7_RustRebuild/issues).
+            An unofficial rebuild of Chatterino7, made for fun as a test for some friends and not affiliated with the Chatterino or 7TV teams. Report bugs in this repository's [issues](https://github.com/svnday/Chatterino7_RUST/issues).
 
           files: |
             ${{ steps.package.outputs.BASE_NAME }}.Installer.exe

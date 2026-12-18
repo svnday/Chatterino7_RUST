@@ -54,7 +54,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 # update.json: what the app's updater (crates/chatterino-app/src/updates.rs)
 # reads from the release, `releases/latest/download/update.json` for stable
 # and `releases/download/nightly/update.json` for beta.
-$repo = if ($Env:GITHUB_REPOSITORY) { $Env:GITHUB_REPOSITORY } else { "svnday/Chatterino7_RustRebuild" };
+$repo = if ($Env:GITHUB_REPOSITORY) { $Env:GITHUB_REPOSITORY } else { "svnday/Chatterino7_RUST" };
 $tag = if ($isTagged) {
     if ($Env:GITHUB_REF_NAME) { $Env:GITHUB_REF_NAME } else { git describe --tags --exact-match --match 'rust-v*' }
 }

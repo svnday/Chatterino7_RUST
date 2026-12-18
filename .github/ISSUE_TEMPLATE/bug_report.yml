@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         Thanks for reporting! This is an unofficial rebuild: please don't take its bugs to the Chatterino or 7TV teams.
-        Check the [open issues](https://github.com/svnday/Chatterino7_RustRebuild/issues) first, in case it is already reported.
+        Check the [open issues](https://github.com/svnday/Chatterino7_RUST/issues) first, in case it is already reported.
   - type: textarea
     id: what-happened
     attributes:

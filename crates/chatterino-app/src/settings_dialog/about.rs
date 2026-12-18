@@ -127,7 +127,7 @@ pub fn build_string() -> String {
     }
     let hash = env!("CHATTERINO_GIT_HASH");
     s.push_str(&format!(
-        " (commit <a href=\"https://github.com/svnday/Chatterino7_RustRebuild/commit/{hash}\">{hash}</a>"
+        " (commit <a href=\"https://github.com/svnday/Chatterino7_RUST/commit/{hash}\">{hash}</a>"
     ));
     s.push_str(if env!("CHATTERINO_GIT_MODIFIED") == "1" {
         " modified)"

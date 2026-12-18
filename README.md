@@ -16,7 +16,7 @@ feature with the C++ files it came from.
 
 ## Download
 
-**[⬇ Download the installer for Windows](https://github.com/svnday/Chatterino7_RustRebuild/releases/latest/download/Chatterino.Rust.Installer.exe)**
+**[⬇ Download the installer for Windows](https://github.com/svnday/Chatterino7_RUST/releases/latest/download/Chatterino.Rust.Installer.exe)**
 (64-bit Windows 10 or 11)
 
 1. Run `Chatterino.Rust.Installer.exe`.
@@ -28,13 +28,13 @@ feature with the C++ files it came from.
 Other downloads:
 
 - **Portable** (no install, settings stay in its folder):
-  [Chatterino.Rust.Portable.zip](https://github.com/svnday/Chatterino7_RustRebuild/releases/latest/download/Chatterino.Rust.Portable.zip).
+  [Chatterino.Rust.Portable.zip](https://github.com/svnday/Chatterino7_RUST/releases/latest/download/Chatterino.Rust.Portable.zip).
   Right-click it, **Extract All**, then run `chatterino.exe` from the extracted
   folder.
 - **Beta**: the newest build of `master`, rebuilt after every change and
-  untested: [nightly installer](https://github.com/svnday/Chatterino7_RustRebuild/releases/download/nightly/Chatterino.Rust.Nightly.Installer.exe),
-  [nightly portable](https://github.com/svnday/Chatterino7_RustRebuild/releases/download/nightly/Chatterino.Rust.Nightly.Portable.zip).
-- Every version and its release notes: [Releases](https://github.com/svnday/Chatterino7_RustRebuild/releases).
+  untested: [nightly installer](https://github.com/svnday/Chatterino7_RUST/releases/download/nightly/Chatterino.Rust.Nightly.Installer.exe),
+  [nightly portable](https://github.com/svnday/Chatterino7_RUST/releases/download/nightly/Chatterino.Rust.Nightly.Portable.zip).
+- Every version and its release notes: [Releases](https://github.com/svnday/Chatterino7_RUST/releases).
 
 **Updates** come by themselves: when a newer version is out, an update
 button appears at the top right of the window; click it, then **Install**.
@@ -56,9 +56,9 @@ separate from C++ Chatterino. For maintainers: [making a release](docs/releasing
 
 ## Support
 
-- **Bugs**: [open a bug report](https://github.com/svnday/Chatterino7_RustRebuild/issues/new?template=bug_report.yml).
+- **Bugs**: [open a bug report](https://github.com/svnday/Chatterino7_RUST/issues/new?template=bug_report.yml).
   It asks for your app version (Settings > About) and Windows version.
-- **Questions and ideas**: [open an issue](https://github.com/svnday/Chatterino7_RustRebuild/issues/new),
+- **Questions and ideas**: [open an issue](https://github.com/svnday/Chatterino7_RUST/issues/new),
   or message `sundei` on Discord.
 
 ## Building

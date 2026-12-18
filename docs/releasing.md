@@ -1,7 +1,7 @@
 # Releasing
 
 The app has two update channels, both on the
-[GitHub releases page](https://github.com/svnday/Chatterino7_RustRebuild/releases):
+[GitHub releases page](https://github.com/svnday/Chatterino7_RUST/releases):
 
 | Channel    | Where it comes from                                                      | Who gets it                                                          |
 | ---------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------- |
@@ -44,7 +44,7 @@ There is nothing to do for beta: merging to `master` publishes it.
    in the files; leave the title and notes empty or write your own).
 
 4. Wait for the **Rust release** workflow
-   ([Actions tab](https://github.com/svnday/Chatterino7_RustRebuild/actions/workflows/rust-release.yml))
+   ([Actions tab](https://github.com/svnday/Chatterino7_RUST/actions/workflows/rust-release.yml))
    to finish, about 15 minutes. It checks that the tag matches the Cargo version
    (it fails if you skipped step 2), builds the installer and portable zip, and
    publishes the release as **Latest** with generated release notes.
