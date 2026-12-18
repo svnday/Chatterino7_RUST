@@ -30,7 +30,9 @@ use eframe::egui::{self, Align2, FontId, Sense, vec2};
 use tokio::runtime::Handle;
 
 use crate::accounts::{self, Account};
-use crate::chat_view::{BadgeOptions, ChatAction, ChatView, ReplyViewOptions, theme_color as rgba};
+use crate::chat_view::{
+    BadgeOptions, ChatAction, ChatView, HeaderOptions, ReplyViewOptions, theme_color as rgba,
+};
 use crate::crash::LastRunCrashDialog;
 use crate::emotes::EmoteLoader;
 use crate::fonts::{self, FontSettings};
@@ -435,6 +437,7 @@ impl ChatterinoApp {
         let http = chatterino_providers::http_client();
         let helix = chatterino_helix::Helix::new(http.clone());
         update_helix(&helix, account.as_ref());
+        crate::link_info::init(runtime.clone(), http.clone(), cc.egui_ctx.clone());
         let images = ImageStore::new(
             runtime.clone(),
             http.clone(),
@@ -1105,6 +1108,10 @@ impl ChatterinoApp {
                             self.split_hotkey(id, &name, &args);
                         }
                     }
+                    WindowAction::ToggleLocalR9K => {
+                        let hide = self.settings.get(&keys::HIDE_SIMILAR);
+                        self.settings.set(&keys::HIDE_SIMILAR, !hide);
+                    }
                     WindowAction::ChangeMultichannelContext(arg) => {
                         if let Some(id) = hotkey_split {
                             self.change_multichannel_context(id, arg.as_deref());
@@ -1551,7 +1558,11 @@ impl ChatterinoApp {
             return;
         };
         if channel.is_special() {
-            // TODO: `/w` from the whispers split, with the commands port.
+            // CommandController::execCommand: nothing but commands can be
+            // typed in the whispers channel.
+            if channel.name == WHISPERS_CHANNEL && !message.trim().is_empty() {
+                channel.push(Message::system("Use /w <username> <message> to whisper"));
+            }
             return;
         }
         let Some(login) = self.account.as_ref().map(|a| &a.login) else {
@@ -1845,7 +1856,7 @@ impl ChatterinoApp {
     }
 
     /// A split showing this channel: the focused one if it does.
-    fn split_showing(&self, channel: &str) -> Option<SplitId> {
+    pub(crate) fn split_showing(&self, channel: &str) -> Option<SplitId> {
         let shows = |id: SplitId| {
             self.find_split(id)
                 .and_then(|s| s.twitch_channel())
@@ -1892,6 +1903,7 @@ impl ChatterinoApp {
                 *multi = MultiChannel::new(spec.children.clone(), spec.indicator, spec.active);
             }
             multi.set_active(spec.active);
+            multi.channel.set_limit(self.state.scrollback_limit());
             let state = &self.state;
             multi.sync(|name| state.channel(name));
         }
@@ -2054,25 +2066,28 @@ impl ChatterinoApp {
         }
     }
 
+    /// Opens a user card (`UserInfoPopup::setData`).
+    pub(crate) fn open_user_card(&mut self, split: SplitId, user: &str, channel: &str) {
+        let blacklist = self.state.highlight_settings().blacklist.clone();
+        let env = CardEnv {
+            state: &self.state,
+            my_login: self.account.as_ref().map(|a| a.login.as_str()),
+            timeout_buttons: &[],
+            auto_close: false,
+            blacklist: &blacklist,
+            blocked_user_ids: &self.state.ignores().blocked_user_ids,
+            user_data: &self.user_data,
+            hide_notes: false,
+            show_pronouns: self.settings.get(&keys::SHOW_PRONOUNS),
+            show_seventv_avatar: self.settings.get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
+        };
+        self.user_cards.open(user, channel, split, &env);
+    }
+
     fn chat_action(&mut self, split: SplitId, action: ChatAction) {
         match action {
             ChatAction::OpenUserCard { user, channel } => {
-                let blacklist = self.state.highlight_settings().blacklist.clone();
-                let env = CardEnv {
-                    state: &self.state,
-                    my_login: self.account.as_ref().map(|a| a.login.as_str()),
-                    timeout_buttons: &[],
-                    auto_close: false,
-                    blacklist: &blacklist,
-                    blocked_user_ids: &self.state.ignores().blocked_user_ids,
-                    user_data: &self.user_data,
-                    hide_notes: false,
-                    show_pronouns: self.settings.get(&keys::SHOW_PRONOUNS),
-                    show_seventv_avatar: self
-                        .settings
-                        .get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
-                };
-                self.user_cards.open(&user, &channel, split, &env);
+                self.open_user_card(split, &user, &channel);
             }
             ChatAction::Reply { message_id } => self.set_input_reply(split, &message_id),
             ChatAction::ViewThread { root_id } => self.show_reply_thread_popup(split, &root_id),
@@ -2231,13 +2246,15 @@ impl ChatterinoApp {
             scanned.insert(name.as_str(), state);
         }
         for (uid, selected, enabled, names) in &tabs {
-            let state = names
-                .iter()
-                .filter(|n| !visible.contains(n))
-                .filter_map(|n| scanned.get(n.as_str()).copied())
-                .max()
-                .unwrap_or_default();
-            self.tab_highlights.raise(*uid, *selected, *enabled, state);
+            if *selected {
+                self.tab_highlights.select(*uid, names);
+                continue;
+            }
+            for name in names.iter().filter(|n| !visible.contains(n)) {
+                if let Some(state) = scanned.get(name.as_str()) {
+                    self.tab_highlights.raise(*uid, *enabled, name, *state);
+                }
+            }
         }
         let alive: HashSet<u64> = tabs.iter().map(|t| t.0).collect();
         self.tab_highlights.retain_tabs(|t| alive.contains(&t));
@@ -2806,15 +2823,18 @@ impl ChatterinoApp {
                 .live
                 .status
                 .live;
+            // MessageLayout: `hideSimilar` skips similar messages.
+            let hide_similar = self.settings.get(&keys::HIDE_SIMILAR);
             let include = |m: &chatterino_core::Message| {
-                passes_split_filters(
-                    records,
-                    &split.filters,
-                    exclude_self,
-                    me.as_deref(),
-                    live,
-                    m,
-                )
+                !(hide_similar && m.similar)
+                    && passes_split_filters(
+                        records,
+                        &split.filters,
+                        exclude_self,
+                        me.as_deref(),
+                        live,
+                        m,
+                    )
             };
             let generation = {
                 use std::hash::{Hash, Hasher};
@@ -2822,10 +2842,11 @@ impl ChatterinoApp {
                 split.filters.hash(&mut h);
                 self.applied_settings_generation.hash(&mut h);
                 me.hash(&mut h);
+                hide_similar.hash(&mut h);
                 h.finish()
             };
             let filter: Option<crate::chat_view::MessageFilter<'_>> =
-                (!split.filters.is_empty()).then_some((&include, generation));
+                (!split.filters.is_empty() || hide_similar).then_some((&include, generation));
             self.chat_view.multi = merged.map(|m| m.indicator);
             self.chat_view.reply_target = self
                 .inputs
@@ -3081,6 +3102,9 @@ impl eframe::App for ChatterinoApp {
         self.apply_highlight_settings();
         self.apply_logging_settings();
         self.apply_appearance_settings();
+        crate::link_info::set_options(crate::link_info::TooltipOptions::from_settings(
+            &self.settings,
+        ));
         self.chat_view.fade_history = self.settings.get(&keys::FADE_MESSAGE_HISTORY);
         self.chat_view.color_usernames = self.settings.get(&keys::COLOR_USERNAMES);
         self.chat_view.bold_usernames = self.settings.get(&keys::BOLD_USERNAMES);
@@ -3090,6 +3114,16 @@ impl eframe::App for ChatterinoApp {
             .set_fade_history(self.chat_view.fade_history);
         self.chat_view
             .set_reply_options(reply_view_options(&self.settings));
+        let header_options = HeaderOptions {
+            announcement: self.settings.get(&keys::SHOW_ANNOUNCEMENT_HEADER),
+            subscription: self.settings.get(&keys::SHOW_SUBSCRIPTION_HEADER),
+            watch_streak: self.settings.get(&keys::SHOW_WATCH_STREAK_HEADER),
+            timestamps: self.settings.get(&keys::SHOW_HEADER_TIMESTAMPS),
+        };
+        self.chat_view.set_header_options(header_options);
+        self.search_popups.set_header_options(header_options);
+        self.thread_popups.set_header_options(header_options);
+        self.user_cards.set_header_options(header_options);
         let badge_options = badge_options(&self.settings);
         self.chat_view.set_badge_options(badge_options);
         self.search_popups.set_badge_options(badge_options);
@@ -3103,6 +3137,7 @@ impl eframe::App for ChatterinoApp {
                 .get(&keys::AUTO_SUB_TO_PARTICIPATED_THREADS),
         };
         self.state.moderation = moderation_options(&self.settings);
+        self.state.similarity = similarity_options(&self.settings);
         if let Some(dialog) = &self.crash_dialog
             && !dialog.show(&self.ctx)
         {
@@ -3532,6 +3567,21 @@ fn disk_cache(runtime: &Handle) -> DiskCache {
         let _ = tokio::task::spawn_blocking(move || old.remove_old()).await;
     });
     cache
+}
+
+/// The `similarity/*` settings, for the chat state.
+fn similarity_options(settings: &Settings) -> chatterino_core::similarity::SimilarityOptions {
+    chatterino_core::similarity::SimilarityOptions {
+        enabled: settings.get(&keys::SIMILARITY_ENABLED),
+        color_disabled: settings.get(&keys::COLOR_SIMILAR_DISABLED),
+        by_same_user: settings.get(&keys::HIDE_SIMILAR_BY_SAME_USER),
+        hide_myself: settings.get(&keys::HIDE_SIMILAR_MYSELF),
+        shown_trigger_highlights: settings.get(&keys::SHOWN_SIMILAR_TRIGGER_HIGHLIGHTS),
+        hide: settings.get(&keys::HIDE_SIMILAR),
+        percentage: settings.get(&keys::SIMILARITY_PERCENTAGE),
+        max_delay: settings.get(&keys::HIDE_SIMILAR_MAX_DELAY),
+        max_messages: settings.get(&keys::HIDE_SIMILAR_MAX_MESSAGES_TO_CHECK),
+    }
 }
 
 /// `timeoutStackStyle`, `hideDeletionActions` and

@@ -17,6 +17,8 @@ pub enum WindowAction {
     OpenTab(String),
     HistoryBack,
     HistoryForward,
+    /// `toggleLocalR9K`: show or hide similar messages.
+    ToggleLocalR9K,
     /// `changeMultichannelContext`: `next`, `prev` or an index; `None`
     /// when the hotkey has no argument.
     ChangeMultichannelContext(Option<String>),
@@ -55,6 +57,7 @@ pub fn load(hotkeys: &Hotkeys) -> Vec<Hotkey> {
                     | "openTab"
                     | "selectTabHistoryBack"
                     | "selectTabHistoryForward"
+                    | "toggleLocalR9K"
             ),
             Category::Split => {
                 h.action == "changeMultichannelContext"
@@ -76,6 +79,7 @@ fn action_of(hotkey: &Hotkey) -> Option<WindowAction> {
             .map(|a| WindowAction::OpenTab(a.clone())),
         "selectTabHistoryBack" => Some(WindowAction::HistoryBack),
         "selectTabHistoryForward" => Some(WindowAction::HistoryForward),
+        "toggleLocalR9K" => Some(WindowAction::ToggleLocalR9K),
         "changeMultichannelContext" => Some(WindowAction::ChangeMultichannelContext(
             hotkey.arguments.first().cloned(),
         )),
