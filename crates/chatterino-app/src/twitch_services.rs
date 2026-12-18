@@ -792,6 +792,11 @@ impl TwitchServices {
         }
     }
 
+    /// The HTTP client for third-party APIs (IVR and friends).
+    pub fn http(&self) -> &reqwest::Client {
+        &self.http
+    }
+
     /// Runs `work` (a command's Helix calls) in the background; the system
     /// message it returns, if any, is added to `channel`.
     pub fn spawn_command<F>(&self, channel: String, work: F)
