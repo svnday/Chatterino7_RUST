@@ -1092,7 +1092,7 @@ impl ChatView {
                             vec2(size, size),
                         );
                         painter.image(
-                            img.frame_at(time),
+                            animation.frame(img),
                             icon,
                             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                             Color32::WHITE,
