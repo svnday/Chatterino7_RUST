@@ -450,6 +450,7 @@ impl ChatterinoApp {
             state: {
                 let mut state = ChatState::default();
                 state.status = "Connecting...".to_owned();
+                state.paints = emotes.badges.paints.clone();
                 state
             },
             login: LoginDialog::default(),
@@ -2393,6 +2394,9 @@ fn badge_options(settings: &Settings) -> BadgeOptions {
         custom_ffz_moderator: settings.get(&keys::USE_CUSTOM_FFZ_MODERATOR_BADGES),
         custom_ffz_vip: settings.get(&keys::USE_CUSTOM_FFZ_VIP_BADGES),
         animate_seventv: settings.get(&keys::ANIMATE_SEVEN_TV_BADGES),
+        paints: settings.get(&keys::DISPLAY_SEVEN_TV_PAINTS),
+        paint_shadows: settings.get(&keys::DISPLAY_SEVEN_TV_PAINT_SHADOWS),
+        large_paint_shadows: settings.get(&keys::LARGE_SEVEN_TV_PAINT_SHADOWS),
     }
 }
 

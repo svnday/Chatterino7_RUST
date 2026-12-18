@@ -1,0 +1,392 @@
+//! 7TV name paints: gradients or images drawn over a user's name.
+//!
+//! Ported from `providers/seventv/SeventvPaints.cpp` and `paints/*.cpp`.
+//! This module parses paints, remembers who wears which, and works out
+//! the color of a paint at any point of a name; drawing is the app's job.
+
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
+
+use serde_json::Value;
+
+/// An RGBA color.
+pub type Rgba = [u8; 4];
+
+/// `rgbaToQColor`: 7TV colors are one RGBA integer, which JSON may carry
+/// as a negative number.
+fn rgba(value: &Value) -> Option<Rgba> {
+    let n = value
+        .as_i64()
+        .or_else(|| value.as_f64().map(|f| f as i64))?;
+    Some((n as u32).to_be_bytes())
+}
+
+/// A gradient stop.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stop {
+    /// From 0 to 1.
+    pub at: f32,
+    pub color: Rgba,
+}
+
+/// `PaintDropShadow`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DropShadow {
+    pub x_offset: f32,
+    pub y_offset: f32,
+    pub radius: f32,
+    pub color: Rgba,
+}
+
+impl DropShadow {
+    /// `isValid`.
+    pub fn is_valid(&self) -> bool {
+        self.radius > 0.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PaintKind {
+    /// `LinearGradientPaint`: CSS `linear-gradient(angle, stops)`.
+    Linear {
+        angle: f32,
+        repeat: bool,
+        stops: Vec<Stop>,
+    },
+    /// `RadialGradientPaint`, centered on the name.
+    Radial { repeat: bool, stops: Vec<Stop> },
+    /// `UrlPaint`: an image stretched over the name.
+    Url { url: String },
+}
+
+/// `Paint`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Paint {
+    pub id: String,
+    pub name: String,
+    pub kind: PaintKind,
+    pub shadows: Vec<DropShadow>,
+}
+
+fn f32_of(v: &Value, key: &str) -> f32 {
+    v.get(key).and_then(Value::as_f64).unwrap_or(0.0) as f32
+}
+
+fn array<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+    v.get(key).and_then(Value::as_array).into_iter().flatten()
+}
+
+impl Paint {
+    /// `parsePaint`: a `cosmetic.create` paint's `data`. `None` for an
+    /// unknown function.
+    pub fn parse(json: &Value) -> Option<Self> {
+        let s = |key: &str| json.get(key).and_then(Value::as_str).unwrap_or_default();
+        let repeat = json.get("repeat").and_then(Value::as_bool).unwrap_or(false);
+        let stops: Vec<Stop> = array(json, "stops")
+            .map(|stop| Stop {
+                at: f32_of(stop, "at"),
+                color: stop.get("color").and_then(rgba).unwrap_or([0; 4]),
+            })
+            .collect();
+        let shadows = array(json, "shadows")
+            .map(|shadow| DropShadow {
+                x_offset: f32_of(shadow, "x_offset"),
+                y_offset: f32_of(shadow, "y_offset"),
+                radius: f32_of(shadow, "radius"),
+                color: shadow.get("color").and_then(rgba).unwrap_or([0; 4]),
+            })
+            .collect();
+        let kind = match s("function") {
+            "LINEAR_GRADIENT" | "linear-gradient" => PaintKind::Linear {
+                angle: f32_of(json, "angle"),
+                repeat,
+                stops,
+            },
+            "RADIAL_GRADIENT" | "radial-gradient" => PaintKind::Radial { repeat, stops },
+            "URL" | "url" => PaintKind::Url {
+                url: s("image_url").to_owned(),
+            },
+            _ => return None,
+        };
+        Some(Self {
+            id: s("id").to_owned(),
+            name: s("name").to_owned(),
+            kind,
+            shadows,
+        })
+    }
+
+    /// The paint's color at `(x, y)` in a name of size `w` by `h`, laid
+    /// over the user's own color (`asBrush` with `overlayColors`). `None`
+    /// for image paints, whose colors come from their image.
+    pub fn color_at(&self, x: f32, y: f32, w: f32, h: f32, user: [u8; 3]) -> Option<[u8; 3]> {
+        let (repeat, stops, t) = match &self.kind {
+            PaintKind::Linear {
+                angle,
+                repeat,
+                stops,
+            } => (*repeat, stops, linear_position(*angle, x, y, w, h)),
+            PaintKind::Radial { repeat, stops } => {
+                let radius = w.max(h) / 2.0;
+                let t = if radius > 0.0 {
+                    (x - w / 2.0).hypot(y - h / 2.0) / radius
+                } else {
+                    0.0
+                };
+                (*repeat, stops, t)
+            }
+            PaintKind::Url { .. } => return None,
+        };
+        let color = gradient_color(stops, repeat, t)?;
+        Some(overlay(user, color))
+    }
+}
+
+/// Where `(x, y)` falls on a CSS linear gradient's line, from 0 at its
+/// start to 1 at its end: the line runs through the center at `angle`
+/// degrees clockwise from "to top", long enough for the corners to reach
+/// both ends (what `LinearGradientPaint::asBrush` builds with Qt).
+fn linear_position(angle: f32, x: f32, y: f32, w: f32, h: f32) -> f32 {
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let length = (w * sin).abs() + (h * cos).abs();
+    if length <= f32::EPSILON {
+        return 0.0;
+    }
+    ((x - w / 2.0) * sin - (y - h / 2.0) * cos) / length + 0.5
+}
+
+/// The stops' color at `t`. Repeating gradients repeat the span from the
+/// first stop to the last (`offsetRepeatingStopPosition` with
+/// `RepeatSpread`); others keep the end colors (`PadSpread`).
+fn gradient_color(stops: &[Stop], repeat: bool, t: f32) -> Option<Rgba> {
+    let first = stops.first()?;
+    let last = stops.last()?;
+    let t = if repeat && last.at > first.at {
+        let span = last.at - first.at;
+        first.at + (t - first.at).rem_euclid(span)
+    } else {
+        t
+    };
+    if t <= first.at {
+        return Some(first.color);
+    }
+    for pair in stops.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if t > b.at {
+            continue;
+        }
+        // Two stops at one position make a hard edge.
+        if b.at <= a.at {
+            return Some(b.color);
+        }
+        let f = (t - a.at) / (b.at - a.at);
+        let mix = |i: usize| {
+            let (x, y) = (f32::from(a.color[i]), f32::from(b.color[i]));
+            (x + (y - x) * f).round() as u8
+        };
+        return Some([mix(0), mix(1), mix(2), mix(3)]);
+    }
+    Some(last.color)
+}
+
+/// `Paint::overlayColors`: `top` over `bottom`, by `top`'s alpha.
+pub fn overlay(bottom: [u8; 3], top: Rgba) -> [u8; 3] {
+    let alpha = f32::from(top[3]) / 255.0;
+    let mix = |i: usize| ((1.0 - alpha) * f32::from(bottom[i]) + alpha * f32::from(top[i])) as u8;
+    [mix(0), mix(1), mix(2)]
+}
+
+/// `SeventvPaints`: known paints, and who wears which (by Twitch login).
+#[derive(Debug, Default)]
+pub struct Paints {
+    known: HashMap<String, Arc<Paint>>,
+    users: HashMap<String, Arc<Paint>>,
+    /// Bumped whenever a paint is assigned or cleared.
+    generation: u64,
+}
+
+/// Shared by every channel, like the badge registry.
+pub type SharedPaints = Arc<RwLock<Paints>>;
+
+impl Paints {
+    /// `addPaint`: a `cosmetic.create` paint. Known paints are kept.
+    pub fn add(&mut self, json: &Value) {
+        let id = json.get("id").and_then(Value::as_str).unwrap_or_default();
+        if id.is_empty() || self.known.contains_key(id) {
+            return;
+        }
+        if let Some(paint) = Paint::parse(json) {
+            self.known.insert(id.to_owned(), Arc::new(paint));
+        }
+    }
+
+    /// `assignPaintToUsers`; a user wears one paint at a time.
+    pub fn assign(&mut self, paint_id: &str, login: &str) {
+        let Some(paint) = self.known.get(paint_id) else {
+            return;
+        };
+        let login = login.to_lowercase();
+        if self
+            .users
+            .get(&login)
+            .is_some_and(|p| Arc::ptr_eq(p, paint))
+        {
+            return;
+        }
+        self.users.insert(login, paint.clone());
+        self.generation += 1;
+    }
+
+    /// `clearPaintFromUsers`: only if they still wear that paint.
+    pub fn clear(&mut self, paint_id: &str, login: &str) {
+        let login = login.to_lowercase();
+        if self.users.get(&login).is_some_and(|p| p.id == paint_id) {
+            self.users.remove(&login);
+            self.generation += 1;
+        }
+    }
+
+    /// `getPaint`: the paint `login` wears.
+    pub fn get(&self, login: &str) -> Option<&Arc<Paint>> {
+        self.users.get(login)
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn linear(angle: f32, repeat: bool, stops: &[(f32, u32)]) -> Paint {
+        Paint::parse(&json!({
+            "id": "p", "name": "Test", "function": "LINEAR_GRADIENT",
+            "angle": angle, "repeat": repeat,
+            "stops": stops.iter().map(|(at, c)| json!({"at": at, "color": *c as i32})).collect::<Vec<_>>(),
+            "shadows": [],
+        }))
+        .unwrap()
+    }
+
+    const RED: u32 = 0xFF00_00FF;
+    const BLUE: u32 = 0x0000_FFFF;
+
+    #[test]
+    fn parses_paints() {
+        let paint = Paint::parse(&json!({
+            "id": "01", "name": "Sunset", "function": "RADIAL_GRADIENT", "repeat": true,
+            "stops": [{"at": 0, "color": -16776961}, {"at": 0.5, "color": 255}],
+            "shadows": [{"x_offset": 1, "y_offset": 2, "radius": 3, "color": -1}],
+        }))
+        .unwrap();
+        assert_eq!(
+            paint.kind,
+            PaintKind::Radial {
+                repeat: true,
+                stops: vec![
+                    Stop {
+                        at: 0.0,
+                        color: [255, 0, 0, 255]
+                    },
+                    Stop {
+                        at: 0.5,
+                        color: [0, 0, 0, 255]
+                    },
+                ]
+            }
+        );
+        assert_eq!(
+            paint.shadows,
+            [DropShadow {
+                x_offset: 1.0,
+                y_offset: 2.0,
+                radius: 3.0,
+                color: [255; 4]
+            }]
+        );
+        let url =
+            Paint::parse(&json!({"id": "u", "function": "URL", "image_url": "https://x/1x.webp"}));
+        assert_eq!(
+            url.unwrap().kind,
+            PaintKind::Url {
+                url: "https://x/1x.webp".into()
+            }
+        );
+        assert!(Paint::parse(&json!({"id": "x", "function": "CONIC"})).is_none());
+    }
+
+    #[test]
+    fn linear_gradients_follow_css() {
+        let user = [0, 255, 0];
+        // 90deg: left to right.
+        let p = linear(90.0, false, &[(0.0, RED), (1.0, BLUE)]);
+        assert_eq!(p.color_at(0.0, 5.0, 100.0, 10.0, user), Some([255, 0, 0]));
+        assert_eq!(p.color_at(100.0, 5.0, 100.0, 10.0, user), Some([0, 0, 255]));
+        assert_eq!(
+            p.color_at(50.0, 0.0, 100.0, 10.0, user),
+            Some([128, 0, 128])
+        );
+        // 0deg: bottom to top.
+        let p = linear(0.0, false, &[(0.0, RED), (1.0, BLUE)]);
+        assert_eq!(p.color_at(0.0, 10.0, 100.0, 10.0, user), Some([255, 0, 0]));
+        assert_eq!(p.color_at(0.0, 0.0, 100.0, 10.0, user), Some([0, 0, 255]));
+        // Past the stops: the end colors.
+        let p = linear(90.0, false, &[(0.25, RED), (0.75, BLUE)]);
+        assert_eq!(p.color_at(0.0, 0.0, 100.0, 10.0, user), Some([255, 0, 0]));
+        assert_eq!(p.color_at(100.0, 0.0, 100.0, 10.0, user), Some([0, 0, 255]));
+    }
+
+    #[test]
+    fn repeating_gradients_and_hard_edges() {
+        let user = [0, 0, 0];
+        let p = linear(
+            90.0,
+            true,
+            &[(0.0, RED), (0.1, RED), (0.1, BLUE), (0.2, BLUE)],
+        );
+        let at = |x: f32| p.color_at(x, 0.0, 100.0, 10.0, user).unwrap();
+        assert_eq!(at(5.0), [255, 0, 0]);
+        assert_eq!(at(15.0), [0, 0, 255]);
+        assert_eq!(at(25.0), [255, 0, 0]);
+        assert_eq!(at(95.0), [0, 0, 255]);
+    }
+
+    #[test]
+    fn transparent_stops_show_the_user_color() {
+        let p = linear(90.0, false, &[(0.0, 0xFF00_0000), (1.0, 0xFF00_0080)]);
+        assert_eq!(
+            p.color_at(0.0, 0.0, 10.0, 10.0, [0, 0, 200]),
+            Some([0, 0, 200])
+        );
+        assert_eq!(
+            p.color_at(10.0, 0.0, 10.0, 10.0, [0, 0, 200]),
+            Some([128, 0, 99])
+        );
+    }
+
+    #[test]
+    fn users_wear_one_paint() {
+        let mut paints = Paints::default();
+        paints.assign("a", "Someone");
+        assert!(
+            paints.get("someone").is_none(),
+            "unknown paints are ignored"
+        );
+        for id in ["a", "b"] {
+            paints.add(&json!({"id": id, "name": id, "function": "LINEAR_GRADIENT", "stops": []}));
+        }
+        paints.assign("a", "Someone");
+        assert_eq!(paints.get("someone").unwrap().id, "a");
+        let generation = paints.generation();
+        paints.assign("a", "someone");
+        assert_eq!(paints.generation(), generation);
+        paints.assign("b", "someone");
+        paints.clear("a", "someone");
+        assert_eq!(paints.get("someone").unwrap().id, "b");
+        paints.clear("b", "someone");
+        assert!(paints.get("someone").is_none());
+    }
+}

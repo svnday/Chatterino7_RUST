@@ -217,6 +217,12 @@ settings! {
     HIDE_SCROLLBAR_HIGHLIGHTS: bool = "/appearance/scrollbar/hideHighlights", false;
     /// C++ `pulseTextInputOnSelfMessage`.
     PULSE_TEXT_INPUT_ON_SELF_MESSAGE: bool = "/appearance/pulseTextInputOnSelfMessage", false;
+    /// chatterino7 `displaySevenTVPaints`.
+    DISPLAY_SEVEN_TV_PAINTS: bool = "/misc/displaySevenTVPaints", true;
+    /// chatterino7 `displaySevenTVPaintShadows`.
+    DISPLAY_SEVEN_TV_PAINT_SHADOWS: bool = "/misc/displaySevenTVPaintShadows", true;
+    /// chatterino7 `largeSevenTVPaintShadows`.
+    LARGE_SEVEN_TV_PAINT_SHADOWS: bool = "/misc/largeSevenTVPaintShadows", true;
     /// C++ `alwaysShowPinnedMessage`.
     ALWAYS_SHOW_PINNED_MESSAGE: bool = "/behaviour/alwaysShowPinnedMessage", false;
     /// C++ `allowDuplicateMessages`.

@@ -23,6 +23,8 @@ use tokio::runtime::Handle;
 pub struct Badges {
     pub global: BadgeSets,
     pub channels: HashMap<String, BadgeSets>,
+    /// 7TV name paints (the same registry as `ChatState::paints`).
+    pub paints: chatterino_core::SharedPaints,
 }
 
 impl Badges {
@@ -86,6 +88,7 @@ impl EmoteLoader {
                 // Until Helix answers, and for anonymous users.
                 global: BadgeSets::bundled(),
                 channels: HashMap::new(),
+                paints: Default::default(),
             },
             badge_generation: 0,
         }

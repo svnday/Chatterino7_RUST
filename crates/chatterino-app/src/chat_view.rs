@@ -56,6 +56,9 @@ enum Item {
         pos: Pos2,
         galley: Arc<Galley>,
         link: Option<ElementLink>,
+        /// A username not drawn in the system color, which a 7TV paint
+        /// may color (`TextLayoutElement::paint`'s `isNametag`).
+        paintable: bool,
     },
     /// `ReplyCurveLayoutElement`: the curve in front of a reply's context.
     Curve { rect: Rect },
@@ -203,6 +206,11 @@ pub struct BadgeOptions {
     pub custom_ffz_vip: bool,
     /// `animateSevenTVBadges`.
     pub animate_seventv: bool,
+    /// `displaySevenTVPaints`, `displaySevenTVPaintShadows` and
+    /// `largeSevenTVPaintShadows` (the other 7TV cosmetic).
+    pub paints: bool,
+    pub paint_shadows: bool,
+    pub large_paint_shadows: bool,
 }
 
 impl Default for BadgeOptions {
@@ -220,6 +228,9 @@ impl Default for BadgeOptions {
             custom_ffz_moderator: true,
             custom_ffz_vip: true,
             animate_seventv: true,
+            paints: true,
+            paint_shadows: true,
+            large_paint_shadows: true,
         }
     }
 }
@@ -649,6 +660,7 @@ impl ChatView {
         let replies = self.replies;
         let menu = &mut self.menu;
         let colors = self.colors;
+        let cosmetics = self.badge_options;
         let fonts = self.fonts.clone();
         let cache = self.splits.entry(split).or_default();
         let select = self.selections.entry(split).or_default();
@@ -803,8 +815,29 @@ impl ChatView {
                     let selected = select.selection.range_in(msg.seq, selected);
                     for item in &layout.items {
                         match item {
-                            Item::Text { pos, galley, .. } => {
-                                painter.galley(origin + pos.to_vec2(), galley.clone(), colors.text);
+                            Item::Text {
+                                pos,
+                                galley,
+                                link,
+                                paintable,
+                            } => {
+                                let at = origin + pos.to_vec2();
+                                let paint =
+                                    paintable_user(link, *paintable, cosmetics).and_then(|user| {
+                                        badges.paints.read().ok()?.get(&user).cloned()
+                                    });
+                                match paint {
+                                    Some(paint) => paint::draw(
+                                        &painter,
+                                        at,
+                                        galley,
+                                        &paint,
+                                        cosmetics,
+                                        colors.text,
+                                        ctx.images,
+                                    ),
+                                    None => painter.galley(at, galley.clone(), colors.text),
+                                }
                             }
                             Item::Curve { rect: r } => {
                                 paint_reply_curve(
@@ -1667,7 +1700,17 @@ impl Lines {
             };
             let pos = pos2(MARGIN_X + p.x, self.y + height - p.size.y + extra);
             self.items.push(match p.item {
-                Item::Text { galley, link, .. } => Item::Text { pos, galley, link },
+                Item::Text {
+                    galley,
+                    link,
+                    paintable,
+                    ..
+                } => Item::Text {
+                    pos,
+                    galley,
+                    link,
+                    paintable,
+                },
                 Item::Curve { .. } => Item::Curve {
                     rect: Rect::from_min_size(pos, p.size),
                 },
@@ -1828,6 +1871,18 @@ impl LayoutCtx<'_> {
         link: Option<ElementLink>,
         font: &FontId,
     ) {
+        let paintable = color != self.colors.system
+            && matches!(
+                link,
+                Some(ElementLink::UserInfo(_) | ElementLink::UserWhisper(_))
+            );
+        let text_item = |galley, link| {
+            let mut item = text_item(galley, link);
+            if let Item::Text { paintable: p, .. } = &mut item {
+                *p = paintable;
+            }
+            item
+        };
         let galley = self.galley_in(text.to_owned(), color, font);
         if galley.size().x <= lines.max_width {
             lines.add(
@@ -2229,6 +2284,121 @@ fn text_item(galley: Arc<Galley>, link: Option<ElementLink>) -> Item {
         pos: Pos2::ZERO,
         galley,
         link,
+        paintable: false,
+    }
+}
+
+/// The login whose 7TV paint colors this text, if it is a username and
+/// paints are on.
+fn paintable_user(
+    link: &Option<ElementLink>,
+    paintable: bool,
+    options: BadgeOptions,
+) -> Option<String> {
+    if !paintable || !options.paints {
+        return None;
+    }
+    match link {
+        Some(ElementLink::UserInfo(name) | ElementLink::UserWhisper(name)) => {
+            Some(name.to_lowercase())
+        }
+        _ => None,
+    }
+}
+
+/// Drawing 7TV name paints (`Paint::getPixmap`). egui can't fill text
+/// with a gradient brush, so each glyph's corners get the paint's color
+/// there; drop shadows are copies of the text in the shadow color.
+mod paint {
+    use std::sync::Arc;
+
+    use chatterino_providers::paints::{Paint, PaintKind, overlay};
+    use eframe::egui::{Color32, Galley, Painter, Pos2, vec2};
+
+    use super::BadgeOptions;
+    use crate::images::ImageStore;
+
+    /// How many copies around the offset stand in for a shadow's blur.
+    const BLUR_STEPS: usize = 8;
+
+    pub(super) fn draw(
+        painter: &Painter,
+        at: Pos2,
+        galley: &Arc<Galley>,
+        paint: &Paint,
+        options: BadgeOptions,
+        text_color: Color32,
+        images: &mut ImageStore,
+    ) {
+        let user = galley
+            .job
+            .sections
+            .first()
+            .map_or(text_color, |s| s.format.color);
+        let user_rgb = [user.r(), user.g(), user.b()];
+        // The colon after a name keeps the text color.
+        let colon_x = galley
+            .rows
+            .last()
+            .filter(|_| galley.text().ends_with(':'))
+            .and_then(|row| row.glyphs.last().map(|g| row.pos.x + g.pos.x))
+            .unwrap_or(f32::INFINITY);
+        let (w, h) = (colon_x.min(galley.size().x), galley.size().y);
+        let samples = match &paint.kind {
+            PaintKind::Url { url } => match images.get_sampled(url) {
+                Some(image) => image.samples.as_ref(),
+                // Plain until the image loads.
+                None => return painter.galley(at, galley.clone(), text_color),
+            },
+            _ => None,
+        };
+        let color_at = |x: f32, y: f32| -> [u8; 3] {
+            if let Some(samples) = samples {
+                return overlay(user_rgb, samples.at(x / w.max(1.0), y / h.max(1.0)));
+            }
+            paint.color_at(x, y, w, h, user_rgb).unwrap_or(user_rgb)
+        };
+        let mut painted: Galley = (**galley).clone();
+        for row in &mut painted.rows {
+            let offset = row.pos;
+            let visuals = &mut Arc::make_mut(&mut row.row).visuals;
+            let range = visuals.glyph_vertex_range.clone();
+            for v in &mut visuals.mesh.vertices[range] {
+                let (x, y) = (v.pos.x + offset.x, v.pos.y + offset.y);
+                v.color = if x >= colon_x {
+                    text_color
+                } else {
+                    let [r, g, b] = color_at(x, y);
+                    Color32::from_rgba_unmultiplied(r, g, b, v.color.a())
+                };
+            }
+        }
+        let painted = Arc::new(painted);
+        if options.paint_shadows {
+            // Each shadow is drawn under the text and the shadows before it.
+            for shadow in paint.shadows.iter().rev().filter(|s| s.is_valid()) {
+                let radius = if options.large_paint_shadows {
+                    shadow.radius * 3.0
+                } else {
+                    shadow.radius
+                };
+                let [r, g, b, a] = shadow.color;
+                let base = at + vec2(shadow.x_offset, shadow.y_offset);
+                // A soft blur: a dim copy at the offset and fainter ones
+                // around it.
+                let spread = (radius / 2.0).min(4.0);
+                let step_alpha = (u32::from(a) / (BLUR_STEPS as u32 / 2)) as u8;
+                let ring = Color32::from_rgba_unmultiplied(r, g, b, step_alpha);
+                for i in 0..BLUR_STEPS {
+                    let angle = i as f32 / BLUR_STEPS as f32 * std::f32::consts::TAU;
+                    let p = base + vec2(angle.cos(), angle.sin()) * spread;
+                    painter.galley_with_override_text_color(p, galley.clone(), ring);
+                }
+                let center = Color32::from_rgba_unmultiplied(r, g, b, a / 2);
+                painter.galley_with_override_text_color(base, galley.clone(), center);
+            }
+        }
+        painter.galley(at, painted, text_color);
     }
 }
 

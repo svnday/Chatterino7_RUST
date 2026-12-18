@@ -1245,6 +1245,21 @@ pub fn layout() -> Vec<Item> {
         Widget::checkbox("Always show pinned channel message", &keys::ALWAYS_SHOW_PINNED_MESSAGE)
             .tooltip("When enabled, pinned messages will stay visible instead of automatically hiding after a few seconds."),
     );
+    l.add(Widget::checkbox(
+        "Display 7TV Paints",
+        &keys::DISPLAY_SEVEN_TV_PAINTS,
+    ));
+    l.add(Widget::checkbox(
+        "Display 7TV Paint Shadows",
+        &keys::DISPLAY_SEVEN_TV_PAINT_SHADOWS,
+    ));
+    l.add(
+        Widget::checkbox(
+            "Use larger 7TV Paint Shadows",
+            &keys::LARGE_SEVEN_TV_PAINT_SHADOWS,
+        )
+        .description("This aims to match the appearance of paints in the browser."),
+    );
     l.add(
         Widget::checkbox(
             "Lowercase domains (anti-phishing)",

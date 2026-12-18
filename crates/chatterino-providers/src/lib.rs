@@ -9,6 +9,7 @@ pub mod bttv;
 pub mod cache;
 pub mod ffz;
 pub mod ivr;
+pub mod paints;
 pub mod pronouns;
 pub mod seventv;
 pub mod twitch;
