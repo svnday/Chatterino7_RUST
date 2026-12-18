@@ -4,6 +4,7 @@
 //! can draw. It does no networking and no drawing, so it is easy to test.
 
 pub mod channel_action;
+pub mod chatter_list;
 pub mod cheers;
 pub mod color;
 pub mod commands;
@@ -490,6 +491,11 @@ impl Channel {
     /// broadcaster badge.
     pub fn is_broadcaster(&self) -> bool {
         self.is_broadcaster
+    }
+
+    /// `TwitchChannel::hasModRights`.
+    pub fn has_mod_rights(&self) -> bool {
+        self.is_mod || self.is_broadcaster
     }
 
     /// `/mentions`, `/whispers` and other channels that aren't a Twitch
