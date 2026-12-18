@@ -26,6 +26,38 @@ pub enum Word {
     /// A link, with any punctuation around it in the same word
     /// (`LinkElement` between two `TextElement`s).
     Link(Link),
+    /// A username (`MentionElement`): drawn in the user's color when
+    /// `colorUsernames` is on and known, bold when `boldUsernames` is on;
+    /// clicking opens the user's card.
+    Mention {
+        text: String,
+        login: String,
+        color: Option<crate::Rgb>,
+        /// Without a user color: the message text color instead of the
+        /// system color.
+        text_fallback: bool,
+        trailing_space: bool,
+    },
+    /// A bold, colored text button, e.g. AutoMod's "Allow" and "Deny".
+    Button {
+        text: String,
+        color: crate::Rgb,
+        action: WordAction,
+    },
+    /// `LinebreakElement`.
+    LineBreak,
+    /// `#channel` (`MessageElementFlag::ChannelName`), shown only where
+    /// messages from several channels meet, like `/automod`.
+    ChannelName(String),
+    /// A `TimestampElement` inside the message.
+    Timestamp(chrono::DateTime<chrono::Local>),
+}
+
+/// What a [`Word::Button`] does (`Link::AutoModAllow` and friends).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WordAction {
+    AutoModAllow(String),
+    AutoModDeny(String),
 }
 
 /// FrankerFaceZ, BetterTTV and 7TV emotes of one scope (a channel, or
@@ -189,6 +221,7 @@ mod tests {
                     s + ">"
                 }
                 Word::Link(l) => format!("[{}|{}|{}]", l.prefix, l.url, l.suffix),
+                other => format!("{other:?}"),
             })
             .collect()
     }

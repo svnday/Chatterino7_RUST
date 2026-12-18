@@ -12,7 +12,9 @@ use chatterino_core::layout::{
 use chatterino_core::paths::Paths;
 use chatterino_core::send::{SendLimiter, SendRefused, prepare_message};
 use chatterino_core::theme::{self, AutoReload, Theme, ThemeDescriptor, available_themes};
-use chatterino_core::{Channel, ChatState, MENTIONS_CHANNEL, Message, WHISPERS_CHANNEL};
+use chatterino_core::{
+    AUTOMOD_CHANNEL, Channel, ChatState, MENTIONS_CHANNEL, Message, WHISPERS_CHANNEL,
+};
 use chatterino_providers::cache::DiskCache;
 use chatterino_providers::twitch::HelixAuth;
 use chatterino_settings::enums::StreamerModeSetting;
@@ -961,6 +963,7 @@ impl ChatterinoApp {
         let kind = match current.map(|s| s.kind.as_str()) {
             Some("whispers") => "whispers",
             Some("mentions") => "mentions",
+            Some("automod") => "automod",
             _ => "twitch",
         };
         self.channel_dialog = Some(ChannelDialog {
@@ -1092,6 +1095,10 @@ impl ChatterinoApp {
                     );
                 ui.radio_value(&mut dialog.kind, "mentions", "Mentions")
                     .on_hover_text("Shows all the messages that highlight you from any channel.");
+                ui.radio_value(&mut dialog.kind, "automod", "AutoMod")
+                    .on_hover_text(
+                        "Shows when AutoMod catches a message in any channel you moderate.",
+                    );
                 if dialog.frames < 3 && dialog.kind == "twitch" {
                     field.request_focus();
                     dialog.frames += 1;
@@ -1465,6 +1472,21 @@ impl ChatterinoApp {
                     .insert(Split::twitch(id, &name), None, Direction::Right);
                 self.focused = Some(id);
                 self.sync_channels();
+            }
+            // TwitchAccount::autoModAllow / autoModDeny
+            ChatAction::AutoMod { allow, id, channel } => {
+                let Some(user_id) = self.account.as_ref().map(|a| a.user_id.clone()) else {
+                    return;
+                };
+                let helix = self.helix.clone();
+                self.services.spawn_command(channel, async move {
+                    let action = if allow { "ALLOW" } else { "DENY" };
+                    let error = helix
+                        .manage_automod_messages(&user_id, &id, action)
+                        .await
+                        .err()?;
+                    Some(automod_error_message(allow, &error))
+                });
             }
         }
     }
@@ -2150,6 +2172,8 @@ impl eframe::App for ChatterinoApp {
         self.apply_highlight_settings();
         self.apply_appearance_settings();
         self.chat_view.fade_history = self.settings.get(&keys::FADE_MESSAGE_HISTORY);
+        self.chat_view.color_usernames = self.settings.get(&keys::COLOR_USERNAMES);
+        self.chat_view.bold_usernames = self.settings.get(&keys::BOLD_USERNAMES);
         self.search_popups
             .set_fade_history(self.chat_view.fade_history);
         self.state.moderation = moderation_options(&self.settings);
@@ -2383,6 +2407,20 @@ fn update_helix(helix: &chatterino_helix::Helix, account: Option<&Account>) {
     }
 }
 
+/// The failure messages of `TwitchAccount::autoModAllow/Deny`.
+fn automod_error_message(allow: bool, error: &chatterino_helix::Error) -> String {
+    use chatterino_helix::ErrorKind;
+    let verb = if allow { "allow" } else { "deny" };
+    let reason = match error.kind {
+        ErrorKind::MessageAlreadyProcessed => "message has already been processed.",
+        ErrorKind::UserNotAuthenticated => "you need to re-authenticate.",
+        ErrorKind::UserNotAuthorized => "you don't have permission to perform that action",
+        ErrorKind::MessageNotFound => "target message not found.",
+        _ => "an unknown error occurred.",
+    };
+    format!("Failed to {verb} AutoMod message - {reason}")
+}
+
 fn helix_auth(account: &Account) -> Option<HelixAuth> {
     (!account.client_id.is_empty()).then(|| HelixAuth {
         client_id: account.client_id.clone(),
@@ -2530,6 +2568,9 @@ fn moderation_options(settings: &Settings) -> chatterino_core::moderation::Moder
             settings.get(&keys::DELETED_MESSAGE_LENGTH_LIMIT),
         )
         .unwrap_or(0),
+        hide_blocked_term_text: settings.get(&keys::ENABLE_STREAMER_MODE)
+            == StreamerModeSetting::Enabled
+            && settings.get(&keys::STREAMER_MODE_HIDE_BLOCKED_TERM_TEXT),
     }
 }
 
@@ -2597,6 +2638,7 @@ fn toggle_muted_channel(muted: &mut Vec<String>, channel: &str) {
 fn split_channel_name(split: &Split) -> Option<String> {
     match split.kind.as_str() {
         "mentions" => Some(MENTIONS_CHANNEL.to_owned()),
+        "automod" => Some(AUTOMOD_CHANNEL.to_owned()),
         "whispers" => Some(WHISPERS_CHANNEL.to_owned()),
         _ => split.twitch_channel().map(|c| Channel::new(c).name),
     }
@@ -2636,6 +2678,28 @@ fn passes_split_filters(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automod_errors_match_twitch_account() {
+        use chatterino_helix::{Error, ErrorKind};
+        let error = |kind| Error {
+            kind,
+            status: None,
+            message: String::new(),
+        };
+        assert_eq!(
+            automod_error_message(true, &error(ErrorKind::MessageAlreadyProcessed)),
+            "Failed to allow AutoMod message - message has already been processed."
+        );
+        assert_eq!(
+            automod_error_message(false, &error(ErrorKind::UserNotAuthorized)),
+            "Failed to deny AutoMod message - you don't have permission to perform that action"
+        );
+        assert_eq!(
+            automod_error_message(false, &error(ErrorKind::Unknown)),
+            "Failed to deny AutoMod message - an unknown error occurred."
+        );
+    }
 
     #[test]
     fn mutes_channels_case_insensitively() {

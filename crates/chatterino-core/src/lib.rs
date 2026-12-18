@@ -38,7 +38,7 @@ use highlights::{
 use ignores::{IgnoreParams, IgnoreSettings};
 
 pub use message::{Message, MessageKind, Rgb};
-pub use words::{EmoteSets, Word};
+pub use words::{EmoteSets, Word, WordAction};
 
 /// The sequence number of a channel's first live message.
 const FIRST_SEQ: u64 = 1 << 40;
@@ -50,6 +50,9 @@ pub const DEFAULT_MESSAGE_LIMIT: usize = 1000;
 pub const MENTIONS_CHANNEL: &str = "/mentions";
 /// The special channel whispers go to.
 pub const WHISPERS_CHANNEL: &str = "/whispers";
+/// `TwitchIrcServer::automodChannel`: AutoMod catches from every channel
+/// you moderate.
+pub const AUTOMOD_CHANNEL: &str = "/automod";
 
 /// `MessageFlag::Subscription` message types (`SUB_MESSAGE_TYPES` in
 /// `MessageBuilder.cpp`).
@@ -179,6 +182,8 @@ pub struct Channel {
     pub live: live::LiveState,
     /// Recent-messages history bookkeeping.
     pub history: recent_messages::HistoryState,
+    /// Name colors of users seen here (`ChannelChatters::getUserColor`).
+    pub user_colors: std::collections::HashMap<String, Rgb>,
     /// Numbers messages so views can cache their layout. Appended
     /// messages count up from `FIRST_SEQ`; history added at the start
     /// counts down from it, so the front always has the lowest number.
@@ -211,6 +216,7 @@ impl Channel {
             chatters: completion::ChatterSet::default(),
             live: live::LiveState::default(),
             history: recent_messages::HistoryState::default(),
+            user_colors: std::collections::HashMap::new(),
             next_seq: FIRST_SEQ,
             prev_seq: FIRST_SEQ,
             limit: limit.max(1),
@@ -218,6 +224,13 @@ impl Channel {
     }
 
     pub fn push(&mut self, mut message: Message) {
+        if message.kind == MessageKind::Chat
+            && !message.moderation_action
+            && let Some(login) = &message.sender_login
+            && message.whisper_to.is_none()
+        {
+            self.user_colors.insert(login.clone(), message.name_color);
+        }
         message.seq = self.next_seq;
         self.next_seq += 1;
         if self.messages.len() == self.limit {
@@ -452,6 +465,8 @@ pub struct ChatState {
     pub mentions: Channel,
     /// `TwitchIrcServer::whispersChannel`.
     pub whispers: Channel,
+    /// `TwitchIrcServer::automodChannel`.
+    pub automod: Channel,
     /// Highlights waiting to play a sound or flash the window.
     pub alerts: Vec<HighlightAlert>,
     /// `TwitchIrcServer::lastUserThatWhisperedMe`, for `/r`.
@@ -477,6 +492,7 @@ impl Default for ChatState {
             global_emotes: EmoteSets::default(),
             mentions: Channel::new(MENTIONS_CHANNEL),
             whispers: Channel::new(WHISPERS_CHANNEL),
+            automod: Channel::new(AUTOMOD_CHANNEL),
             alerts: Vec::new(),
             last_user_that_whispered_me: None,
             inline_whispers: true,
@@ -495,6 +511,7 @@ impl ChatState {
         match name {
             MENTIONS_CHANNEL => Some(&self.mentions),
             WHISPERS_CHANNEL => Some(&self.whispers),
+            AUTOMOD_CHANNEL => Some(&self.automod),
             _ => self.channels.iter().find(|c| c.name == name),
         }
     }
@@ -545,6 +562,7 @@ impl ChatState {
         match name {
             MENTIONS_CHANNEL => Some(&mut self.mentions),
             WHISPERS_CHANNEL => Some(&mut self.whispers),
+            AUTOMOD_CHANNEL => Some(&mut self.automod),
             _ => self.channels.iter_mut().find(|c| c.name == name),
         }
     }

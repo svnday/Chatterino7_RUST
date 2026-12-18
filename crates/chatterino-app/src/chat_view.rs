@@ -19,7 +19,9 @@ use std::sync::Arc;
 
 use chatterino_core::highlights::Rgba;
 use chatterino_core::theme::{Rgba as ThemeRgba, Theme};
-use chatterino_core::{Channel, MENTIONS_CHANNEL, Message, MessageKind, Rgb, Word};
+use chatterino_core::{
+    AUTOMOD_CHANNEL, Channel, MENTIONS_CHANNEL, Message, MessageKind, Rgb, Word, WordAction,
+};
 use chatterino_providers::{Emote, ImageSet};
 use eframe::egui::{self, Color32, FontId, Galley, Pos2, Rect, Sense, Vec2, pos2, vec2};
 
@@ -71,6 +73,11 @@ pub enum ElementLink {
     UserInfo(String),
     /// A whisper's sender: opens their card, right click starts `/w name `.
     UserWhisper(String),
+    /// `Link::AutoModAllow` / `Link::AutoModDeny` with the message ID.
+    AutoMod {
+        allow: bool,
+        id: String,
+    },
 }
 
 /// An emote's or badge's images for "Open" and "Copy" in the context menu
@@ -117,6 +124,12 @@ pub enum ChatAction {
     Whisper(String),
     /// "Open in new split" / "Open in new tab" on a Twitch channel link.
     OpenChannel { name: String, new_tab: bool },
+    /// AutoMod's Allow or Deny (`TwitchAccount::autoModAllow/Deny`).
+    AutoMod {
+        allow: bool,
+        id: String,
+        channel: String,
+    },
 }
 
 /// The element a context menu was opened on.
@@ -186,6 +199,9 @@ pub struct ChatView {
     menu: Option<MenuTarget>,
     /// `fadeMessageHistory`: draw history from recent-messages faded.
     pub fade_history: bool,
+    /// `colorUsernames` and `boldUsernames`.
+    pub color_usernames: bool,
+    pub bold_usernames: bool,
     /// A search popup's view (`ChannelView::Context::Search`): its channel
     /// never ignores highlights, and with several channels (`Some(true)`)
     /// messages show their channel name.
@@ -221,6 +237,8 @@ impl Default for ChatView {
             filtered: HashMap::new(),
             menu: None,
             fade_history: false,
+            color_usernames: true,
+            bold_usernames: true,
             colors: Colors::from_theme(&Theme::default()),
             fonts: ChatFonts {
                 medium: FontId::proportional(13.0),
@@ -327,7 +345,11 @@ impl ChatView {
                     // Channel::shouldIgnoreHighlights
                     ignore_highlights: self.search.is_none() && channel.is_special(),
                     // ChannelView: MessageElementFlag::ChannelName
-                    show_channel_name: self.search.unwrap_or(channel.name == MENTIONS_CHANNEL),
+                    show_channel_name: self.search.unwrap_or(
+                        channel.name == MENTIONS_CHANNEL || channel.name == AUTOMOD_CHANNEL,
+                    ),
+                    color_usernames: self.color_usernames,
+                    bold_usernames: self.bold_usernames,
                     colors,
                     fonts,
                     width,
@@ -477,6 +499,13 @@ impl ChatView {
                         Some(ElementLink::UserInfo(user) | ElementLink::UserWhisper(user)) => {
                             actions.push(ChatAction::OpenUserCard {
                                 user,
+                                channel: channel.name.clone(),
+                            })
+                        }
+                        Some(ElementLink::AutoMod { allow, id }) => {
+                            actions.push(ChatAction::AutoMod {
+                                allow,
+                                id,
                                 channel: channel.name.clone(),
                             })
                         }
@@ -682,6 +711,30 @@ fn copy_text(msg: &Message, full: bool) -> String {
                 out.push_str(&link.suffix);
                 out.push(' ');
             }
+            Word::Mention {
+                text,
+                trailing_space,
+                ..
+            } => {
+                out.push_str(text);
+                if *trailing_space {
+                    out.push(' ');
+                }
+            }
+            Word::Button { text, .. } => {
+                out.push_str(text);
+                out.push(' ');
+            }
+            Word::LineBreak => {}
+            Word::ChannelName(name) => {
+                out.push('#');
+                out.push_str(name);
+                out.push(' ');
+            }
+            Word::Timestamp(time) => {
+                out.push_str(&time.format(TIMESTAMP_FORMAT).to_string());
+                out.push(' ');
+            }
         }
     }
     out.trim_end().to_owned()
@@ -742,6 +795,9 @@ struct LayoutCtx<'a> {
     channel: &'a str,
     ignore_highlights: bool,
     show_channel_name: bool,
+    /// `colorUsernames` and `boldUsernames`, for mentions.
+    color_usernames: bool,
+    bold_usernames: bool,
     colors: Colors,
     fonts: ChatFonts,
     width: f32,
@@ -826,6 +882,64 @@ impl Lines {
 }
 
 impl LayoutCtx<'_> {
+    /// Mentions, buttons, line breaks, `#channel` and inner timestamps.
+    fn special_word(&self, lines: &mut Lines, word: &Word) {
+        match word {
+            // MentionElement::addToContainer
+            Word::Mention {
+                text,
+                login,
+                color,
+                text_fallback,
+                trailing_space,
+            } => {
+                let color = match color {
+                    Some(c) if self.color_usernames => rgb(*c),
+                    _ if *text_fallback => self.colors.text,
+                    _ => self.colors.system,
+                };
+                let font = if self.bold_usernames {
+                    self.fonts.bold.clone()
+                } else {
+                    self.fonts.medium.clone()
+                };
+                let link = Some(ElementLink::UserInfo(login.clone()));
+                self.text_with_link(lines, text, color, *trailing_space, link, &font);
+            }
+            Word::Button {
+                text,
+                color,
+                action,
+            } => {
+                let link = match action {
+                    WordAction::AutoModAllow(id) => ElementLink::AutoMod {
+                        allow: true,
+                        id: id.clone(),
+                    },
+                    WordAction::AutoModDeny(id) => ElementLink::AutoMod {
+                        allow: false,
+                        id: id.clone(),
+                    },
+                };
+                let bold = self.fonts.bold.clone();
+                self.text_with_link(lines, text, rgb(*color), true, Some(link), &bold);
+            }
+            Word::LineBreak => lines.break_line(),
+            // Only where several channels meet (`MessageElementFlag::ChannelName`).
+            Word::ChannelName(name) => {
+                if self.show_channel_name {
+                    self.text(lines, &format!("#{name}"), self.colors.system, true);
+                }
+            }
+            Word::Timestamp(time) => {
+                let font = self.fonts.timestamp.clone();
+                let text = time.format(TIMESTAMP_FORMAT).to_string();
+                self.text_with_link(lines, &text, self.colors.system, true, None, &font);
+            }
+            Word::Text(_) | Word::Link(_) | Word::Emote { .. } => {}
+        }
+    }
+
     fn galley(&self, text: String, color: Color32) -> Arc<Galley> {
         self.galley_in(text, color, &self.fonts.medium)
     }
@@ -910,7 +1024,12 @@ impl LayoutCtx<'_> {
         let text_color = colors.text;
 
         // MessageBuilder::appendChannelName, shown in /mentions.
-        if self.show_channel_name && !msg.channel.is_empty() && !msg.channel.starts_with('/') {
+        let own_channel_name = msg.words.iter().any(|w| matches!(w, Word::ChannelName(_)));
+        if self.show_channel_name
+            && !own_channel_name
+            && !msg.channel.is_empty()
+            && !msg.channel.starts_with('/')
+        {
             self.text(
                 &mut lines,
                 &format!("#{}", msg.channel),
@@ -929,6 +1048,7 @@ impl LayoutCtx<'_> {
                     Word::Text(t) => self.text(&mut lines, t, colors.system, true),
                     Word::Link(link) => self.link(&mut lines, link, colors.system),
                     Word::Emote { .. } => {}
+                    other => self.special_word(&mut lines, other),
                 }
             }
         } else {
@@ -1031,6 +1151,11 @@ impl LayoutCtx<'_> {
             match word {
                 Word::Text(t) => self.text(lines, t, color, true),
                 Word::Link(link) => self.link(lines, link, color),
+                Word::Mention { .. }
+                | Word::Button { .. }
+                | Word::LineBreak
+                | Word::ChannelName(_)
+                | Word::Timestamp(_) => self.special_word(lines, word),
                 Word::Emote {
                     emote,
                     layers,

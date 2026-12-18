@@ -451,25 +451,9 @@ impl TwitchServices {
                 }
             }
             Update::Bttv(event) => self.apply_bttv(state, event),
-            // Connection::onChannelModerate and friends: route by broadcaster.
+            // Connection::on*: routed by broadcaster.
             Update::EventSub(n) => {
-                let login = n
-                    .event
-                    .get("broadcaster_user_login")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default();
-                match state.channel_mut(login) {
-                    Some(channel) => channel.apply_eventsub(
-                        &n.subscription_type,
-                        &n.event,
-                        n.timestamp,
-                        &self.moderation,
-                    ),
-                    None => tracing::debug!(
-                        "{} event for broadcaster we're not interested in: {login}",
-                        n.subscription_type
-                    ),
-                }
+                state.apply_eventsub(&n.subscription_type, &n.event, n.timestamp);
             }
             Update::Seventv(event) => self.apply_seventv(state, event),
         }
