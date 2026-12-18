@@ -41,7 +41,7 @@ const USERS: [(&str, &str, &str); 6] = [
 const LINES: [&str; 11] = [
     "links: (chatterino.com/Download), and https://www.twitch.tv/forsen",
     "hello chat, also see #forsen",
-    "this is the Rust rebuild of Chatterino",
+    "this is the **Rust rebuild** of *Chatterino*, ~~not C++~~ `cargo run`",
     "\u{1}ACTION waves\u{1}",
     "long message to check wrapping: Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.",
     "Kappa Keepo",
