@@ -248,6 +248,8 @@ pub fn duplicate(tab: &Tab, ids: &mut Ids) -> Tab {
     }
     let mut copy = Tab::new(splits);
     copy.custom_title = tab.custom_title.clone();
+    // A Rust addition: the copy stays in the same tab group.
+    copy.group = tab.group.clone();
     copy
 }
 
