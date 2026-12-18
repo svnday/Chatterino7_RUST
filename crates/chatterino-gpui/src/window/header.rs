@@ -4,10 +4,16 @@
 use chatterino_core::layout::Split;
 use chatterino_core::split_header::{HeaderSettings, header_text};
 use chatterino_core::split_menu::MenuAction;
+use std::sync::{Arc, LazyLock};
+
+use chatterino_session::room_modes::room_modes_text;
 use chatterino_session::split_menu::split_channel_name;
 use chatterino_session::streamer_mode;
 use chatterino_settings::keys;
-use gpui::{App, Context, Div, MouseButton, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, Context, Div, Image, ImageFormat, MouseButton, SharedString, Window, div, img,
+    prelude::*, px,
+};
 
 use super::manage::PromptKind;
 use super::{ChatWindow, HEADER_HEIGHT};
@@ -82,13 +88,15 @@ impl ChatWindow {
             .border_1()
             .border_color(theme_color(border))
             .text_color(theme_color(text))
-            // As wide as the buttons on the right, to center the title.
-            .child(div().flex_none().w(px(66.0)))
+            .relative()
+            // The title is centered over the whole header, under the
+            // buttons (`SplitHeader`'s layout).
             .child(
                 div()
                     .id(("split-title", split_id))
-                    .flex_1()
-                    .h_full()
+                    .absolute()
+                    .inset_0()
+                    .px(px(4.0))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -129,6 +137,8 @@ impl ChatWindow {
                     })
                     .child(SharedString::from(title)),
             )
+            .child(div().flex_1())
+            .children(self.header_extras(split, cx))
             .child(button("split-menu-button", "⋮").on_click(cx.listener(
                 move |this, event: &gpui::ClickEvent, _, cx| {
                     this.open_split_menu(split_id, event.position(), cx);
@@ -176,4 +186,135 @@ impl Render for TextTooltip {
 
 pub(super) fn text_tooltip(text: SharedString, cx: &mut App) -> gpui::AnyView {
     cx.new(|_| TextTooltip(text)).into()
+}
+
+/// An SVG from `resources/buttons`, drawn once.
+fn icon(bytes: &'static [u8]) -> Arc<Image> {
+    Arc::new(Image::from_bytes(ImageFormat::Svg, bytes.to_vec()))
+}
+
+static MODERATION_ON_DARK: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    icon(include_bytes!(
+        "../../../../resources/buttons/moderationEnabled-darkMode.svg"
+    ))
+});
+static MODERATION_ON_LIGHT: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    icon(include_bytes!(
+        "../../../../resources/buttons/moderationEnabled-lightMode.svg"
+    ))
+});
+static MODERATION_OFF_DARK: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    icon(include_bytes!(
+        "../../../../resources/buttons/moderationDisabled-darkMode.svg"
+    ))
+});
+static MODERATION_OFF_LIGHT: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    icon(include_bytes!(
+        "../../../../resources/buttons/moderationDisabled-lightMode.svg"
+    ))
+});
+static CHATTERS_DARK: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    icon(include_bytes!(
+        "../../../../resources/buttons/chatters-darkMode.svg"
+    ))
+});
+static CHATTERS_LIGHT: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    icon(include_bytes!(
+        "../../../../resources/buttons/chatters-lightMode.svg"
+    ))
+});
+
+impl ChatWindow {
+    /// `SplitHeader::updateIcons` and `updateRoomModes`: the room modes,
+    /// and for moderators the moderation and chatter list buttons.
+    fn header_extras(&self, split: &Split, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        if !matches!(split.kind.as_str(), "twitch" | "multi") {
+            return out;
+        }
+        let Some(channel) = split_channel_name(split).and_then(|c| self.session.state.channel(&c))
+        else {
+            return out;
+        };
+        let split_id = split.id;
+        let is_mod = self.session.has_mod_rights(channel);
+        let hover = theme_color(self.theme.splits.header.border);
+        let icon_button = |name: &'static str, image: Arc<Image>, tooltip: &'static str| {
+            div()
+                .id((name, split_id))
+                .flex_none()
+                .size(px(20.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(3.0))
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover))
+                .tooltip(move |_, cx| text_tooltip(tooltip.into(), cx))
+                .child(img(image).size(px(16.0)))
+        };
+        // `modeButton_`: the modes; moderators change them from its menu
+        // (`createChatModeMenu`).
+        let modes = room_modes_text(&channel.room_state, is_mod);
+        if !modes.is_empty() {
+            let text = div()
+                .id(("room-modes", split_id))
+                .flex_none()
+                .px(px(4.0))
+                .rounded(px(3.0))
+                .text_size(px(10.0))
+                .line_height(px(11.0))
+                .opacity(0.8)
+                .tooltip(|_, cx| text_tooltip("Room modes".into(), cx))
+                .children(
+                    modes
+                        .lines()
+                        .map(|line| div().child(SharedString::from(line.to_owned())))
+                        .collect::<Vec<_>>(),
+                );
+            let text = if is_mod && split.kind == "twitch" {
+                text.cursor_pointer()
+                    .hover(move |style| style.bg(hover))
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                        this.open_room_mode_menu(split_id, event.position(), cx);
+                    }))
+            } else {
+                text
+            };
+            out.push(text.into_any_element());
+        }
+        let light = self.theme.is_light;
+        // `moderationButton_`: for mods, or while moderation mode is on.
+        if is_mod || split.moderation_mode {
+            let image = match (split.moderation_mode, light) {
+                (true, false) => MODERATION_ON_DARK.clone(),
+                (true, true) => MODERATION_ON_LIGHT.clone(),
+                (false, false) => MODERATION_OFF_DARK.clone(),
+                (false, true) => MODERATION_OFF_LIGHT.clone(),
+            };
+            out.push(
+                icon_button("moderation-mode", image, "Moderation mode")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.split_menu_action(split_id, MenuAction::ToggleModerationMode, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        // The chatter list button, for mods.
+        if is_mod {
+            let image = if light {
+                CHATTERS_LIGHT.clone()
+            } else {
+                CHATTERS_DARK.clone()
+            };
+            out.push(
+                icon_button("chatter-list", image, "Chatter list")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.split_menu_action(split_id, MenuAction::ChatterList, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        out
+    }
 }

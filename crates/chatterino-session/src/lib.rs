@@ -11,6 +11,7 @@ pub mod emotes;
 pub mod hotkeys;
 pub mod notifications;
 mod repaint;
+pub mod room_modes;
 mod session;
 pub mod sound;
 pub mod split_menu;

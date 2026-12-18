@@ -6,6 +6,7 @@
 use chatterino_core::Message;
 use chatterino_core::layout::{Split, SplitId};
 use chatterino_core::split_menu::{MenuAction, MenuEntry};
+use chatterino_session::room_modes::RoomMode;
 use chatterino_session::split_menu::{SplitCommand, split_channel_name};
 use chatterino_settings::hotkeys::Hotkeys;
 use gpui::{
@@ -18,10 +19,56 @@ use crate::message::theme_color;
 
 const MENU_WIDTH: f32 = 230.0;
 
+/// What a menu row does when picked.
+#[derive(Debug, Clone, Copy)]
+enum Pick {
+    Split(MenuAction),
+    /// `createChatModeMenu`'s entries.
+    RoomMode(RoomMode),
+}
+
+/// One row of an open menu.
+enum Row {
+    Item {
+        label: String,
+        shortcut: String,
+        checked: Option<bool>,
+        pick: Pick,
+    },
+    Separator,
+    Submenu {
+        label: String,
+        rows: Vec<Row>,
+    },
+}
+
+impl Row {
+    fn from_entry(entry: MenuEntry) -> Self {
+        match entry {
+            MenuEntry::Item {
+                label,
+                shortcut,
+                action,
+                checked,
+            } => Self::Item {
+                label,
+                shortcut,
+                checked,
+                pick: Pick::Split(action),
+            },
+            MenuEntry::Separator => Self::Separator,
+            MenuEntry::Submenu { label, entries } => Self::Submenu {
+                label,
+                rows: entries.into_iter().map(Self::from_entry).collect(),
+            },
+        }
+    }
+}
+
 /// The open menu.
 pub(super) struct OpenMenu {
     split: SplitId,
-    entries: Vec<MenuEntry>,
+    rows: Vec<Row>,
     /// Where it opened, in window coordinates.
     at: Point<Pixels>,
     /// The submenu that is unfolded, by its row.
@@ -43,11 +90,97 @@ impl ChatWindow {
         let hotkeys = Hotkeys::load(&mut self.session.settings);
         self.split_menu = Some(OpenMenu {
             split,
-            entries: self.session.split_menu_entries(&found, &hotkeys),
+            rows: self
+                .session
+                .split_menu_entries(&found, &hotkeys)
+                .into_iter()
+                .map(Row::from_entry)
+                .collect(),
             at,
             submenu: None,
         });
         cx.notify();
+    }
+
+    /// `SplitHeader::modeButton_`'s menu, for moderators: the room modes,
+    /// checked while on.
+    pub(super) fn open_room_mode_menu(
+        &mut self,
+        split: SplitId,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(channel) = self
+            .split_by_id(split)
+            .and_then(split_channel_name)
+            .and_then(|name| self.session.state.channel(&name))
+        else {
+            return;
+        };
+        let rows = RoomMode::ALL
+            .into_iter()
+            .map(|mode| Row::Item {
+                label: mode.label().to_owned(),
+                shortcut: String::new(),
+                checked: Some(mode.is_on(&channel.room_state)),
+                pick: Pick::RoomMode(mode),
+            })
+            .collect();
+        self.split_menu = Some(OpenMenu {
+            split,
+            rows,
+            at,
+            submenu: None,
+        });
+        cx.notify();
+    }
+
+    fn menu_pick(&mut self, split: SplitId, pick: Pick, cx: &mut Context<Self>) {
+        match pick {
+            Pick::Split(action) => self.split_menu_action(split, action, cx),
+            Pick::RoomMode(mode) => {
+                self.split_menu = None;
+                self.room_mode_picked(split, mode, cx);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Runs what was picked in the room mode menu: the mode's command,
+    /// or for slow and followers only mode a question for the value.
+    fn room_mode_picked(&mut self, split: SplitId, mode: RoomMode, cx: &mut Context<Self>) {
+        let on = self
+            .split_by_id(split)
+            .and_then(split_channel_name)
+            .and_then(|name| self.session.state.channel(&name))
+            .is_some_and(|c| mode.is_on(&c.room_state));
+        match mode.command(on) {
+            Some(command) => {
+                self.send(split, &command, cx);
+            }
+            None => self.open_prompt(PromptKind::RoomMode(split, mode), cx),
+        }
+    }
+
+    /// The slow or followers only prompt's answer.
+    pub(super) fn room_mode_prompt_done(
+        &mut self,
+        split: SplitId,
+        mode: RoomMode,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let text = text.trim();
+        let command = if mode == RoomMode::Slow {
+            // `QInputDialog::getInt(…, 10, 0, 500)`.
+            match text.parse::<i32>() {
+                Ok(seconds) => format!("/slow {}", seconds.clamp(0, 500)),
+                Err(_) => return,
+            }
+        } else {
+            format!("/followers {text}")
+        };
+        self.send(split, &command, cx);
     }
 
     /// Runs a menu entry (or `SplitHeader`'s middle click) for a split.
@@ -190,37 +323,33 @@ impl ChatWindow {
             .shadow_md()
             .occlude();
         let split = menu.split;
-        for (row, entry) in menu.entries.iter().enumerate() {
+        for (row, entry) in menu.rows.iter().enumerate() {
             panel = match entry {
-                MenuEntry::Separator => panel.child(separator(header.border)),
-                MenuEntry::Submenu { label, entries } => {
+                Row::Separator => panel.child(separator(header.border)),
+                Row::Submenu { label, rows } => {
                     let open = menu.submenu == Some(row);
-                    let mut rows = vec![
-                        menu_row(
-                            ("submenu", row),
-                            label,
-                            if open { "▾" } else { "▸" },
-                            None,
-                            hover,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(menu) = &mut this.split_menu {
-                                menu.submenu = (menu.submenu != Some(row)).then_some(row);
-                            }
-                            cx.notify();
-                        })),
+                    let arrow = if open { "▾" } else { "▸" };
+                    let mut children = vec![
+                        menu_row(("submenu", row), label, arrow, None, hover).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                if let Some(menu) = &mut this.split_menu {
+                                    menu.submenu = (menu.submenu != Some(row)).then_some(row);
+                                }
+                                cx.notify();
+                            }),
+                        ),
                     ];
                     if open {
-                        for (i, entry) in entries.iter().enumerate() {
-                            if let MenuEntry::Item {
+                        for (i, entry) in rows.iter().enumerate() {
+                            if let Row::Item {
                                 label,
                                 shortcut,
-                                action,
                                 checked,
+                                pick,
                             } = entry
                             {
-                                let action = *action;
-                                rows.push(
+                                let pick = *pick;
+                                children.push(
                                     menu_row(
                                         ("sub-item", row * 100 + i),
                                         label,
@@ -230,28 +359,24 @@ impl ChatWindow {
                                     )
                                     .pl(px(22.0))
                                     .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.split_menu_action(split, action, cx);
-                                        },
+                                        move |this, _, _, cx| this.menu_pick(split, pick, cx),
                                     )),
                                 );
                             }
                         }
                     }
-                    panel.children(rows)
+                    panel.children(children)
                 }
-                MenuEntry::Item {
+                Row::Item {
                     label,
                     shortcut,
-                    action,
                     checked,
+                    pick,
                 } => {
-                    let action = *action;
+                    let pick = *pick;
                     panel.child(
                         menu_row(("item", row), label, shortcut, *checked, hover).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.split_menu_action(split, action, cx);
-                            }),
+                            cx.listener(move |this, _, _, cx| this.menu_pick(split, pick, cx)),
                         ),
                     )
                 }
