@@ -323,6 +323,8 @@ impl ChatterinoApp {
         // The shown tabs, measured (`minimumTabWidth`).
         // The strip: shown tabs, with each tab group as one item.
         let groups: Vec<Option<&str>> = tabs.iter().map(|t| t.group.as_deref()).collect();
+        // Groups that closed or emptied are no longer open.
+        self.notebook.expanded.retain(|n| menu.groups.contains(n));
         let expanded = &self.notebook.expanded;
         let strip = tab_groups::expand_groups(tab_groups::strip_items(&groups, &visible), |n| {
             expanded.contains(n)
@@ -517,7 +519,15 @@ impl ChatterinoApp {
             if response.middle_clicked() {
                 events.push(Event::Close(tab.uid));
             }
-            self.drag_over(ui, rect, i, &menu, &mut events);
+            // Inside an open group only its own tabs reorder; a drag from
+            // outside passes the group at its header, so the group's tabs
+            // don't each send it back across the group.
+            let own_group = tab.group.is_none()
+                || matches!(&self.notebook.dragging, Some((Dragged::Tab(uid), _))
+                    if tabs.iter().any(|t| t.uid == *uid && t.group == tab.group));
+            if own_group {
+                self.drag_over(ui, rect, i, &menu, &mut events);
+            }
             response.context_menu(|ui| {
                 tab_menu_ui(ui, tab, i, &visible, &menu, &mut events);
             });
