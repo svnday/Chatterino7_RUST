@@ -463,6 +463,8 @@ settings! {
     SCROLLBACK_SPLIT_LIMIT: i32 = "/misc/scrollback/splitLimit", 1000;
     /// C++ `scrollbackUsercardLimit`.
     SCROLLBACK_USERCARD_LIMIT: i32 = "/misc/scrollback/usercardLimit", 1000;
+    /// chatterino7 `twitchReadConnectionMode`.
+    TWITCH_READ_CONNECTION_MODE: TwitchReadConnectionMode = "/misc/x-7tv/twitchReadConnectionMode", TwitchReadConnectionMode::Authenticated;
     /// C++ `chatSendProtocol`.
     CHAT_SEND_PROTOCOL: ChatSendProtocol = "/misc/chatSendProtocol", ChatSendProtocol::Default;
     /// C++ `openLinksIncognito`.

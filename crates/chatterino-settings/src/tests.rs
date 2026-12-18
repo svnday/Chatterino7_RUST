@@ -65,8 +65,22 @@ fn paths_are_unique() {
     }
     // Every typed setting from Settings.hpp (231), plus the five from other
     // C++ classes, plus chatterino7's animateSevenTVBadges,
-    // enableSevenTVPersonalEmotes and three paint settings, displaySevenTVAnimatedProfile and allowAvifImages.
-    assert_eq!(keys::ALL_PATHS.len(), 243);
+    // enableSevenTVPersonalEmotes and three paint settings, displaySevenTVAnimatedProfile, allowAvifImages and
+    // twitchReadConnectionMode.
+    assert_eq!(keys::ALL_PATHS.len(), 244);
+}
+
+#[test]
+fn read_connection_mode_uses_the_customized_name() {
+    let mut s = Settings::in_memory();
+    s.set_raw(
+        "/misc/x-7tv/twitchReadConnectionMode",
+        json!("anonymous (parallel)"),
+    );
+    assert_eq!(
+        s.get(&keys::TWITCH_READ_CONNECTION_MODE),
+        TwitchReadConnectionMode::AnonymousParallel
+    );
 }
 
 #[test]

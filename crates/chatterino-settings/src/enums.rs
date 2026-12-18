@@ -175,6 +175,16 @@ string_enum! {
 }
 
 string_enum! {
+    /// chatterino7 `TwitchReadConnectionMode`; `AnonymousParallel` is
+    /// customized to "Anonymous (parallel)" in `Settings.hpp`.
+    TwitchReadConnectionMode {
+        Authenticated = "Authenticated",
+        Anonymous = "Anonymous",
+        AnonymousParallel = "Anonymous (parallel)",
+    }
+}
+
+string_enum! {
     /// `ChatSendProtocol` in `singletons/Settings.hpp`.
     ChatSendProtocol { Default = "Default", Irc = "IRC", Helix = "Helix" }
 }

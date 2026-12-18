@@ -65,8 +65,10 @@ async fn main() {
 
 fn print_event(event: ClientEvent) {
     match event {
-        ClientEvent::Connected { login } => eprintln!("* connected as {login}"),
-        ClientEvent::Disconnected { reason, retry_in } => {
+        ClientEvent::Connected { login, .. } => eprintln!("* connected as {login}"),
+        ClientEvent::Disconnected {
+            reason, retry_in, ..
+        } => {
             eprintln!("* disconnected ({reason}), retrying in {retry_in:.1?}");
         }
         ClientEvent::AuthFailed { reason } => eprintln!("* login failed: {reason}"),

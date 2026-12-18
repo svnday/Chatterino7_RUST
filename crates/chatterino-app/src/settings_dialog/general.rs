@@ -1492,6 +1492,20 @@ pub fn layout() -> Vec<Item> {
         )
         .tooltip("If turned off, only messages from other participants have a shared chat badge"),
     );
+    l.add(
+        Widget::enum_dropdown(
+            "Twitch read connection mode (requires restart)",
+            &keys::TWITCH_READ_CONNECTION_MODE,
+            TwitchReadConnectionMode::ALL,
+            TwitchReadConnectionMode::name,
+        )
+        .tooltip(
+            "The read connection is the one where Chatterino joins a channel and listens to the messages.\n\
+             - Authenticated: Join as your logged in user.\n\
+             - Anonymous: Join as an anonymous user. This causes to you not show up in the viewer list.\n\
+             - Anonymous (parallel): Join as an anonymous user on multiple connections at once. This speeds up the connection phase when joining many channels. The other modes will join in delayed batches.",
+        ),
+    );
 
     l.items
 }
