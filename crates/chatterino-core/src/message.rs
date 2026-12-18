@@ -60,6 +60,9 @@ pub struct Message {
     pub highlight_color: Option<Rgba>,
     /// `MessageFlag::ShowInMentions`: copied to the `/mentions` channel.
     pub show_in_mentions: bool,
+    /// `MessageFlag::DoNotTriggerNotification`: doesn't highlight its tab.
+    /// Set for Chatterino's own system lines.
+    pub no_notification: bool,
     /// The channel it was sent in, shown as `#channel` in `/mentions`.
     pub channel: Arc<str>,
     /// For a received whisper, who it was sent to (`sender -> me:`).
@@ -69,6 +72,9 @@ pub struct Message {
     pub deleted: bool,
     /// The "disconnected" line, replaced by "reconnected" on reconnect.
     pub disconnected_marker: bool,
+    /// `MessageFlag::Similar`: like a recent message (unique chat); hidden
+    /// with `hideSimilar`.
+    pub similar: bool,
     /// Loaded from the recent-messages API (`MessageFlag::RecentMessage`);
     /// drawn faded like disabled messages (`fadeMessageHistory`).
     pub history: bool,
@@ -162,11 +168,13 @@ impl Message {
             highlighted: false,
             highlight_color: None,
             show_in_mentions: false,
+            no_notification: false,
             channel: intern::str(&m.channel),
             whisper_to: None,
             disabled: false,
             deleted: false,
             disconnected_marker: false,
+            similar: false,
             history: false,
             timeout: false,
             clear_chat: false,
@@ -224,11 +232,13 @@ impl Message {
             highlighted: false,
             highlight_color: None,
             show_in_mentions: false,
+            no_notification: true,
             channel: intern::str(""),
             whisper_to: None,
             disabled: false,
             deleted: false,
             disconnected_marker: false,
+            similar: false,
             history: false,
             timeout: false,
             clear_chat: false,

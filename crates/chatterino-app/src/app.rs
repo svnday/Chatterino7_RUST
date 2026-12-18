@@ -1067,6 +1067,10 @@ impl ChatterinoApp {
                     WindowAction::OpenTab(target) => self.open_tab_by(&target),
                     WindowAction::HistoryBack => self.select_history(false),
                     WindowAction::HistoryForward => self.select_history(true),
+                    WindowAction::ToggleLocalR9K => {
+                        let hide = self.settings.get(&keys::HIDE_SIMILAR);
+                        self.settings.set(&keys::HIDE_SIMILAR, !hide);
+                    }
                     WindowAction::ChangeMultichannelContext(arg) => {
                         if let Some(id) = self.focused {
                             self.change_multichannel_context(id, arg.as_deref());
@@ -1847,6 +1851,7 @@ impl ChatterinoApp {
                 *multi = MultiChannel::new(spec.children.clone(), spec.indicator, spec.active);
             }
             multi.set_active(spec.active);
+            multi.channel.set_limit(self.state.scrollback_limit());
             let state = &self.state;
             multi.sync(|name| state.channel(name));
         }
@@ -2186,13 +2191,15 @@ impl ChatterinoApp {
             scanned.insert(name.as_str(), state);
         }
         for (uid, selected, enabled, names) in &tabs {
-            let state = names
-                .iter()
-                .filter(|n| !visible.contains(n))
-                .filter_map(|n| scanned.get(n.as_str()).copied())
-                .max()
-                .unwrap_or_default();
-            self.tab_highlights.raise(*uid, *selected, *enabled, state);
+            if *selected {
+                self.tab_highlights.select(*uid, names);
+                continue;
+            }
+            for name in names.iter().filter(|n| !visible.contains(n)) {
+                if let Some(state) = scanned.get(name.as_str()) {
+                    self.tab_highlights.raise(*uid, *enabled, name, *state);
+                }
+            }
         }
         let alive: HashSet<u64> = tabs.iter().map(|t| t.0).collect();
         self.tab_highlights.retain_tabs(|t| alive.contains(&t));
@@ -2796,15 +2803,18 @@ impl ChatterinoApp {
                 .live
                 .status
                 .live;
+            // MessageLayout: `hideSimilar` skips similar messages.
+            let hide_similar = self.settings.get(&keys::HIDE_SIMILAR);
             let include = |m: &chatterino_core::Message| {
-                passes_split_filters(
-                    records,
-                    &split.filters,
-                    exclude_self,
-                    me.as_deref(),
-                    live,
-                    m,
-                )
+                !(hide_similar && m.similar)
+                    && passes_split_filters(
+                        records,
+                        &split.filters,
+                        exclude_self,
+                        me.as_deref(),
+                        live,
+                        m,
+                    )
             };
             let generation = {
                 use std::hash::{Hash, Hasher};
@@ -2812,10 +2822,11 @@ impl ChatterinoApp {
                 split.filters.hash(&mut h);
                 self.applied_settings_generation.hash(&mut h);
                 me.hash(&mut h);
+                hide_similar.hash(&mut h);
                 h.finish()
             };
             let filter: Option<crate::chat_view::MessageFilter<'_>> =
-                (!split.filters.is_empty()).then_some((&include, generation));
+                (!split.filters.is_empty() || hide_similar).then_some((&include, generation));
             self.chat_view.multi = merged.map(|m| m.indicator);
             self.chat_view.reply_target = self
                 .inputs
@@ -3096,6 +3107,7 @@ impl eframe::App for ChatterinoApp {
                 .get(&keys::AUTO_SUB_TO_PARTICIPATED_THREADS),
         };
         self.state.moderation = moderation_options(&self.settings);
+        self.state.similarity = similarity_options(&self.settings);
         if let Some(dialog) = &self.crash_dialog
             && !dialog.show(&self.ctx)
         {
@@ -3524,6 +3536,21 @@ fn disk_cache(runtime: &Handle) -> DiskCache {
         let _ = tokio::task::spawn_blocking(move || old.remove_old()).await;
     });
     cache
+}
+
+/// The `similarity/*` settings, for the chat state.
+fn similarity_options(settings: &Settings) -> chatterino_core::similarity::SimilarityOptions {
+    chatterino_core::similarity::SimilarityOptions {
+        enabled: settings.get(&keys::SIMILARITY_ENABLED),
+        color_disabled: settings.get(&keys::COLOR_SIMILAR_DISABLED),
+        by_same_user: settings.get(&keys::HIDE_SIMILAR_BY_SAME_USER),
+        hide_myself: settings.get(&keys::HIDE_SIMILAR_MYSELF),
+        shown_trigger_highlights: settings.get(&keys::SHOWN_SIMILAR_TRIGGER_HIGHLIGHTS),
+        hide: settings.get(&keys::HIDE_SIMILAR),
+        percentage: settings.get(&keys::SIMILARITY_PERCENTAGE),
+        max_delay: settings.get(&keys::HIDE_SIMILAR_MAX_DELAY),
+        max_messages: settings.get(&keys::HIDE_SIMILAR_MAX_MESSAGES_TO_CHECK),
+    }
 }
 
 /// `timeoutStackStyle`, `hideDeletionActions` and
