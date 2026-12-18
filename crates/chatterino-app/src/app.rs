@@ -1,4 +1,5 @@
 mod commands;
+mod split_menu;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -48,6 +49,7 @@ use crate::window_hotkeys::{self, WindowAction};
 use chatterino_core::highlights::HighlightSettings;
 use chatterino_core::ignores::{IgnoreSettings, ShowBlockedUsersMessages};
 use chatterino_core::split_header::{self, HeaderSettings};
+use chatterino_core::split_menu::MenuAction;
 use commands::{CommandContext, Commands};
 
 const TABS_KEY: &str = "tabs";
@@ -123,18 +125,9 @@ struct ChannelDialog {
 
 /// What a split asked for this frame.
 enum SplitAction {
-    Close(SplitId),
     ChangeChannel(SplitId),
-    /// "Set Context" in a multi-channel split: the channel at this index.
-    SetContext(SplitId, usize),
-    /// "Set filters…" (`Split::setFiltersDialog`).
-    SetFilters(SplitId),
-    /// "Search…" (`Split::showSearch(true)`).
-    Search(SplitId),
-    /// "Show chatter list" (`Split::openChatterList`).
-    ChatterList(SplitId),
-    /// "Mute highlight sounds" (`Settings::toggleMutedChannel`).
-    ToggleMuted(String),
+    /// Picked in the split's main menu or its header buttons.
+    Menu(SplitId, chatterino_core::split_menu::MenuAction),
     AddSibling(SplitId),
     /// The header was dragged far enough to pick the split up.
     StartDrag(SplitId),
@@ -394,6 +387,10 @@ pub struct ChatterinoApp {
     /// generation they were read at.
     window_hotkeys: Vec<chatterino_settings::hotkeys::Hotkey>,
     applied_hotkeys_generation: Option<u64>,
+    /// Every hotkey, for the shortcut text in menus.
+    hotkeys: chatterino_settings::hotkeys::Hotkeys,
+    /// The split menu's open "How to..." window.
+    tutorial: Option<split_menu::Tutorial>,
 }
 
 impl ChatterinoApp {
@@ -550,6 +547,8 @@ impl ChatterinoApp {
             tab_highlights: Default::default(),
             quick_switcher: QuickSwitcher::default(),
             window_hotkeys: Vec::new(),
+            hotkeys: Default::default(),
+            tutorial: None,
             applied_hotkeys_generation: None,
         };
         app.state.set_logger(Some(app.logger.clone()));
@@ -1056,9 +1055,8 @@ impl ChatterinoApp {
         let generation = self.settings.generation();
         if self.applied_hotkeys_generation != Some(generation) {
             self.applied_hotkeys_generation = Some(generation);
-            self.window_hotkeys = window_hotkeys::load(
-                &chatterino_settings::hotkeys::Hotkeys::load(&mut self.settings),
-            );
+            self.hotkeys = chatterino_settings::hotkeys::Hotkeys::load(&mut self.settings);
+            self.window_hotkeys = window_hotkeys::load(&self.hotkeys);
         }
         let typing_in_dialog = self.quick_switcher.is_open() || self.channel_dialog.is_some();
         if !typing_in_dialog {
@@ -1638,10 +1636,11 @@ impl ChatterinoApp {
 
     /// `Split::openChatterList`.
     fn open_chatter_list(&mut self, split: SplitId) {
+        // Split::getSelectedChannel: a multi split's context channel too.
         let Some(name) = self
             .find_split(split)
-            .and_then(Split::twitch_channel)
-            .map(|c| Channel::new(c).name)
+            .filter(|s| matches!(s.kind.as_str(), "twitch" | "multi"))
+            .and_then(split_channel_name)
         else {
             return;
         };
@@ -2471,25 +2470,10 @@ impl ChatterinoApp {
         }
         for action in actions {
             match action {
-                SplitAction::Close(id) => self.close_split(id),
                 SplitAction::ChangeChannel(id) => {
                     self.open_channel_dialog(id, "Change channel", false)
                 }
-                SplitAction::SetContext(id, index) => {
-                    self.change_multichannel_context(id, Some(&index.to_string()));
-                }
-                SplitAction::Search(id) => self.show_search(Some(id)),
-                SplitAction::ChatterList(id) => self.open_chatter_list(id),
-                SplitAction::ToggleMuted(channel) => {
-                    let mut muted = self.settings.get(&keys::MUTED_CHANNELS);
-                    toggle_muted_channel(&mut muted, &channel);
-                    self.settings.set(&keys::MUTED_CHANNELS, muted);
-                    self.settings.save();
-                }
-                SplitAction::SetFilters(id) => {
-                    let current = self.find_split(id).map(|s| s.filters.clone());
-                    self.select_filters = current.map(|f| (id, f));
-                }
+                SplitAction::Menu(id, menu) => self.split_menu_action(id, menu),
                 SplitAction::AddSibling(id) => self.append_new_split(Some(id)),
                 SplitAction::Insert(id, direction) => self.insert_new_split(Some((id, direction))),
                 SplitAction::StartDrag(id) => self.start_split_drag(id),
@@ -2633,9 +2617,11 @@ impl ChatterinoApp {
         if title_response.double_clicked() {
             action = Some(SplitAction::ChangeChannel(id));
         }
-        if !tooltip.is_empty() {
-            title_response.on_hover_text(&tooltip);
-        }
+        let title_response = if tooltip.is_empty() {
+            title_response
+        } else {
+            title_response.on_hover_text(&tooltip)
+        };
         let mut header_ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(header.shrink2(vec2(4.0, 2.0)))
@@ -2649,61 +2635,39 @@ impl ChatterinoApp {
         {
             action = Some(SplitAction::AddSibling(id));
         }
+        // SplitHeader's dropdown button; a right click on the header
+        // opens the same menu.
+        let mut menu = None;
         header_ui.menu_button("⋮", |ui| {
-            if ui.button("Change channel").clicked() {
-                action = Some(SplitAction::ChangeChannel(id));
-                ui.close();
-            }
-            // SplitInput's "Set Context" menu for multi-channel splits.
-            if let Some(multi) = split
-                .multi
-                .as_ref()
-                .filter(|m| split.kind == "multi" && !m.children.is_empty())
-            {
-                ui.menu_button("Set Context", |ui| {
-                    for (i, child) in multi.children.iter().enumerate() {
-                        if ui
-                            .radio(multi.active == i, format!("{child} (Twitch)"))
-                            .clicked()
-                        {
-                            action = Some(SplitAction::SetContext(id, i));
-                            ui.close();
-                        }
-                    }
-                });
-            }
-            if let Some(channel) = split.twitch_channel() {
-                let channel = Channel::new(channel).name;
-                let muted = self.settings.get(&keys::MUTED_CHANNELS);
-                let mut on = is_muted_channel(&muted, &channel);
-                if ui.checkbox(&mut on, "Mute highlight sounds").clicked() {
-                    action = Some(SplitAction::ToggleMuted(channel));
-                    ui.close();
-                }
-            }
-            if ui.button("Search…").clicked() {
-                action = Some(SplitAction::Search(id));
-                ui.close();
-            }
-            if split.twitch_channel().is_some()
-                && self
-                    .state
-                    .channel(channel_name.as_deref().unwrap_or_default())
-                    .is_some_and(Channel::has_mod_rights)
-                && ui.button("Show chatter list").clicked()
-            {
-                action = Some(SplitAction::ChatterList(id));
-                ui.close();
-            }
-            if ui.button("Set filters…").clicked() {
-                action = Some(SplitAction::SetFilters(id));
-                ui.close();
-            }
-            if ui.button("Close").clicked() {
-                action = Some(SplitAction::Close(id));
-                ui.close();
+            menu = split_menu::menu_ui(ui, &self.split_menu_entries(&split));
+        });
+        // SplitHeader::updateIcons: the chatter list button for mods.
+        let chatters_icon = if self.theme.is_light {
+            egui::include_image!("../../../resources/buttons/chatters-lightMode.svg")
+        } else {
+            egui::include_image!("../../../resources/buttons/chatters-darkMode.svg")
+        };
+        if matches!(split.kind.as_str(), "twitch" | "multi")
+            && channel.is_some_and(|c| self.has_mod_rights(c))
+            && header_ui
+                .add(egui::Button::image(chatters_icon).frame(false))
+                .on_hover_text("Chatter list")
+                .clicked()
+        {
+            menu = Some(MenuAction::ChatterList);
+        }
+        title_response.context_menu(|ui| {
+            if let Some(a) = split_menu::menu_ui(ui, &self.split_menu_entries(&split)) {
+                menu = Some(a);
             }
         });
+        // SplitHeader::mousePressEvent: a middle click opens the stream.
+        if title_response.middle_clicked() {
+            menu = Some(MenuAction::OpenInBrowser);
+        }
+        if let Some(menu) = menu {
+            action = Some(SplitAction::Menu(id, menu));
+        }
         if !modes.is_empty() {
             header_ui.small(modes);
         }
@@ -3241,6 +3205,7 @@ impl eframe::App for ChatterinoApp {
         self.followed_channels_ui(&ctx);
         self.thread_popups_ui(&ctx);
         self.tab_switching_ui(&ctx);
+        self.tutorial_ui(&ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
