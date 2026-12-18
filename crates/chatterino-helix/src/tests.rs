@@ -727,6 +727,109 @@ async fn warn_chat_settings_suspicious_and_shield() {
 }
 
 #[tokio::test]
+async fn channel_endpoints_send_the_cpp_requests() {
+    let (helix, seen) = helix(Box::new(|req| {
+        match (req.method.as_str(), req.target.split('?').next().unwrap()) {
+            ("POST", "/chat/announcements") => (204, String::new()),
+            ("POST", "/raids") if req.target.contains("to_broadcaster_id=1") => error(
+                400,
+                "The IDs in from_broadcaster_id and to_broadcaster_id cannot be the same.",
+            ),
+            ("POST", "/raids") => (200, r#"{"data":[]}"#.to_owned()),
+            ("DELETE", "/raids") => error(404, "no raid"),
+            ("POST", "/chat/shoutouts") => (500, String::new()),
+            ("POST", "/channels/commercial") => (
+                200,
+                r#"{"data":[{"length":30,"message":"","retry_after":480}]}"#.to_owned(),
+            ),
+            ("POST", "/clips") if req.target.contains("title=") => {
+                error(403, "Clipping is restricted for this channel")
+            }
+            ("POST", "/clips") => (
+                202,
+                r#"{"data":[{"id":"Slug","edit_url":"https://e"}]}"#.to_owned(),
+            ),
+            ("POST", "/streams/markers") => (
+                200,
+                r#"{"data":[{"id":"m","position_seconds":95,"description":"hi"}]}"#.to_owned(),
+            ),
+            ("PATCH", "/channels") => error(
+                401,
+                "The ID in broadcaster_id must match the user ID found in the request's OAuth token.",
+            ),
+            _ => error(500, "?"),
+        }
+    }))
+    .await;
+
+    helix
+        .send_chat_announcement("1", "2", "hello", "blue")
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[0].body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"message": "hello", "color": "blue"})
+    );
+
+    assert_eq!(
+        helix.start_raid("1", "1").await.unwrap_err().kind,
+        ErrorKind::CantRaidYourself
+    );
+    helix.start_raid("1", "5").await.unwrap();
+    assert_eq!(
+        helix.cancel_raid("1").await.unwrap_err().kind,
+        ErrorKind::NoRaidPending
+    );
+
+    let err = helix.send_shoutout("1", "5", "2").await.unwrap_err();
+    assert_eq!(
+        (err.kind, err.message.as_str()),
+        (ErrorKind::Unknown, "Twitch internal server error")
+    );
+
+    let ad = helix.start_commercial("1", 30).await.unwrap();
+    assert_eq!((ad.length, ad.retry_after), (30, 480));
+
+    let clip = helix.create_clip("1", "", Some(30)).await.unwrap();
+    assert_eq!(
+        (clip.id.as_str(), clip.edit_url.as_str()),
+        ("Slug", "https://e")
+    );
+    assert!(
+        seen.lock().unwrap()[6]
+            .target
+            .ends_with("broadcaster_id=1&duration=30")
+    );
+    assert_eq!(
+        helix.create_clip("1", "x", None).await.unwrap_err().kind,
+        ErrorKind::ClipsDisabled
+    );
+
+    let marker = helix.create_stream_marker("1", "").await.unwrap();
+    assert_eq!(marker.position_seconds, 95);
+    let body: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[8].body).unwrap();
+    assert_eq!(body, serde_json::json!({"user_id": "1"}));
+
+    assert_eq!(
+        helix
+            .update_channel("1", "", "", "title")
+            .await
+            .unwrap_err()
+            .kind,
+        ErrorKind::UserNotAuthorized
+    );
+    let body: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[9].body).unwrap();
+    assert_eq!(body, serde_json::json!({"title": "title"}));
+    helix.update_channel("1", "", "", "").await.unwrap();
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        10,
+        "nothing to change sends nothing"
+    );
+}
+
+#[tokio::test]
 async fn user_emotes_follow_pagination() {
     let (helix, seen) = helix(Box::new(|req| {
         let body = if req.target.contains("after=next") {
@@ -744,6 +847,72 @@ async fn user_emotes_follow_pagination() {
     let seen = seen.lock().unwrap();
     assert_eq!(seen[0].target, "/chat/emotes/user?user_id=me");
     assert_eq!(seen[1].target, "/chat/emotes/user?user_id=me&after=next");
+}
+
+#[tokio::test]
+async fn polls_and_predictions_send_the_cpp_payloads() {
+    let (helix, seen) = helix(Box::new(|req| {
+        match (req.method.as_str(), req.target.split('?').next().unwrap()) {
+            ("POST", "/polls") => (200, r#"{"data":[]}"#.to_owned()),
+            ("GET", "/polls") => (
+                200,
+                r#"{"data":[{"id":"p","title":"T","status":"ACTIVE","choices":[{"id":"a","title":"A","votes":3}]}]}"#.to_owned(),
+            ),
+            ("PATCH", "/polls") => (200, r#"{"data":[]}"#.to_owned()),
+            ("POST", "/predictions") => error(400, "Title too long"),
+            ("PATCH", "/predictions") => (
+                200,
+                r#"{"data":[{"id":"x","title":"P","status":"RESOLVED","winning_outcome_id":"o1","outcomes":[{"id":"o1","title":"Yes","users":2,"channel_points":500}]}]}"#.to_owned(),
+            ),
+            _ => error(500, "?"),
+        }
+    }))
+    .await;
+
+    helix
+        .create_poll("1", "T", &["A".to_owned(), "B".to_owned()], 60, 10)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[0].body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "broadcaster_id": "1", "title": "T", "duration": 60,
+            "choices": [{"title": "A"}, {"title": "B"}],
+            "channel_points_voting_enabled": true, "channel_points_per_vote": 10,
+        })
+    );
+
+    let polls = helix.get_polls("1", 1).await.unwrap();
+    assert_eq!(polls[0].choices[0].votes, 3);
+    assert_eq!(
+        seen.lock().unwrap()[1].target,
+        "/polls?broadcaster_id=1&first=1"
+    );
+    assert_eq!(
+        helix.end_poll("1", "p", true).await.unwrap_err().message,
+        "Not found",
+        "an empty reply is an error, not a crash"
+    );
+    let body: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[2].body).unwrap();
+    assert_eq!(body["status"], "ARCHIVED");
+
+    let err = helix
+        .create_prediction("1", "T", &["A".to_owned()], 30)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (err.kind, err.message.as_str()),
+        (ErrorKind::Forwarded, "Title too long")
+    );
+
+    let p = helix.end_prediction("1", "x", false, "o1").await.unwrap();
+    assert_eq!(p.winning_outcome_id.as_deref(), Some("o1"));
+    let body: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[4].body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"broadcaster_id": "1", "id": "x", "status": "RESOLVED", "winning_outcome_id": "o1"})
+    );
 }
 
 #[tokio::test]

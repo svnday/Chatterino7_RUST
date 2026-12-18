@@ -6,7 +6,9 @@
 pub mod channel_action;
 pub mod chatter_list;
 pub mod cheers;
+pub mod client_detection;
 pub mod color;
+pub mod command_line;
 pub mod commands;
 pub mod completion;
 pub mod emoji;
@@ -269,6 +271,9 @@ pub struct Channel {
     pub find_all_usernames: bool,
     /// `channelLinks` (Technorino): `#name` words open that channel.
     pub channel_links: bool,
+    /// Technorino's abnormal nonce detection: chat from a client with an
+    /// odd `client-nonce` gets an "Abnormal nonce: x" line above it.
+    pub abnormal_nonces: bool,
     /// Reply threads by root message id (`TwitchChannel::threads_`).
     pub threads: std::collections::HashMap<String, threads::MessageThread>,
     limit: usize,
@@ -344,6 +349,7 @@ impl Channel {
             user_colors: std::collections::HashMap::new(),
             find_all_usernames: false,
             channel_links: false,
+            abnormal_nonces: false,
             threads: std::collections::HashMap::new(),
             limit: limit.max(1),
             log: MessageLog::new(),
@@ -370,14 +376,21 @@ impl Channel {
             bits: i32::try_from(bits).unwrap_or(i32::MAX),
             stack: self.stack_bits,
         });
-        Message::from_chat_with(
+        let mut message = Message::from_chat_with(
             m,
             &personal,
             &self.emotes,
             &self.global_emotes,
             Some(&ctx),
             cheers.as_ref(),
-        )
+        );
+        if self.abnormal_nonces
+            && message.client == client_detection::Client::Abnormal
+            && let Some(nonce) = &m.client_nonce
+        {
+            message.header = Some(Box::new(client_detection::abnormal_nonce_header(nonce)));
+        }
+        message
     }
 
     /// `Channel::addMessage`: adds a message at the end and logs it.
@@ -861,7 +874,10 @@ impl Channel {
         let m = &process_ignores(highlighter.ignores, m);
         let mut msg = self.build_chat(m);
         msg.external_badges = self.external_badges(&msg).into();
-        msg.header = header.map(Box::new);
+        // Keeps an abnormal nonce line when the notice has no header.
+        if let Some(header) = header {
+            msg.header = Some(Box::new(header));
+        }
         let mut traits = traits;
         traits.first_message = m.first_message;
         let mut own_alerts = Vec::new();
@@ -1081,6 +1097,8 @@ pub struct ChatState {
     find_all_usernames: bool,
     /// `channelLinks`, copied to every channel.
     channel_links: bool,
+    /// Abnormal nonce lines, copied to every channel.
+    abnormal_nonces: bool,
     stack_bits: bool,
     /// `/misc/scrollback/splitLimit`: messages each opened channel keeps.
     scrollback_limit: usize,
@@ -1119,6 +1137,7 @@ impl Default for ChatState {
             inline_whispers: true,
             find_all_usernames: false,
             channel_links: false,
+            abnormal_nonces: false,
             stack_bits: false,
             scrollback_limit: DEFAULT_MESSAGE_LIMIT,
             logger: None,
@@ -1208,6 +1227,14 @@ impl ChatState {
         }
     }
 
+    /// Technorino's abnormal nonce lines, for every channel, now and later.
+    pub fn set_abnormal_nonces(&mut self, on: bool) {
+        self.abnormal_nonces = on;
+        for channel in &mut self.channels {
+            channel.abnormal_nonces = on;
+        }
+    }
+
     /// `stackBits`, for every channel, now and later.
     pub fn set_stack_bits(&mut self, on: bool) {
         self.stack_bits = on;
@@ -1267,6 +1294,7 @@ impl ChatState {
         channel.own_twitch_emotes = self.own_twitch_emotes.clone();
         channel.find_all_usernames = self.find_all_usernames;
         channel.channel_links = self.channel_links;
+        channel.abnormal_nonces = self.abnormal_nonces;
         channel.stack_bits = self.stack_bits;
         channel.logger.clone_from(&self.logger);
         if let Some(i) = self.channels.iter().position(|c| c.name == channel.name) {
@@ -1523,6 +1551,7 @@ impl ChatState {
             first_message: false,
             msg_id: None,
             custom_reward_id: None,
+            client_nonce: None,
         };
         let mut msg = Message::from_chat(&chat, &EmoteSets::default(), &self.global_emotes);
         msg.channel = WHISPERS_CHANNEL.to_owned().into();

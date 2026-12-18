@@ -690,18 +690,17 @@ fn card_ui(
             .vertical(|ui| {
                 let (rect, avatar) =
                     ui.allocate_exact_size(vec2(AVATAR_SIZE, AVATAR_SIZE), egui::Sense::click());
+                // An animated 7TV avatar plays like in a QMovie, waking
+                // the card when its next frame is due.
+                let mut movie = images.movie();
                 if let Some(img) = shown.as_deref().and_then(|u| images.get(u)) {
                     ui.painter().image(
-                        img.frame_at(ui.input(|i| i.time)),
+                        movie.frame(img),
                         rect,
                         egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                         Color32::WHITE,
                     );
-                    // An animated 7TV avatar plays like in a QMovie.
-                    if img.is_animated() {
-                        ui.ctx()
-                            .request_repaint_after(std::time::Duration::from_millis(16));
-                    }
+                    movie.schedule(ui.ctx());
                 }
                 // `switchAvatars`: only when 7TV has its own picture.
                 if card.seventv_avatar.is_some() {

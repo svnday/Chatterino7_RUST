@@ -26,6 +26,8 @@ pub enum HeaderKind {
     Announcement,
     Subscription,
     WatchStreak,
+    /// Technorino's "Abnormal nonce: <nonce>" line.
+    AbnormalNonce,
 }
 
 /// The lines above a message with a notice, e.g. "Bob subscribed for 3
@@ -124,6 +126,8 @@ pub struct Message {
     /// The notice header (sub, announcement, watch streak) above the
     /// message, if it has one.
     pub header: Option<Box<Header>>,
+    /// The client that sent it, from its `client-nonce` (Technorino).
+    pub client: crate::client_detection::Client,
 }
 
 impl Message {
@@ -206,6 +210,11 @@ impl Message {
             author_color: base,
             bits: m.bits.map_or(0, |b| i32::try_from(b).unwrap_or(i32::MAX)),
             reward_id: m.custom_reward_id.as_deref().map(Into::into),
+            client: m
+                .client_nonce
+                .as_deref()
+                .map(crate::client_detection::detect)
+                .unwrap_or_default(),
             traits: MessageTraits::default(),
             header: None,
         }
@@ -273,6 +282,7 @@ impl Message {
             reward_id: None,
             traits: MessageTraits::default(),
             header: None,
+            client: crate::client_detection::Client::Unknown,
         }
     }
 }

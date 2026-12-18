@@ -5,9 +5,11 @@
 //! built-ins lives in its own file, like `controllers/commands/builtin/**`
 //! in C++; add a file and register its commands in [`register_builtins`].
 
+mod channel;
 mod chat_settings;
 mod misc;
 mod moderation;
+mod participation;
 mod reply;
 mod technorino;
 mod twitch;
@@ -58,8 +60,12 @@ pub fn register_builtins(commands: &mut Commands) {
     commands.register("/logs", technorino::open_logs);
     commands.register("/chatters", twitch::chatters);
     commands.register("/mods", technorino::get_moderators);
+    commands.register("/clip", channel::clip);
+    commands.register("/marker", channel::marker);
     commands.register("/popout", misc::popout);
     commands.register("/clearmessages", misc::clearmessages);
+    commands.register("/settitle", channel::set_title);
+    commands.register("/setgame", channel::set_game);
     commands.register("/openurl", misc::open_url);
     commands.register("/raw", misc::send_raw_message);
     #[cfg(debug_assertions)]
@@ -71,11 +77,18 @@ pub fn register_builtins(commands: &mut Commands) {
     commands.register("/delete", moderation::delete_one_message);
     commands.register("/mod", moderation::add_moderator);
     commands.register("/unmod", moderation::remove_moderator);
+    commands.register("/announce", channel::announce);
+    commands.register("/announceblue", channel::announce_blue);
+    commands.register("/announcegreen", channel::announce_green);
+    commands.register("/announceorange", channel::announce_orange);
+    commands.register("/announcepurple", channel::announce_purple);
     commands.register("/vip", moderation::add_vip);
     commands.register("/unvip", moderation::remove_vip);
     commands.register("/founders", technorino::get_founders);
     commands.register("/unban", moderation::unban_user);
     commands.register("/untimeout", moderation::unban_user);
+    commands.register("/raid", channel::start_raid);
+    commands.register("/unraid", channel::cancel_raid);
     commands.register("/emoteonly", chat_settings::emote_only);
     commands.register("/emoteonlyoff", chat_settings::emote_only_off);
     commands.register("/subscribers", chat_settings::subscribers);
@@ -100,8 +113,17 @@ pub fn register_builtins(commands: &mut Commands) {
         commands.register(name, twitch::send_whisper);
     }
     commands.register("/vips", technorino::get_vips);
+    commands.register("/commercial", channel::start_commercial);
     commands.register("/shield", moderation::shield_mode_on);
     commands.register("/shieldoff", moderation::shield_mode_off);
+    commands.register("/shoutout", channel::send_shoutout);
+    commands.register("/poll", participation::create_poll);
+    commands.register("/cancelpoll", participation::cancel_poll);
+    commands.register("/endpoll", participation::end_poll_command);
+    commands.register("/prediction", participation::create_prediction);
+    commands.register("/lockprediction", participation::lock_prediction);
+    commands.register("/cancelprediction", participation::cancel_prediction);
+    commands.register("/completeprediction", participation::complete_prediction);
 }
 
 /// Builds the command controller with the built-ins and the user's custom

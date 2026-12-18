@@ -584,6 +584,38 @@ pub fn layout() -> Vec<Item> {
     ));
     l.add(Widget::color("Line color", &keys::LAST_MESSAGE_COLOR));
 
+    // Technorino's client detection, from the `client-nonce` tag.
+    l.subtitle("Client detection");
+    l.add(
+        Widget::checkbox("Enable client detection", &keys::CLIENT_DETECTION).tooltip(
+            "Technorino: guess the client each message was sent from. \
+             Required for the options below.",
+        ),
+    );
+    let on = |s: &Settings| s.get(&keys::CLIENT_DETECTION);
+    l.add(
+        Widget::checkbox(
+            "Client detection highlights",
+            &keys::CLIENT_DETECTION_HIGHLIGHTS,
+        )
+        .tooltip("Highlights messages sent from specified clients using the specified color below.")
+        .enabled_if(on),
+    );
+    l.add(Widget::color("Webchat color", &keys::WEBCHAT_COLOR).enabled_if(on));
+    l.add(Widget::color("Android color", &keys::ANDROID_COLOR).enabled_if(on));
+    l.add(Widget::color("iOS color", &keys::IOS_COLOR).enabled_if(on));
+    l.add(Widget::color("Mobile (new) color", &keys::MOBILE_NEW_COLOR).enabled_if(on));
+    l.add(
+        Widget::checkbox("Client detection icons", &keys::CLIENT_DETECTION_ICON)
+            .tooltip("Displays client icons beside messages")
+            .enabled_if(on),
+    );
+    l.add(
+        Widget::checkbox("Abnormal nonce detection", &keys::ABNORMAL_NONCE_DETECTION)
+            .tooltip("Adds an \"Abnormal nonce\" line above messages whose nonce no official client sends, e.g. from bots and scripts.")
+            .enabled_if(on),
+    );
+
     l.title("Emotes");
     l.add(Widget::checkbox("Enable", &keys::ENABLE_EMOTE_IMAGES));
     l.add(Widget::checkbox("Animate", &keys::ANIMATE_EMOTES));

@@ -78,6 +78,11 @@ pub enum CommandOutput {
 }
 
 enum Update {
+    /// A finished command's message, e.g. "Clip created!" with links.
+    Message {
+        channel: String,
+        message: Box<chatterino_core::Message>,
+    },
     /// A `/mods` or `/vips` result: `(display name, login)` pairs.
     UserList {
         channel: String,
@@ -353,6 +358,8 @@ impl TwitchServices {
             self.load_blocks();
             // The emotes and whisper users belong to the account.
             let _ = self.tx.send(Update::AccountChanged);
+            // Applied by `poll`, which may have run already this frame.
+            self.ctx.request_repaint();
             self.followers_requested.clear();
             self.load_own_emotes();
             self.seventv_me = None;
@@ -637,6 +644,12 @@ impl TwitchServices {
         // A reopened channel loads these again.
         self.cheers_requested.remove(room_id);
         self.followers_requested.remove(room_id);
+        // `poll` only keeps its one-second timer going while something
+        // waits for it.
+        self.ctx.request_repaint_after(
+            self.next_immediate
+                .saturating_duration_since(Instant::now()),
+        );
         if let Some(bttv) = &self.bttv {
             bttv.join_channel(room_id, &self.user_id);
         }
@@ -773,6 +786,7 @@ impl TwitchServices {
                             batch: batch.clone(),
                             streams,
                         });
+                        ctx.request_repaint();
                     }
                     Err(err) => tracing::warn!(%err, "Failed stream check request"),
                 }
@@ -839,6 +853,23 @@ impl TwitchServices {
                 let _ = tx.send(update);
             }
             ctx.request_repaint();
+        });
+    }
+
+    /// Like [`Self::spawn_command`], for a result that is a whole message.
+    pub fn spawn_command_message<F>(&self, channel: String, work: F)
+    where
+        F: std::future::Future<Output = Option<chatterino_core::Message>> + Send + 'static,
+    {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        self.runtime.spawn(async move {
+            if let Some(message) = work.await {
+                let _ = tx.send(Update::Message {
+                    channel,
+                    message: Box::new(message),
+                });
+                ctx.request_repaint();
+            }
         });
     }
 
@@ -925,10 +956,12 @@ impl TwitchServices {
             let ids: Vec<String> = self.live.keys().cloned().collect();
             self.request_live(ids);
         }
-        let wake = self
-            .next_immediate
-            .min(self.next_refresh)
-            .min(self.next_fake);
+        // The immediate timer only matters while channels wait for it;
+        // otherwise it would wake an idle app every second.
+        let mut wake = self.next_refresh.min(self.next_fake);
+        if !self.immediate.is_empty() {
+            wake = wake.min(self.next_immediate);
+        }
         self.ctx
             .request_repaint_after(wake.saturating_duration_since(now));
 
@@ -1013,6 +1046,11 @@ impl TwitchServices {
                 reconnect,
                 result,
             } => self.apply_history(state, &channel, reconnect, result),
+            Update::Message { channel, message } => {
+                if let Some(channel) = state.channel_mut(&channel) {
+                    channel.push(*message);
+                }
+            }
             Update::UserList {
                 channel,
                 prefix,

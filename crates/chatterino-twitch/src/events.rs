@@ -146,6 +146,9 @@ pub struct ChatMessage {
     pub msg_id: Option<String>,
     /// `custom-reward-id`: sent with a channel point reward's text.
     pub custom_reward_id: Option<String>,
+    /// `client-nonce`: set by the sender's client; its shape tells which
+    /// client sent the message (Technorino's client detection).
+    pub client_nonce: Option<String>,
 }
 
 /// A `USERNOTICE`: subs, resubs, raids, announcements and so on.
@@ -356,6 +359,7 @@ fn parse_chat_message(msg: &IrcMessage) -> Option<ChatMessage> {
         first_message: msg.tags.get("first-msg") == Some("1"),
         msg_id: tag(msg, "msg-id"),
         custom_reward_id: tag(msg, "custom-reward-id"),
+        client_nonce: tag(msg, "client-nonce"),
     })
 }
 
