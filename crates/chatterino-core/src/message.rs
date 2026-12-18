@@ -130,41 +130,6 @@ pub struct Message {
     pub client: crate::client_detection::Client,
 }
 
-/// The messages `MessageLayout::actuallyLayout` lays out empty, so every
-/// view (splits, search, user cards, reply threads) leaves them out.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub struct LayoutHiding {
-    /// `hideSimilar`: [`Message::similar`].
-    pub similar: bool,
-    /// `hideModerationActions || shouldHideModActions()`:
-    /// [`Message::moderation_action`].
-    pub moderation_actions: bool,
-    /// `shouldHideRestrictedUsers()`: restricted users' messages.
-    pub restricted: bool,
-}
-
-impl LayoutHiding {
-    /// Whether any message can be hidden.
-    pub fn any(self) -> bool {
-        self.similar || self.moderation_actions || self.restricted
-    }
-
-    /// Whether `m` is hidden.
-    pub fn hides(self, m: &Message) -> bool {
-        (self.similar && m.similar)
-            || (self.moderation_actions && m.moderation_action)
-            || (self.restricted && m.traits.restricted)
-    }
-
-    /// A number that changes with the options, for a view's filter
-    /// generation.
-    pub fn generation(self) -> u64 {
-        u64::from(self.similar)
-            | u64::from(self.moderation_actions) << 1
-            | u64::from(self.restricted) << 2
-    }
-}
-
 impl Message {
     pub fn from_chat(
         m: &ChatMessage,
@@ -319,46 +284,5 @@ impl Message {
             header: None,
             client: crate::client_detection::Client::Unknown,
         }
-    }
-}
-
-#[cfg(test)]
-mod layout_hiding_tests {
-    use super::*;
-
-    #[test]
-    fn hides_only_what_is_asked() {
-        let mut similar = Message::system("a");
-        similar.similar = true;
-        let mut action = Message::system("b");
-        action.moderation_action = true;
-        let mut restricted = Message::system("c");
-        restricted.traits.restricted = true;
-        let plain = Message::system("d");
-
-        let none = LayoutHiding::default();
-        assert!(!none.any());
-        assert!(
-            ![&similar, &action, &restricted, &plain]
-                .iter()
-                .any(|m| none.hides(m))
-        );
-
-        let actions = LayoutHiding {
-            moderation_actions: true,
-            ..LayoutHiding::default()
-        };
-        assert!(actions.any());
-        assert!(actions.hides(&action));
-        assert!(!actions.hides(&similar) && !actions.hides(&restricted) && !actions.hides(&plain));
-
-        let all = LayoutHiding {
-            similar: true,
-            moderation_actions: true,
-            restricted: true,
-        };
-        assert!(all.hides(&similar) && all.hides(&action) && all.hides(&restricted));
-        assert!(!all.hides(&plain));
-        assert_ne!(all.generation(), actions.generation());
     }
 }

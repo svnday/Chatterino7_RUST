@@ -62,8 +62,6 @@ pub struct PopupContext<'a> {
     /// `/behaviour/autoCloseThreadPopup`.
     pub auto_close: bool,
     pub replies: ReplyViewOptions,
-    /// What every view leaves out (`MessageLayout`).
-    pub hiding: chatterino_core::LayoutHiding,
 }
 
 #[derive(Default)]
@@ -173,10 +171,7 @@ impl ReplyThreadPopups {
             subscribe_checkbox,
             auto_close,
             replies,
-            hiding,
         } = deps;
-        // MessageLayout leaves out what `hiding` hides.
-        let include = |m: &Message| !hiding.hides(m);
         let mut events = Vec::new();
         for popup in &mut self.popups {
             let Some(channel) = channel_of(&popup.channel) else {
@@ -242,7 +237,7 @@ impl ReplyThreadPopups {
                             images,
                             badges,
                             badge_generation,
-                            hiding.any().then_some((&include, hiding.generation())),
+                            None,
                         );
                         events.extend(actions.into_iter().map(|action| PopupEvent::Chat {
                             split: popup.split,

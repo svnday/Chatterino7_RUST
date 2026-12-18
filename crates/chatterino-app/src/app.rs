@@ -1760,7 +1760,6 @@ impl ChatterinoApp {
         let records = &self.filter_records;
         let exclude_self = self.settings.get(&keys::EXCLUDE_USER_MESSAGES_FROM_FILTER);
         let me = self.account.as_ref().map(|a| a.login.as_str());
-        let hiding = self.layout_hiding();
         let sources: Vec<Source<'_>> = ids
             .iter()
             .filter_map(|id| {
@@ -1774,15 +1773,7 @@ impl ChatterinoApp {
                         .messages
                         .iter()
                         .filter(|m| {
-                            !hiding.hides(m)
-                                && passes_split_filters(
-                                    records,
-                                    &split.filters,
-                                    exclude_self,
-                                    me,
-                                    live,
-                                    m,
-                                )
+                            passes_split_filters(records, &split.filters, exclude_self, me, live, m)
                         })
                         .collect(),
                 })
@@ -1899,7 +1890,6 @@ impl ChatterinoApp {
                 &self.settings,
                 &keys::STREAMER_MODE_HIDE_USERCARD_AVATARS,
             ),
-            hiding: self.layout_hiding(),
             show_pronouns: self.settings.get(&keys::SHOW_PRONOUNS),
             show_seventv_avatar: self.settings.get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
             seventv_button: self.settings.get(&keys::STV_USERCARD_BUTTON),
@@ -2157,7 +2147,6 @@ impl ChatterinoApp {
 
     /// Draws the reply thread popups and does what they ask.
     fn thread_popups_ui(&mut self, ctx: &egui::Context) {
-        let hiding = self.layout_hiding();
         self.thread_popups
             .set_input_style(input_style(&self.settings, &self.theme));
         let state = &self.state;
@@ -2178,7 +2167,6 @@ impl ChatterinoApp {
                     .subscribed_thread_highlight_enabled(),
                 auto_close: self.settings.get(&keys::AUTO_CLOSE_THREAD_POPUP),
                 replies: reply_view_options(&self.settings),
-                hiding,
             },
         );
         for event in events {
@@ -2222,7 +2210,6 @@ impl ChatterinoApp {
             user_data: &self.user_data,
             hide_notes: false,
             hide_avatar: false,
-            hiding: chatterino_core::LayoutHiding::default(),
             show_pronouns: self.settings.get(&keys::SHOW_PRONOUNS),
             show_seventv_avatar: self.settings.get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
             seventv_button: self.settings.get(&keys::STV_USERCARD_BUTTON),
@@ -3029,11 +3016,10 @@ impl ChatterinoApp {
                 .live
                 .status
                 .live;
-            // MessageLayout: similar messages, moderation actions and
-            // restricted users' messages can be left out.
-            let hiding = self.layout_hiding();
+            // MessageLayout: `hideSimilar` skips similar messages.
+            let hide_similar = self.settings.get(&keys::HIDE_SIMILAR);
             let include = |m: &chatterino_core::Message| {
-                !hiding.hides(m)
+                !(hide_similar && m.similar)
                     && passes_split_filters(
                         records,
                         &split.filters,
@@ -3049,11 +3035,11 @@ impl ChatterinoApp {
                 split.filters.hash(&mut h);
                 self.applied_settings_generation.hash(&mut h);
                 me.hash(&mut h);
-                hiding.hash(&mut h);
+                hide_similar.hash(&mut h);
                 h.finish()
             };
             let filter: Option<crate::chat_view::MessageFilter<'_>> =
-                (!split.filters.is_empty() || hiding.any()).then_some((&include, generation));
+                (!split.filters.is_empty() || hide_similar).then_some((&include, generation));
             self.chat_view.multi = merged.map(|m| m.indicator);
             // ChannelView::getFlags: ModeratorTools in moderation mode.
             self.chat_view.moderation_mode = split.moderation_mode;
@@ -3080,24 +3066,6 @@ impl ChatterinoApp {
             }
         }
         action
-    }
-
-    /// What `MessageLayout::actuallyLayout` leaves out in every view:
-    /// `hideSimilar`, `hideModerationActions || shouldHideModActions()`
-    /// and `shouldHideRestrictedUsers()`.
-    fn layout_hiding(&self) -> chatterino_core::LayoutHiding {
-        chatterino_core::LayoutHiding {
-            similar: self.settings.get(&keys::HIDE_SIMILAR),
-            moderation_actions: self.settings.get(&keys::HIDE_MODERATION_ACTIONS)
-                || crate::streamer_mode::hides(
-                    &self.settings,
-                    &keys::STREAMER_MODE_HIDE_MOD_ACTIONS,
-                ),
-            restricted: crate::streamer_mode::hides(
-                &self.settings,
-                &keys::STREAMER_MODE_HIDE_RESTRICTED_USERS,
-            ),
-        }
     }
 
     /// `TwitchChannel::hasModRights`: moderator or broadcaster.
@@ -3400,11 +3368,17 @@ impl eframe::App for ChatterinoApp {
         self.user_cards.set_header_options(header_options);
         let hidden = crate::chat_view::HiddenMessages {
             moderated: self.settings.get(&keys::HIDE_MODERATED),
-            // Streamer mode's "Hide moderation actions" (only "Enabled"
-            // counts: detecting streaming software isn't ported).
+            // `hideModerationActions || shouldHideModActions()`.
             moderation_actions: self.settings.get(&keys::HIDE_MODERATION_ACTIONS)
-                || (self.settings.get(&keys::ENABLE_STREAMER_MODE) == StreamerModeSetting::Enabled
-                    && self.settings.get(&keys::STREAMER_MODE_HIDE_MOD_ACTIONS)),
+                || crate::streamer_mode::hides(
+                    &self.settings,
+                    &keys::STREAMER_MODE_HIDE_MOD_ACTIONS,
+                ),
+            // `shouldHideRestrictedUsers()`.
+            restricted: crate::streamer_mode::hides(
+                &self.settings,
+                &keys::STREAMER_MODE_HIDE_RESTRICTED_USERS,
+            ),
         };
         self.chat_view.set_hidden_messages(hidden);
         self.search_popups.set_hidden_messages(hidden);

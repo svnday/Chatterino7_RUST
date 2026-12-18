@@ -70,7 +70,7 @@ use highlights::{
 };
 use ignores::{IgnoreParams, IgnoreSettings};
 
-pub use message::{Header, HeaderKind, LayoutHiding, Message, MessageKind, Rgb};
+pub use message::{Header, HeaderKind, Message, MessageKind, Rgb};
 pub use words::{Button, EmoteSets, Layers, Mention, Word, WordAction};
 
 /// The sequence number of a channel's first live message.
