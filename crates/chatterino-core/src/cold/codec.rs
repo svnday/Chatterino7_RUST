@@ -477,14 +477,29 @@ pub(super) fn encode(msg: &Message, out: &mut Vec<u8>, tables: &mut Tables) {
         w.opt_s(reward_id.as_deref());
         match header {
             None => w.out.push(0),
-            Some(Header { kind, words }) => {
+            Some(Header {
+                kind,
+                words,
+                reward,
+            }) => {
                 w.out.push(match kind {
                     HeaderKind::Announcement => 1,
                     HeaderKind::Subscription => 2,
                     HeaderKind::WatchStreak => 3,
                     HeaderKind::AbnormalNonce => 4,
+                    HeaderKind::ChannelPointReward => 5,
                 });
                 w.words(words);
+                match reward {
+                    None => w.out.push(0),
+                    Some(reward) => {
+                        let crate::channel_points::RewardInfo { id, title, cost } = &**reward;
+                        w.out.push(1);
+                        w.s(id);
+                        w.s(title);
+                        w.i(i64::from(*cost));
+                    }
+                }
             }
         }
     }
@@ -931,9 +946,19 @@ pub(super) fn decode(r: &mut Reader<'_>) -> Option<Message> {
                     2 => HeaderKind::Subscription,
                     3 => HeaderKind::WatchStreak,
                     4 => HeaderKind::AbnormalNonce,
+                    5 => HeaderKind::ChannelPointReward,
                     _ => return None,
                 },
                 words: r.words()?,
+                reward: if r.flag()? {
+                    Some(Box::new(crate::channel_points::RewardInfo {
+                        id: r.s()?.to_owned(),
+                        title: r.s()?.to_owned(),
+                        cost: i32::try_from(r.i()?).ok()?,
+                    }))
+                } else {
+                    None
+                },
             }),
         };
         *msg.rare_mut() = crate::Rare {
@@ -1109,8 +1134,13 @@ mod tests {
             bits: 250,
             reward_id: Some("reward".into()),
             header: Some(Header {
-                kind: HeaderKind::Subscription,
-                words: vec![Word::text("Bob"), Word::text("subscribed")],
+                kind: HeaderKind::ChannelPointReward,
+                words: vec![Word::text("Bob"), Word::text("redeemed")],
+                reward: Some(Box::new(crate::channel_points::RewardInfo {
+                    id: "reward".into(),
+                    title: "Hydrate".into(),
+                    cost: 500,
+                })),
             }),
         };
         m.traits = MessageTraits {
