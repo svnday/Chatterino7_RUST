@@ -22,6 +22,7 @@ pub mod layout;
 pub mod links;
 pub mod live;
 pub mod live_emotes;
+pub mod logging;
 mod message;
 pub mod message_json;
 pub mod message_view;
@@ -231,6 +232,10 @@ pub struct Channel {
     /// How the message list changed, for views that follow it
     /// incrementally ([`message_view::MessageIndex`]).
     log: MessageLog,
+    /// Writes new messages to the chat logs (`Channel::addMessage` with
+    /// `MessageContext::Original`). Only the channels the app joins have
+    /// one.
+    pub logger: Option<logging::SharedLogger>,
 }
 
 /// Counts changes to a channel's message list, so a view can catch up by
@@ -298,6 +303,7 @@ impl Channel {
             prev_seq: FIRST_SEQ,
             limit: limit.max(1),
             log: MessageLog::new(),
+            logger: None,
         }
     }
 
@@ -329,7 +335,26 @@ impl Channel {
         )
     }
 
-    pub fn push(&mut self, mut message: Message) {
+    /// `Channel::addMessage`: adds a message at the end and logs it.
+    pub fn push(&mut self, message: Message) {
+        self.log_message(&message);
+        self.push_unlogged(message);
+    }
+
+    fn log_message(&self, message: &Message) {
+        if let Some(logger) = &self.logger {
+            let stream_id = if self.live.status.live {
+                self.live.status.stream_id.as_str()
+            } else {
+                ""
+            };
+            logger.add_message(&self.name, message, stream_id);
+        }
+    }
+
+    /// Adds a message that is not logged (`MessageFlag::DoNotLog`: whispers
+    /// shown inline in other channels).
+    pub fn push_unlogged(&mut self, mut message: Message) {
         if message.kind == MessageKind::Chat
             && !message.moderation_action
             && let Some(login) = &message.sender_login
@@ -736,6 +761,8 @@ pub struct ChatState {
     /// `findAllUsernames`, copied to every channel.
     find_all_usernames: bool,
     stack_bits: bool,
+    /// Chat logging; every channel shares it.
+    logger: Option<logging::SharedLogger>,
     /// The logged-in login, `None` when anonymous.
     login: Option<String>,
     highlight_settings: HighlightSettings,
@@ -766,6 +793,7 @@ impl Default for ChatState {
             inline_whispers: true,
             find_all_usernames: false,
             stack_bits: false,
+            logger: None,
             login: None,
             highlight_settings: HighlightSettings::default(),
             highlights: HighlightController::new(&HighlightSettings::default(), None),
@@ -823,6 +851,19 @@ impl ChatState {
     }
 
     /// `findAllUsernames`, for new messages in every channel.
+    /// Turns chat logging on for every channel, now and as they open.
+    pub fn set_logger(&mut self, logger: Option<logging::SharedLogger>) {
+        for channel in self.channels.iter_mut().chain([
+            &mut self.mentions,
+            &mut self.whispers,
+            &mut self.automod,
+            &mut self.live,
+        ]) {
+            channel.logger.clone_from(&logger);
+        }
+        self.logger = logger;
+    }
+
     pub fn set_find_all_usernames(&mut self, on: bool) {
         self.find_all_usernames = on;
         for channel in &mut self.channels {
@@ -868,6 +909,7 @@ impl ChatState {
         channel.personal_emotes = self.personal_emotes.clone();
         channel.find_all_usernames = self.find_all_usernames;
         channel.stack_bits = self.stack_bits;
+        channel.logger.clone_from(&self.logger);
         if let Some(i) = self.channels.iter().position(|c| c.name == channel.name) {
             return i;
         }
@@ -876,7 +918,12 @@ impl ChatState {
     }
 
     pub fn close(&mut self, index: usize) -> Option<Channel> {
-        (index < self.channels.len()).then(|| self.channels.remove(index))
+        let channel = (index < self.channels.len()).then(|| self.channels.remove(index))?;
+        // `Channel::~Channel`: the log gets its closing line.
+        if let Some(logger) = &channel.logger {
+            logger.close_channel(&channel.name);
+        }
+        Some(channel)
     }
 
     /// Applies a client event to the matching channels.
@@ -1045,7 +1092,7 @@ impl ChatState {
         }
         if self.inline_whispers {
             for channel in self.channels.iter_mut().filter(|c| !c.is_special()) {
-                channel.push(msg.clone());
+                channel.push_unlogged(msg.clone());
             }
         }
         self.whispers.push(msg);

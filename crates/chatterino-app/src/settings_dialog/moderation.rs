@@ -154,7 +154,7 @@ fn default_logs_dir() -> Option<PathBuf> {
         .map(|p| p.logs)
 }
 
-fn logs_dir(settings: &Settings) -> Option<PathBuf> {
+pub fn logs_dir(settings: &Settings) -> Option<PathBuf> {
     let custom = settings.get(&keys::LOG_PATH);
     if custom.is_empty() {
         default_logs_dir()
