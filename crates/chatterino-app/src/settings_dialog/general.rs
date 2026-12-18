@@ -260,12 +260,12 @@ pub fn layout() -> Vec<Item> {
     );
     l.add(
         Widget::checkbox("Always on top", &keys::WINDOW_TOP_MOST)
-            .tooltip("Always keep Chatterino as the top window."),
+            .tooltip("Always keep Rusterino as the top window."),
     );
     #[cfg(windows)]
     l.add(
         Widget::checkbox("Start with Windows", &keys::AUTORUN)
-            .tooltip("Start Chatterino when your computer starts."),
+            .tooltip("Start Rusterino when your computer starts."),
     );
     // `!BaseWindow::supportsCustomWindowFrame()`: everywhere but Windows.
     #[cfg(not(windows))]
@@ -353,21 +353,21 @@ pub fn layout() -> Vec<Item> {
         &["Highlight", "Prevent", "Allow"],
         &keys::MESSAGE_OVERFLOW,
         MessageOverflow::ALL,
-        "Specify how Chatterino will handle messages that exceed Twitch message limits",
+        "Specify how Rusterino will handle messages that exceed Twitch message limits",
     ));
     l.add(int_index_dropdown(
         "Username right-click behavior",
         &["Reply", "Mention", "Ignore"],
         &keys::USERNAME_RIGHT_CLICK_BEHAVIOR,
         UsernameRightClickBehavior::ALL,
-        "Specify how Chatterino will handle right-clicking a username in chat when not holding the modifier.",
+        "Specify how Rusterino will handle right-clicking a username in chat when not holding the modifier.",
     ));
     l.add(int_index_dropdown(
         "Username right-click with modifier behavior",
         &["Reply", "Mention", "Ignore"],
         &keys::USERNAME_RIGHT_CLICK_MODIFIER_BEHAVIOR,
         UsernameRightClickBehavior::ALL,
-        "Specify how Chatterino will handle right-clicking a username in chat when holding down the modifier.",
+        "Specify how Rusterino will handle right-clicking a username in chat when holding down the modifier.",
     ));
     {
         const ORDER: [KeyboardModifier; 4] = [
@@ -424,7 +424,7 @@ pub fn layout() -> Vec<Item> {
     );
     l.add(
         Widget::checkbox("Reduce opacity of message history", &keys::FADE_MESSAGE_HISTORY)
-            .tooltip("Reduce opacity of messages that were posted before Chatterino was started or while re-connecting."),
+            .tooltip("Reduce opacity of messages that were posted before Rusterino was started or while re-connecting."),
     );
     l.add(
         Widget::checkbox("Hide deleted messages", &keys::HIDE_MODERATED)
@@ -571,7 +571,7 @@ pub fn layout() -> Vec<Item> {
             "Draw a line below the most recent message before switching applications.",
             &keys::SHOW_LAST_MESSAGE_INDICATOR,
         )
-        .tooltip("Adds an underline below the most recent message sent before you tabbed out of Chatterino."),
+        .tooltip("Adds an underline below the most recent message sent before you tabbed out of Rusterino."),
     );
     l.add(Widget::enum_dropdown(
         "Line style",
@@ -620,7 +620,7 @@ pub fn layout() -> Vec<Item> {
     l.add(Widget::checkbox("Enable", &keys::ENABLE_EMOTE_IMAGES));
     l.add(Widget::checkbox("Animate", &keys::ANIMATE_EMOTES));
     l.add(Widget::checkbox(
-        "Animate only when Chatterino is focused",
+        "Animate only when Rusterino is focused",
         &keys::ANIMATIONS_WHEN_FOCUSED,
     ));
     l.add(
@@ -722,7 +722,7 @@ pub fn layout() -> Vec<Item> {
     );
     l.add(
         Widget::checkbox("Send activity to BetterTTV", &keys::SEND_BTTV_ACTIVITY)
-            .tooltip("When enabled, Chatterino will signal an activity to BetterTTV when you send a chat message. This is used for badges,  and personal emotes. When disabled, no activity is sent and others won't see your cosmetics.")
+            .tooltip("When enabled, Rusterino will signal an activity to BetterTTV when you send a chat message. This is used for badges,  and personal emotes. When disabled, no activity is sent and others won't see your cosmetics.")
             .keywords(&["bttv"]),
     );
     l.add(
@@ -771,12 +771,12 @@ pub fn layout() -> Vec<Item> {
     );
     l.add(
         Widget::checkbox("Send activity to 7TV", &keys::SEND_SEVEN_TV_ACTIVITY)
-            .tooltip("When enabled, Chatterino will signal an activity to 7TV when you send a chat message. This is used for badges, paints, and personal emotes. When disabled, no activity is sent and others won't see your cosmetics.")
+            .tooltip("When enabled, Rusterino will signal an activity to 7TV when you send a chat message. This is used for badges, paints, and personal emotes. When disabled, no activity is sent and others won't see your cosmetics.")
             .keywords(&["seventv"]),
     );
 
     l.title("Streamer Mode");
-    l.description("Chatterino can automatically change behavior if it detects that any streaming software is running.\nSelect which things you want to change while streaming");
+    l.description("Rusterino can automatically change behavior if it detects that any streaming software is running.\nSelect which things you want to change while streaming");
     l.add(Widget::enum_dropdown(
         "Enable Streamer Mode",
         &keys::ENABLE_STREAMER_MODE,
@@ -986,18 +986,22 @@ pub fn layout() -> Vec<Item> {
     );
     l.add(
         Widget::checkbox("Keep sound backend alive (requires restart)", &keys::SOUND_MINIAUDIO_KEEP_ENGINE_ALIVE)
-            .tooltip("This setting makes Chatterino output silence to your sound device, even if no ping is being played. Try this setting if you have issues with wireless devices not playing the first sound. Note that this can prevent your monitor or computer from sleeping."),
+            .tooltip("This setting makes Rusterino output silence to your sound device, even if no ping is being played. Try this setting if you have issues with wireless devices not playing the first sound. Note that this can prevent your monitor or computer from sleeping."),
     );
 
     l.title("Advanced");
+    l.description("Keep the renderer on egui. GPUI is unfinished and misses many features.");
     l.add(
         Widget::enum_dropdown(
             "Renderer",
             &keys::RENDERER,
             Renderer::ALL,
-            Renderer::name,
+            |r| match r {
+                Renderer::Egui => "egui",
+                Renderer::Gpui => "GPUI (experimental, incomplete)",
+            },
         )
-        .tooltip("GPUI is an experimental second renderer. It shows tabs, splits and chat; everything else still needs egui. Choosing it restarts Chatterino. Use \"Switch to egui\" in the GPUI window to come back."),
+        .tooltip("GPUI is an experimental second renderer. It shows tabs, splits and chat; everything else still needs egui. Choosing it restarts Rusterino. Use \"Switch to egui\" in the GPUI window to come back."),
     );
     l.subtitle("Chat title");
     l.description("In live channels show:");
@@ -1240,7 +1244,7 @@ pub fn layout() -> Vec<Item> {
             crate::crash::should_recover,
             crate::crash::set_should_recover,
         )
-        .tooltip("When possible, restart Chatterino if the program crashes"),
+        .tooltip("When possible, restart Rusterino if the program crashes"),
     );
     l.add(
         Widget::checkbox(
@@ -1342,7 +1346,7 @@ pub fn layout() -> Vec<Item> {
     );
     l.add(
         Widget::checkbox("Color @usernames", &keys::COLOR_USERNAMES).tooltip(
-            "If Chatterino has seen a user, highlight @mention's of them with their Twitch color.",
+            "If Rusterino has seen a user, highlight @mention's of them with their Twitch color.",
         ),
     );
     l.add(
@@ -1553,7 +1557,7 @@ pub fn layout() -> Vec<Item> {
             1,
             "s",
         )
-        .tooltip("How often Chatterino polls the Twitch API for the shared chat session status."),
+        .tooltip("How often Rusterino polls the Twitch API for the shared chat session status."),
     );
     l.add(
         Widget::checkbox(

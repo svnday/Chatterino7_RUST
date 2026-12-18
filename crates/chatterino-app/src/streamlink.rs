@@ -251,7 +251,7 @@ impl Streamlink {
                 }),
                 Event::Error { url, output } => self.errors.push(ErrorPopup {
                     id,
-                    title: "Chatterino - streamlink error",
+                    title: "Rusterino - streamlink error",
                     heading: Some(format!(
                         "Streamlink encountered an error while opening {url}"
                     )),
@@ -262,7 +262,7 @@ impl Streamlink {
                     self.errors.retain(|e| e.heading.is_some());
                     self.errors.push(ErrorPopup {
                         id,
-                        title: "Chatterino - streamlink not found",
+                        title: "Rusterino - streamlink not found",
                         heading: None,
                         text: core::not_found_message(use_custom_path).to_owned(),
                     });
@@ -280,7 +280,7 @@ impl Streamlink {
             let mut open = true;
             let mut choose = false;
             let mut close = false;
-            egui::Window::new("Chatterino - select stream quality")
+            egui::Window::new("Rusterino - select stream quality")
                 .id(egui::Id::unique(("streamlink-quality", popup.id)))
                 .open(&mut open)
                 .collapsible(false)

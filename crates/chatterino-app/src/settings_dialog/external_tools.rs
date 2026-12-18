@@ -46,7 +46,7 @@ pub fn layout() -> Vec<Item> {
         &keys::STREAMLINK_USE_CUSTOM_PATH,
     ));
     l.description(format!(
-        "Chatterino expects the executable to be called \"{STREAMLINK_BINARY_NAME}\"."
+        "Rusterino expects the executable to be called \"{STREAMLINK_BINARY_NAME}\"."
     ));
     l.add(
         Widget::line_edit(
