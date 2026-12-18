@@ -255,6 +255,8 @@ impl ChatWindow {
         };
         // `modeButton_`: the modes; moderators change them from its menu
         // (`createChatModeMenu`).
+        // `pinButton_`.
+        out.extend(self.pin_button(split, cx));
         let modes = room_modes_text(&channel.room_state, is_mod);
         if !modes.is_empty() {
             let text = div()

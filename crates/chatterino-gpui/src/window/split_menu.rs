@@ -6,6 +6,7 @@
 use chatterino_core::Message;
 use chatterino_core::layout::{Split, SplitId};
 use chatterino_core::split_menu::{MenuAction, MenuEntry};
+use chatterino_session::pinned::{PinMenuPick, UNPIN_AFTER};
 use chatterino_session::room_modes::RoomMode;
 use chatterino_session::split_menu::{SplitCommand, split_channel_name};
 use chatterino_settings::hotkeys::Hotkeys;
@@ -25,6 +26,8 @@ enum Pick {
     Split(MenuAction),
     /// `createChatModeMenu`'s entries.
     RoomMode(RoomMode),
+    /// The pinned message banner's mod menu.
+    Pin(PinMenuPick),
 }
 
 /// One row of an open menu.
@@ -135,9 +138,52 @@ impl ChatWindow {
         cx.notify();
     }
 
+    /// `PinnedMessageWidget`'s mod menu: unpin now or later, or hide
+    /// the banner for yourself.
+    pub(super) fn open_pin_menu(
+        &mut self,
+        split: SplitId,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let item = |label: &str, pick| Row::Item {
+            label: label.to_owned(),
+            shortcut: String::new(),
+            checked: None,
+            pick: Pick::Pin(pick),
+        };
+        let mut after = Vec::new();
+        for (i, (label, secs)) in UNPIN_AFTER.into_iter().enumerate() {
+            if i + 1 == UNPIN_AFTER.len() {
+                after.push(Row::Separator);
+            }
+            after.push(item(label, PinMenuPick::UnpinAfter(secs)));
+        }
+        let rows = vec![
+            item("Unpin this Message", PinMenuPick::Unpin),
+            Row::Submenu {
+                label: "Unpin After".to_owned(),
+                rows: after,
+            },
+            Row::Separator,
+            item("Hide for Yourself", PinMenuPick::Hide),
+        ];
+        self.split_menu = Some(OpenMenu {
+            split,
+            rows,
+            at,
+            submenu: None,
+        });
+        cx.notify();
+    }
+
     fn menu_pick(&mut self, split: SplitId, pick: Pick, cx: &mut Context<Self>) {
         match pick {
             Pick::Split(action) => self.split_menu_action(split, action, cx),
+            Pick::Pin(pick) => {
+                self.split_menu = None;
+                self.pin_menu_picked(split, pick, cx);
+            }
             Pick::RoomMode(mode) => {
                 self.split_menu = None;
                 self.room_mode_picked(split, mode, cx);

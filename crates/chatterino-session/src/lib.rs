@@ -10,6 +10,7 @@ pub mod commands;
 pub mod emotes;
 pub mod hotkeys;
 pub mod notifications;
+pub mod pinned;
 mod repaint;
 pub mod room_modes;
 mod session;

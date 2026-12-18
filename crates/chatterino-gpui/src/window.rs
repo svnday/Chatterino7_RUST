@@ -6,6 +6,7 @@ mod emote_picker;
 mod header;
 mod hotkeys;
 mod manage;
+mod pinned;
 mod split_menu;
 mod streamlink;
 mod typing;
@@ -164,6 +165,8 @@ pub struct ChatWindow {
     streamlink_popups: Vec<chatterino_session::streamlink::Popup>,
     /// This window, once drawn: alerts flash it.
     window_handle: Option<gpui::AnyWindowHandle>,
+    /// Whether each split shows its channel's pinned message.
+    pinned_banners: HashMap<SplitId, chatterino_core::pinned::PinnedBanner>,
     _wakes: Task<()>,
 }
 
@@ -219,6 +222,7 @@ impl ChatWindow {
             split_menu: None,
             streamlink_popups: Vec::new(),
             window_handle: None,
+            pinned_banners: HashMap::new(),
             _wakes: wakes,
         };
         window.session.sync_channels(std::iter::empty());
@@ -256,6 +260,7 @@ impl ChatWindow {
         self.send_alerts(cx);
         self.load_hotkeys();
         self.poll_streamlink();
+        self.update_pinned_banners();
         self.sync_views(cx);
         cx.notify();
     }
@@ -699,6 +704,7 @@ impl ChatWindow {
             .overflow_hidden()
             .bg(theme_color(self.theme.messages.backgrounds.regular))
             .child(header)
+            .children(self.pinned_banner(split, cx))
             .child(chat)
             .children(reply_bar)
             .child(input)
