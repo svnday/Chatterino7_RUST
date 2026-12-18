@@ -9,6 +9,7 @@ mod channel;
 mod chat_settings;
 mod misc;
 mod moderation;
+mod participation;
 mod reply;
 mod technorino;
 mod twitch;
@@ -116,6 +117,13 @@ pub fn register_builtins(commands: &mut Commands) {
     commands.register("/shield", moderation::shield_mode_on);
     commands.register("/shieldoff", moderation::shield_mode_off);
     commands.register("/shoutout", channel::send_shoutout);
+    commands.register("/poll", participation::create_poll);
+    commands.register("/cancelpoll", participation::cancel_poll);
+    commands.register("/endpoll", participation::end_poll_command);
+    commands.register("/prediction", participation::create_prediction);
+    commands.register("/lockprediction", participation::lock_prediction);
+    commands.register("/cancelprediction", participation::cancel_prediction);
+    commands.register("/completeprediction", participation::complete_prediction);
 }
 
 /// Builds the command controller with the built-ins and the user's custom

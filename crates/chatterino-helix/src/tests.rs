@@ -850,6 +850,72 @@ async fn user_emotes_follow_pagination() {
 }
 
 #[tokio::test]
+async fn polls_and_predictions_send_the_cpp_payloads() {
+    let (helix, seen) = helix(Box::new(|req| {
+        match (req.method.as_str(), req.target.split('?').next().unwrap()) {
+            ("POST", "/polls") => (200, r#"{"data":[]}"#.to_owned()),
+            ("GET", "/polls") => (
+                200,
+                r#"{"data":[{"id":"p","title":"T","status":"ACTIVE","choices":[{"id":"a","title":"A","votes":3}]}]}"#.to_owned(),
+            ),
+            ("PATCH", "/polls") => (200, r#"{"data":[]}"#.to_owned()),
+            ("POST", "/predictions") => error(400, "Title too long"),
+            ("PATCH", "/predictions") => (
+                200,
+                r#"{"data":[{"id":"x","title":"P","status":"RESOLVED","winning_outcome_id":"o1","outcomes":[{"id":"o1","title":"Yes","users":2,"channel_points":500}]}]}"#.to_owned(),
+            ),
+            _ => error(500, "?"),
+        }
+    }))
+    .await;
+
+    helix
+        .create_poll("1", "T", &["A".to_owned(), "B".to_owned()], 60, 10)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[0].body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "broadcaster_id": "1", "title": "T", "duration": 60,
+            "choices": [{"title": "A"}, {"title": "B"}],
+            "channel_points_voting_enabled": true, "channel_points_per_vote": 10,
+        })
+    );
+
+    let polls = helix.get_polls("1", 1).await.unwrap();
+    assert_eq!(polls[0].choices[0].votes, 3);
+    assert_eq!(
+        seen.lock().unwrap()[1].target,
+        "/polls?broadcaster_id=1&first=1"
+    );
+    assert_eq!(
+        helix.end_poll("1", "p", true).await.unwrap_err().message,
+        "Not found",
+        "an empty reply is an error, not a crash"
+    );
+    let body: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[2].body).unwrap();
+    assert_eq!(body["status"], "ARCHIVED");
+
+    let err = helix
+        .create_prediction("1", "T", &["A".to_owned()], 30)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (err.kind, err.message.as_str()),
+        (ErrorKind::Forwarded, "Title too long")
+    );
+
+    let p = helix.end_prediction("1", "x", false, "o1").await.unwrap();
+    assert_eq!(p.winning_outcome_id.as_deref(), Some("o1"));
+    let body: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[4].body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"broadcaster_id": "1", "id": "x", "status": "RESOLVED", "winning_outcome_id": "o1"})
+    );
+}
+
+#[tokio::test]
 async fn followed_channel_and_channel_emotes() {
     let (helix, seen) = helix(Box::new(|req| {
         let body = if req.target.starts_with("/channels/followed") {

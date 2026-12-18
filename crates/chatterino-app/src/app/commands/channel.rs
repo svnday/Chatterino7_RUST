@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use chatterino_core::command_line::{self, AfterPositional};
 use chatterino_core::commands::strip_channel_name;
 use chatterino_core::{Button, Message, Word, WordAction, format_duration};
 use chatterino_helix::{Clip, Error, ErrorKind};
@@ -313,31 +314,17 @@ static CLIP_TIMERS: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 /// `/clip [title] [-d|--duration <seconds>]`, parsed like the C++
 /// `QCommandLineParser`: options only before the title.
 fn parse_clip_args(words: &[String]) -> Result<(String, Option<i32>), ()> {
-    let mut title = Vec::new();
-    let mut duration = None;
-    let mut iter = words.iter().skip(1).peekable();
-    while let Some(word) = iter.next() {
-        if !title.is_empty() || !word.starts_with('-') || word.len() == 1 {
-            title.push(word.as_str());
-            continue;
-        }
-        if word == "--" {
-            title.extend(iter.by_ref().map(String::as_str));
-            break;
-        }
-        let option = word.trim_start_matches('-');
-        let (name, inline) = match option.split_once('=') {
-            Some((name, value)) => (name, Some(value.to_owned())),
-            None => (option, None),
-        };
-        if name == "d" || name == "duration" {
-            // A missing value counts as set and fails `toInt`.
-            let value = inline.or_else(|| iter.next().cloned()).unwrap_or_default();
-            duration = Some(to_int(&value).ok_or(())?);
-        }
-        // Unknown options are dropped, like the parser does.
-    }
-    Ok((title.join(" "), duration))
+    let parsed = command_line::parse(
+        words,
+        &[&["d", "duration"]],
+        AfterPositional::ParseAsPositionalArguments,
+    );
+    let duration = if parsed.is_set(0) {
+        Some(to_int(parsed.value(0)).ok_or(())?)
+    } else {
+        None
+    };
+    Ok((parsed.positionals.join(" "), duration))
 }
 
 const CLIPS_LINK: &str = "https://clips.twitch.tv/";
