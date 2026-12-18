@@ -132,7 +132,8 @@ impl ImageUploader {
                 if i > 0 {
                     tokio::time::sleep(UPLOAD_DELAY).await;
                 }
-                match upload_one(&http, &settings, &file).await {
+                let path = file.path.clone();
+                match upload_one(&http, &settings, file).await {
                     Ok((link, deletion)) => {
                         let left = total - i - 1;
                         send(UploadEvent::Uploaded {
@@ -143,7 +144,7 @@ impl ImageUploader {
                         });
                         if let Some(dir) = &settings.log_dir
                             && let Err(err) =
-                                log_to_file(dir, file.path.as_deref(), &link, &deletion, &channel)
+                                log_to_file(dir, path.as_deref(), &link, &deletion, &channel)
                         {
                             send(UploadEvent::System {
                                 channel: channel.clone(),
@@ -182,9 +183,9 @@ const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 async fn upload_one(
     http: &reqwest::Client,
     settings: &UploaderSettings,
-    file: &UploadFile,
+    file: UploadFile,
 ) -> Result<(String, String), String> {
-    let part = reqwest::multipart::Part::bytes(file.data.clone())
+    let part = reqwest::multipart::Part::bytes(file.data)
         .file_name(format!("control_v.{}", file.format))
         .mime_str(&file.mime)
         .map_err(|e| format!("An error happened while uploading your image: {e}"))?;
@@ -387,7 +388,13 @@ pub fn files_from_paths(paths: &[PathBuf]) -> Result<Vec<UploadFile>, String> {
                 path: Some(path.clone()),
             });
         } else if is_image_path(path) {
-            let image = image::open(path).map_err(|_| "Couldn't load image :(".to_owned())?;
+            let Ok(image) = image::open(path) else {
+                // A format we can't decode (bmp, tiff, ...) goes up as it
+                // is, like any other file.
+                let data = std::fs::read(path).map_err(|_| "Couldn't load image :(".to_owned())?;
+                files.push(other_file(data, path));
+                continue;
+            };
             let data = png(&image).ok_or_else(|| {
                 format!(
                     "Cannot upload file: {}. Couldn't convert image to png.",
@@ -633,9 +640,11 @@ mod tests {
         assert_eq!(files[1].data, b"text");
         // A paste only uploads when an image is among the files.
         assert!(!has_uploadable(std::slice::from_ref(&txt_path)));
+        // An image we can't decode is sent as it is.
+        let files = files_from_paths(&[bmp_path]).unwrap();
         assert_eq!(
-            files_from_paths(&[bmp_path]).unwrap_err(),
-            "Couldn't load image :("
+            (files[0].format.as_str(), files[0].mime.as_str()),
+            ("bmp", "image/bmp")
         );
         let odd = dir.join("noext");
         std::fs::write(&odd, b"x").unwrap();
