@@ -587,7 +587,7 @@ struct HitMessage<'a> {
 const TRIPLE_CLICK_SECS: f64 = 0.5;
 
 /// The theme's message colors (`MessageColors::applyTheme`).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Colors {
     text: Color32,
     system: Color32,
@@ -658,6 +658,8 @@ pub struct ChatView {
     moderation_actions: Arc<[ModerationAction]>,
     /// `ChannelView::pausable_`: only splits pause.
     pausable: bool,
+    /// An overlay window's view (`setIsOverlay`): no scrollbar.
+    overlay: bool,
     /// `pauseOnHoverDuration` and `pauseChatModifier`.
     pub pause_on_hover: f32,
     pub pause_modifier: KeyboardModifier,
@@ -670,7 +672,7 @@ pub struct ChatView {
 }
 
 /// The fonts messages use (`FontStyle::ChatMedium` and friends).
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct ChatFonts {
     medium: FontId,
     /// `ChatMediumSmall`, for reply contexts.
@@ -706,6 +708,7 @@ impl Default for ChatView {
             my_login: None,
             moderation_actions: Arc::from([]),
             pausable: false,
+            overlay: false,
             pause_on_hover: 0.0,
             pause_modifier: KeyboardModifier::None,
             replies: ReplyViewOptions::default(),
@@ -859,6 +862,60 @@ impl ChatView {
         self.splits.clear();
     }
 
+    /// An overlay window's view: the theme's `overlayMessages` colors
+    /// (`MessageColors::applyTheme` with `isOverlay`) and no scrollbar
+    /// (`setHideThumb`, `setHideHighlights`).
+    pub fn overlay(theme: &Theme) -> Self {
+        let mut view = Self {
+            overlay: true,
+            ..Self::default()
+        };
+        view.set_overlay_theme(theme);
+        view
+    }
+
+    /// Uses a new theme's overlay colors.
+    pub fn set_overlay_theme(&mut self, theme: &Theme) {
+        let rgba = theme_color;
+        let o = &theme.overlay_messages;
+        let colors = Colors {
+            text: rgba(o.text_colors.regular),
+            system: rgba(o.text_colors.system),
+            link: rgba(o.text_colors.link),
+            disabled: rgba(o.disabled),
+            background: rgba(o.backgrounds.regular),
+            selection: rgba(o.selection),
+            accent: rgba(theme.accent),
+        };
+        if colors != self.colors {
+            self.colors = colors;
+            self.splits.clear();
+        }
+    }
+
+    /// Takes the settings another view draws with (fonts, badges, reply,
+    /// header and hidden-message options), laying messages out again only
+    /// if they changed.
+    pub fn follow(&mut self, main: &ChatView) {
+        if self.fonts != main.fonts {
+            self.fonts = main.fonts.clone();
+            self.splits.clear();
+        }
+        self.set_reply_options(main.replies);
+        self.set_header_options(main.headers);
+        self.set_hidden_messages(main.hidden);
+        self.set_badge_options(main.badge_options);
+        self.set_my_login(main.my_login.as_deref());
+        self.fade_history = main.fade_history;
+        if (self.color_usernames, self.bold_usernames)
+            != (main.color_usernames, main.bold_usernames)
+        {
+            self.color_usernames = main.color_usernames;
+            self.bold_usernames = main.bold_usernames;
+            self.splits.clear();
+        }
+    }
+
     /// Forgets the layouts of splits that were closed.
     pub fn retain(&mut self, splits: &std::collections::HashSet<u64>) {
         self.splits.retain(|id, _| splits.contains(id));
@@ -941,6 +998,11 @@ impl ChatView {
 
         egui::ScrollArea::vertical()
             .id_salt(("chat", split))
+            .scroll_bar_visibility(if self.overlay {
+                egui::scroll_area::ScrollBarVisibility::AlwaysHidden
+            } else {
+                egui::scroll_area::ScrollBarVisibility::default()
+            })
             .auto_shrink(false)
             .stick_to_bottom(true)
             // Keeping the view still while heights change moves the

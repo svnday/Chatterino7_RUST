@@ -63,6 +63,8 @@ pub const SPLIT_ACTIONS: &[&str] = &[
     "openModView",
     "createClip",
     "setModerationMode",
+    "popupOverlay",
+    "toggleOverlayInertia",
 ];
 
 /// The window hotkeys that are bound to one key press.

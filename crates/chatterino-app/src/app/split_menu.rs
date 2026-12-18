@@ -218,6 +218,7 @@ impl ChatterinoApp {
             MenuAction::ChangeChannel => self.open_channel_dialog(id, "Change channel", false),
             MenuAction::Close => self.close_split(id),
             MenuAction::Popup => self.popup_split(id),
+            MenuAction::PopupOverlay => self.show_overlay(id),
             MenuAction::Search => self.show_search(Some(id)),
             MenuAction::SetFilters => {
                 self.select_filters = Some((id, split.filters.clone()));
@@ -378,6 +379,11 @@ impl ChatterinoApp {
             "openPlayerInBrowser" => MenuAction::OpenPlayerInBrowser,
             "openInStreamlink" => MenuAction::OpenInStreamlink,
             "openViewerList" => MenuAction::ChatterList,
+            "popupOverlay" => MenuAction::PopupOverlay,
+            "toggleOverlayInertia" => {
+                self.toggle_overlay_inertia(id, args.first().map(String::as_str));
+                return;
+            }
             "clearMessages" => MenuAction::ClearMessages,
             "openModView" => MenuAction::OpenModView,
             "createClip" => {

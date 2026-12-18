@@ -1,5 +1,6 @@
 mod commands;
 mod notebook;
+mod overlay;
 mod pinned_banner;
 mod room_modes;
 mod split_menu;
@@ -445,6 +446,8 @@ pub struct ChatterinoApp {
     window_order: Vec<u64>,
     /// The popup windows' runtime state while another window is drawn.
     window_uis: HashMap<u64, windows::WindowUi>,
+    /// The splits' overlay windows.
+    overlays: overlay::Overlays,
     window_icon: std::sync::Arc<egui::IconData>,
 }
 
@@ -629,6 +632,7 @@ impl ChatterinoApp {
             selected_window,
             dialogs_window: selected_window,
             window_uis: HashMap::new(),
+            overlays: Default::default(),
             window_order: vec![selected_window],
             window_icon: crate::window_icon(),
             applied_hotkeys_generation: None,
@@ -1347,6 +1351,8 @@ impl ChatterinoApp {
             .flat_map(|w| &w.tabs)
             .flat_map(|t| t.splits.splits())
             .chain(self.split_drag.as_ref().map(|d| &d.split))
+            // An overlay keeps its channel after its split closes.
+            .chain(self.overlays.splits())
             .flat_map(|s| {
                 // A multi-channel split joins each of its channels.
                 let multi = s.multi.iter().filter(|_| s.kind == "multi");
@@ -2062,6 +2068,7 @@ impl ChatterinoApp {
             .iter()
             .flat_map(|w| &w.tabs)
             .flat_map(|t| t.splits.splits())
+            .chain(self.overlays.splits())
             .filter(|s| s.kind == "multi")
             .filter_map(|s| Some((s.id, s.multi.clone()?)))
             .collect();
@@ -3770,7 +3777,14 @@ impl eframe::App for ChatterinoApp {
         // The rename and close dialogs of this window's tabs.
         self.notebook_dialogs_ui(&ctx);
         self.popup_windows_ui(&ctx);
+        self.overlays_ui(&ctx);
         self.end_split_drag();
+    }
+
+    /// The overlay window is see-through, so windows clear to transparent
+    /// (see `main.rs`); the main window clears to its panel color.
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        visuals.panel_fill.to_normalized_gamma_f32()
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
