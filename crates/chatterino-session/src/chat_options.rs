@@ -1,0 +1,135 @@
+//! What both renderers need to draw chat: which badges show, and the
+//! image cache on disk.
+
+use chatterino_core::paths::Paths;
+use chatterino_providers::badges::BadgeSource;
+use chatterino_providers::cache::DiskCache;
+use chatterino_settings::{Settings, keys};
+use tokio::runtime::Handle;
+
+/// Which badges show, from "Visible badges" in the settings
+/// (`WindowManager::updateWordTypeMask`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BadgeOptions {
+    pub global_authority: bool,
+    pub predictions: bool,
+    pub channel_authority: bool,
+    pub subscription: bool,
+    pub vanity: bool,
+    pub chatterino: bool,
+    pub ffz: bool,
+    pub bttv: bool,
+    pub seventv: bool,
+    /// `useCustomFfzModeratorBadges`, `useCustomFfzVipBadges`.
+    pub custom_ffz_moderator: bool,
+    pub custom_ffz_vip: bool,
+    /// `animateSevenTVBadges`.
+    pub animate_seventv: bool,
+    /// `animateEmotes`, which picks animated or still cheermotes.
+    pub animate_emotes: bool,
+    /// `displaySevenTVPaints`, `displaySevenTVPaintShadows` and
+    /// `largeSevenTVPaintShadows` (the other 7TV cosmetic).
+    pub paints: bool,
+    pub paint_shadows: bool,
+    pub large_paint_shadows: bool,
+}
+
+impl Default for BadgeOptions {
+    fn default() -> Self {
+        Self {
+            global_authority: true,
+            predictions: true,
+            channel_authority: true,
+            subscription: true,
+            vanity: true,
+            chatterino: true,
+            ffz: true,
+            bttv: true,
+            seventv: true,
+            custom_ffz_moderator: true,
+            custom_ffz_vip: true,
+            animate_seventv: true,
+            animate_emotes: true,
+            paints: true,
+            paint_shadows: true,
+            large_paint_shadows: true,
+        }
+    }
+}
+
+impl BadgeOptions {
+    /// "Visible badges" (`WindowManager::updateWordTypeMask`).
+    pub fn from_settings(settings: &Settings) -> Self {
+        Self {
+            global_authority: settings.get(&keys::SHOW_BADGES_GLOBAL_AUTHORITY),
+            predictions: settings.get(&keys::SHOW_BADGES_PREDICTIONS),
+            channel_authority: settings.get(&keys::SHOW_BADGES_CHANNEL_AUTHORITY),
+            subscription: settings.get(&keys::SHOW_BADGES_SUBSCRIPTION),
+            vanity: settings.get(&keys::SHOW_BADGES_VANITY),
+            chatterino: settings.get(&keys::SHOW_BADGES_CHATTERINO),
+            ffz: settings.get(&keys::SHOW_BADGES_FFZ),
+            bttv: settings.get(&keys::SHOW_BADGES_BTTV),
+            seventv: settings.get(&keys::SHOW_BADGES_SEVEN_TV),
+            custom_ffz_moderator: settings.get(&keys::USE_CUSTOM_FFZ_MODERATOR_BADGES),
+            custom_ffz_vip: settings.get(&keys::USE_CUSTOM_FFZ_VIP_BADGES),
+            animate_seventv: settings.get(&keys::ANIMATE_SEVEN_TV_BADGES),
+            animate_emotes: settings.get(&keys::ANIMATE_EMOTES),
+            paints: settings.get(&keys::DISPLAY_SEVEN_TV_PAINTS),
+            paint_shadows: settings.get(&keys::DISPLAY_SEVEN_TV_PAINT_SHADOWS),
+            large_paint_shadows: settings.get(&keys::LARGE_SEVEN_TV_PAINT_SHADOWS),
+        }
+    }
+
+    /// `TwitchBadge`'s flag for a Twitch badge; anything not listed is
+    /// vanity.
+    pub fn shows_twitch(&self, name: &str) -> bool {
+        match name {
+            "staff" | "admin" | "global_mod" => self.global_authority,
+            "predictions" => self.predictions,
+            "lead_moderator" | "moderator" | "vip" | "broadcaster" => self.channel_authority,
+            "subscriber" | "founder" => self.subscription,
+            _ => self.vanity,
+        }
+    }
+
+    pub fn shows_external(&self, source: BadgeSource) -> bool {
+        match source {
+            BadgeSource::Chatterino => self.chatterino,
+            BadgeSource::Ffz => self.ffz,
+            BadgeSource::Bttv => self.bttv,
+            BadgeSource::SevenTv => self.seventv,
+            // Drawn in place of the Twitch badge, never on their own.
+            BadgeSource::FfzModerator | BadgeSource::FfzVip => false,
+        }
+    }
+}
+
+/// The image cache under the app-data folder, reading the C++
+/// Chatterino's cache too. Old files are deleted a minute after start, as
+/// in `RunGui.cpp`.
+pub fn disk_cache(runtime: &Handle) -> DiskCache {
+    let dir = match Paths::new(None) {
+        Ok(paths) => {
+            let settings = Settings::load(&paths.settings).0;
+            paths.cache_directory(&settings.get(&keys::CACHE_PATH))
+        }
+        Err(err) => {
+            tracing::warn!(%err, "no app data folder; caching in the temp folder");
+            std::env::temp_dir().join("chatterino-rust-cache")
+        }
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    // Channels with a big scrollback limit keep their older messages in
+    // a file here instead of in memory; without it they keep them all.
+    if let Err(err) = chatterino_core::cold::enable(&dir.join("Scrollback")) {
+        tracing::warn!(%err, "can't keep scrollback on disk; keeping it in memory");
+    }
+    let cpp = Paths::cpp_root().map(|root| root.join("Cache"));
+    let cache = DiskCache::new(dir, cpp);
+    let old = cache.clone();
+    runtime.spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        let _ = tokio::task::spawn_blocking(move || old.remove_old()).await;
+    });
+    cache
+}

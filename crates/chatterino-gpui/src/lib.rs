@@ -6,6 +6,7 @@
 //! yet (typing, settings, popups, emote images) needs the egui renderer;
 //! "Switch to egui" in the tab bar restarts into it.
 
+mod images;
 mod message;
 mod wake;
 mod window;
