@@ -1,6 +1,7 @@
 //! The window hotkeys that switch tabs: `openTab`, `openQuickSwitcher`
 //! and `selectTabHistoryBack`/`Forward` (`Window::addShortcuts`), plus the
-//! split hotkey `changeMultichannelContext` for the focused split, read
+//! split hotkeys `changeMultichannelContext` and `reloadEmotes` for the
+//! focused split, read
 //! from the stored hotkeys so rebinding them in Settings works.
 
 use chatterino_settings::hotkeys::{Category, Hotkey, Hotkeys};
@@ -22,6 +23,8 @@ pub enum WindowAction {
     /// `changeMultichannelContext`: `next`, `prev` or an index; `None`
     /// when the hotkey has no argument.
     ChangeMultichannelContext(Option<String>),
+    /// `reloadEmotes`: `channel`, `subscriber` or `None` for everything.
+    ReloadEmotes(Option<String>),
     /// A split hotkey from [`SPLIT_ACTIONS`] for the focused split, with
     /// its arguments (`Split::addShortcuts`).
     Split(String, Vec<String>),
@@ -60,8 +63,10 @@ pub fn load(hotkeys: &Hotkeys) -> Vec<Hotkey> {
                     | "toggleLocalR9K"
             ),
             Category::Split => {
-                h.action == "changeMultichannelContext"
-                    || SPLIT_ACTIONS.contains(&h.action.as_str())
+                matches!(
+                    h.action.as_str(),
+                    "changeMultichannelContext" | "reloadEmotes"
+                ) || SPLIT_ACTIONS.contains(&h.action.as_str())
             }
             _ => false,
         })
@@ -81,6 +86,9 @@ fn action_of(hotkey: &Hotkey) -> Option<WindowAction> {
         "selectTabHistoryForward" => Some(WindowAction::HistoryForward),
         "toggleLocalR9K" => Some(WindowAction::ToggleLocalR9K),
         "changeMultichannelContext" => Some(WindowAction::ChangeMultichannelContext(
+            hotkey.arguments.first().cloned(),
+        )),
+        "reloadEmotes" => Some(WindowAction::ReloadEmotes(
             hotkey.arguments.first().cloned(),
         )),
         name if hotkey.category == Category::Split && SPLIT_ACTIONS.contains(&name) => Some(

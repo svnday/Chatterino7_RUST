@@ -264,6 +264,8 @@ pub struct Channel {
     pub user_colors: std::collections::HashMap<String, Rgb>,
     /// `findAllUsernames`: mention names written without an `@`.
     pub find_all_usernames: bool,
+    /// `channelLinks` (Technorino): `#name` words open that channel.
+    pub channel_links: bool,
     /// Reply threads by root message id (`TwitchChannel::threads_`).
     pub threads: std::collections::HashMap<String, threads::MessageThread>,
     limit: usize,
@@ -338,6 +340,7 @@ impl Channel {
             history: recent_messages::HistoryState::default(),
             user_colors: std::collections::HashMap::new(),
             find_all_usernames: false,
+            channel_links: false,
             threads: std::collections::HashMap::new(),
             limit: limit.max(1),
             log: MessageLog::new(),
@@ -356,6 +359,7 @@ impl Channel {
             colors: &self.user_colors,
             chatters: &self.chatters,
             find_all: self.find_all_usernames,
+            channel_links: self.channel_links,
         };
         let personal = personal_emotes::sets_for(&self.personal_emotes, m.sender_id.as_deref());
         let cheers = m.bits.map(|bits| cheers::CheerCtx {
@@ -1072,6 +1076,8 @@ pub struct ChatState {
     pub inline_whispers: bool,
     /// `findAllUsernames`, copied to every channel.
     find_all_usernames: bool,
+    /// `channelLinks`, copied to every channel.
+    channel_links: bool,
     stack_bits: bool,
     /// `/misc/scrollback/splitLimit`: messages each opened channel keeps.
     scrollback_limit: usize,
@@ -1109,6 +1115,7 @@ impl Default for ChatState {
             last_user_that_whispered_me: None,
             inline_whispers: true,
             find_all_usernames: false,
+            channel_links: false,
             stack_bits: false,
             scrollback_limit: DEFAULT_MESSAGE_LIMIT,
             logger: None,
@@ -1190,6 +1197,14 @@ impl ChatState {
         }
     }
 
+    /// `channelLinks` (Technorino), for every channel, now and later.
+    pub fn set_channel_links(&mut self, on: bool) {
+        self.channel_links = on;
+        for channel in &mut self.channels {
+            channel.channel_links = on;
+        }
+    }
+
     /// `stackBits`, for every channel, now and later.
     pub fn set_stack_bits(&mut self, on: bool) {
         self.stack_bits = on;
@@ -1248,6 +1263,7 @@ impl ChatState {
         channel.personal_emotes = self.personal_emotes.clone();
         channel.own_twitch_emotes = self.own_twitch_emotes.clone();
         channel.find_all_usernames = self.find_all_usernames;
+        channel.channel_links = self.channel_links;
         channel.stack_bits = self.stack_bits;
         channel.logger.clone_from(&self.logger);
         if let Some(i) = self.channels.iter().position(|c| c.name == channel.name) {

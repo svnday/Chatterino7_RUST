@@ -44,6 +44,10 @@ pub enum Word {
     Cheer(Box<crate::cheers::Cheer>),
     /// `LinebreakElement`.
     LineBreak,
+    /// `#name` in a message's own text (`start..end`, including the `#`),
+    /// linked to that channel (Technorino's `channelLinks`,
+    /// `Link::JumpToOrCreateChannel`). See [`Word::channel_link`].
+    ChannelLink { start: u32, end: u32 },
     /// `#channel` (`MessageElementFlag::ChannelName`), shown only where
     /// messages from several channels meet, like `/automod`.
     ChannelName(Box<str>),
@@ -63,6 +67,18 @@ impl Word {
         match self {
             Word::Span { start, end } => text.get(*start as usize..*end as usize),
             Word::Text(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// The text (`#name`) and lowercase channel name of a
+    /// [`Word::ChannelLink`].
+    pub fn channel_link<'a>(&self, text: &'a str) -> Option<(&'a str, String)> {
+        match self {
+            Word::ChannelLink { start, end } => {
+                let word = text.get(*start as usize..*end as usize)?;
+                Some((word, word.get(1..)?.to_lowercase()))
+            }
             _ => None,
         }
     }
@@ -209,6 +225,29 @@ pub struct MentionCtx<'a> {
     pub chatters: &'a crate::completion::ChatterSet,
     /// `findAllUsernames`: also match names without an `@`.
     pub find_all: bool,
+    /// `channelLinks` (Technorino): `#name` becomes a channel link.
+    pub channel_links: bool,
+}
+
+/// `Channel::isValidChannelName`: `^[0-9a-z][0-9a-z_]{0,24}$`, any case.
+pub fn is_valid_channel_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && name.len() <= 25
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// A [`Word::ChannelLink`] for `word` (a slice of `base`), if it is
+/// `#` followed by a valid channel name (`addWordFromUserMessage`).
+fn channel_link_word(base: &str, word: &str) -> Option<Word> {
+    let name = word.strip_prefix('#')?;
+    if !is_valid_channel_name(name) {
+        return None;
+    }
+    match span(base, word)? {
+        Word::Span { start, end } => Some(Word::ChannelLink { start, end }),
+        _ => None,
+    }
 }
 
 /// The `(\w+)[.,!?;:]*?$` of `mentionRegex`: the name and what follows it.
@@ -391,8 +430,16 @@ fn add_text_or_emote(
     let found = crate::personal_emotes::find(scope.personal, word)
         .or_else(|| find_emote(word, scope.channel, scope.global));
     let Some(emote) = found else {
-        // Links win over mentions, as in `addWordFromUserMessage`.
+        // Links win over mentions, then channel links, as in
+        // `addWordFromUserMessage`.
         let word_is_link = Link::from_word(word).is_some();
+        if !word_is_link
+            && mentions.is_some_and(|ctx| ctx.channel_links)
+            && let Some(link) = channel_link_word(base, word)
+        {
+            words.push(link);
+            return;
+        }
         if word_is_link || !mentions.is_some_and(|ctx| mention_words(base, word, ctx, words)) {
             words.push(span_or_link(base, word));
         }
@@ -618,6 +665,32 @@ mod tests {
     }
 
     #[test]
+    fn channel_links_need_the_setting_and_a_valid_name() {
+        let sets = EmoteSets::default();
+        let colors = std::collections::HashMap::new();
+        let chatters = crate::completion::ChatterSet::default();
+        let text = "go #xQc #a_b, # #_x #ab-c #forsen.tv done";
+        let links = |channel_links| {
+            let ctx = MentionCtx {
+                colors: &colors,
+                chatters: &chatters,
+                find_all: true,
+                channel_links,
+            };
+            split_with(text, &[], &[], &sets, &sets, Some(&ctx), None)
+                .iter()
+                .filter_map(|w| w.channel_link(text))
+                .collect::<Vec<_>>()
+        };
+        assert!(links(false).is_empty());
+        // `#a_b,` keeps its comma, so it is not a valid name; a link wins.
+        assert_eq!(links(true), [("#xQc", "xqc".to_owned())]);
+        assert!(is_valid_channel_name("a_b"));
+        assert!(!is_valid_channel_name("_ab"));
+        assert!(!is_valid_channel_name(&"a".repeat(26)));
+    }
+
+    #[test]
     fn mentions_use_the_user_color() {
         use std::collections::HashMap;
         let none = Arc::new(EmoteMap::new());
@@ -633,6 +706,7 @@ mod tests {
             colors: &colors,
             chatters: &chatters,
             find_all,
+            channel_links: false,
         };
         let words = split_with(
             "hi @Bob, @nobody! x",
