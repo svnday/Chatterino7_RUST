@@ -209,6 +209,9 @@ pub struct MarkdownLink {
     pub text: String,
     /// The URL to open, as `MessageBuilder::addLink` makes it.
     pub url: String,
+    /// Punctuation the link parser left off the URL (`x.com.`), shown
+    /// after the text as in `addLink`.
+    pub suffix: String,
 }
 
 /// The `[text](url)` links in `text`, in order. Like Technorino, the text
@@ -226,6 +229,15 @@ pub fn links(text: &str) -> Vec<MarkdownLink> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < chars.len() {
+        // `matchCode` comes before `matchLink`: a code span shows its
+        // content as it is.
+        if chars[i] == '`'
+            && chars.get(i + 1).is_some_and(|c| !TOKENS.contains(c))
+            && let Some(close) = chars[i + 1..].iter().position(|&c| c == '`')
+        {
+            i += close + 2;
+            continue;
+        }
         if chars[i] != '[' {
             i += 1;
             continue;
@@ -244,13 +256,13 @@ pub fn links(text: &str) -> Vec<MarkdownLink> {
                 return None;
             }
             let url: String = chars[text_end + 2..url_end].iter().collect();
-            let link = crate::links::Link::from_word(&url)
-                .filter(|l| l.prefix.is_empty() && l.suffix.is_empty())?;
+            let link = crate::links::Link::from_word(&url).filter(|l| l.prefix.is_empty())?;
             Some(MarkdownLink {
                 start: i,
                 end: url_end + 1,
                 text: label,
                 url: link.url,
+                suffix: link.suffix,
             })
         })();
         match found {
@@ -285,6 +297,11 @@ mod tests {
         assert!(found("[](x.com) [a]() [ ](x.com)").is_empty());
         assert!(found("[a](nolink) [a] (x.com)").is_empty());
         assert!(found("[a](https://x.com/a_b)").is_empty());
+        // Code spans stay as they are; the tick must touch a plain char.
+        assert!(found("`code [a](x.com) code`").is_empty());
+        assert_eq!(found("`[a](x.com)`").len(), 1);
+        // Punctuation the link parser drops comes after the text.
+        assert_eq!(links("[a](x.com.)")[0].suffix, ".");
         // A failed `[` doesn't hide a later link; non-ASCII text works.
         assert_eq!(found("[[é](x.com)")[0].2, "é");
     }

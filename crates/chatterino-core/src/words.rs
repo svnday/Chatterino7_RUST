@@ -372,7 +372,10 @@ pub fn split_with(
         if let Some(range) = special {
             let name = &text[byte_at(range.start)..byte_at(range.end + 1)];
             current = range.end + 1;
-            let trailing_space = current == chars.len() || chars[current].1 == ' ';
+            // A link right after the emote still gets a space before it.
+            let trailing_space = current == chars.len()
+                || chars[current].1 == ' '
+                || md_links.peek().is_some_and(|l| l.start == current);
             words.push(Word::Emote {
                 emote: crate::intern::twitch_emote(&range.id, name),
                 layers: Layers::default(),
@@ -383,13 +386,19 @@ pub fn split_with(
         if let Some(link) = md_link {
             // `addLink(link, linkStr, textStr)`: the text, linked to the
             // URL; one word each so it can wrap.
-            for word in link.text.split_whitespace() {
+            let count = link.text.split_whitespace().count();
+            for (i, word) in link.text.split_whitespace().enumerate() {
+                let suffix = if i + 1 == count {
+                    link.suffix.clone()
+                } else {
+                    String::new()
+                };
                 words.push(Word::Link(Box::new(Link {
                     prefix: String::new(),
                     lowercase: word.to_owned(),
                     original: word.to_owned(),
                     url: link.url.clone(),
-                    suffix: String::new(),
+                    suffix,
                 })));
             }
             current = link.end;
