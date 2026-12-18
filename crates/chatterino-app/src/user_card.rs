@@ -180,6 +180,58 @@ struct Card {
     open: bool,
     /// Its own window (`UserInfoPopup` is a top-level window in C++).
     window: crate::popup_viewport::DialogWindow,
+    /// The user's older messages, found in the channel's scrollback on
+    /// disk.
+    cold: ColdMatches,
+}
+
+/// A user's messages among those a channel keeps on disk. They are
+/// looked for once, when the card opens; after that only the messages
+/// that go to disk since are checked.
+#[derive(Default)]
+struct ColdMatches {
+    /// What was searched: the channel's list, and how many changes to
+    /// its messages on disk (timeouts grey them out) `found` has.
+    searched: Option<(u64, u64)>,
+    /// Messages on disk numbered below this were looked at.
+    end: u64,
+    /// Each with its number on disk.
+    found: Vec<(u64, std::sync::Arc<Message>)>,
+}
+
+impl ColdMatches {
+    fn update(&mut self, source: &Channel, user: &str) {
+        let log = source.message_log();
+        let key = (log.channel, source.cold().changes());
+        match self.searched {
+            Some((channel, _)) if channel == log.channel => {
+                if self.searched != Some(key) {
+                    for (n, m) in &mut self.found {
+                        source.cold().apply_changes(*n, m);
+                    }
+                }
+            }
+            _ => {
+                self.end = log.cold_first;
+                self.found.clear();
+            }
+        }
+        self.searched = Some(key);
+        if self.found.first().is_some_and(|(n, _)| *n < log.cold_first) {
+            self.found.retain(|(n, _)| *n >= log.cold_first);
+        }
+        if self.end < log.cold_end {
+            let found = &mut self.found;
+            source
+                .cold()
+                .for_each(self.end.max(log.cold_first)..log.cold_end, &mut |n, m| {
+                    if is_users_message(user, m) {
+                        found.push((n, m.clone()));
+                    }
+                });
+            self.end = log.cold_end;
+        }
+    }
 }
 
 pub struct UserCards {
@@ -268,6 +320,7 @@ impl UserCards {
             pinned: false,
             open: true,
             window: crate::popup_viewport::DialogWindow::at_cursor(&self.ctx, vec2(140.0, 100.0)),
+            cold: ColdMatches::default(),
         });
         self.fetch_user(id, user_name, user_id, env);
     }
@@ -965,10 +1018,19 @@ fn card_ui(
     // Fourth line: the user's latest messages in the channel.
     let mut messages = Channel::new(&card.channel);
     if let Some(source) = channel {
-        messages.messages = source
-            .messages
+        card.cold.update(source, &card.user_name);
+        messages.messages = card
+            .cold
+            .found
             .iter()
-            .filter(|m| !(env.hide_similar && m.similar) && is_users_message(&card.user_name, m))
+            .map(|(_, m)| m)
+            .chain(
+                source
+                    .messages
+                    .iter()
+                    .filter(|m| is_users_message(&card.user_name, m)),
+            )
+            .filter(|m| !(env.hide_similar && m.similar))
             .cloned()
             .collect();
     }

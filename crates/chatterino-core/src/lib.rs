@@ -8,6 +8,7 @@ pub mod channel_points;
 pub mod chatter_list;
 pub mod cheers;
 pub mod client_detection;
+pub mod cold;
 pub mod color;
 pub mod command_line;
 pub mod commands;
@@ -237,10 +238,17 @@ impl Highlighter<'_> {
 pub struct Channel {
     /// Channel login, lowercase, without `#`.
     pub name: String,
+    /// The newest messages, oldest first. With a big scrollback limit
+    /// these are only the hot window; older ones are in [`Self::cold`].
+    ///
     /// Shared with search and thread popups, user cards and reply
     /// threads, which hold the same messages instead of copies
     /// (Chatterino's `MessagePtr`). Change one with [`Arc::make_mut`].
     pub messages: VecDeque<Arc<Message>>,
+    /// Messages older than `messages`, kept on disk ([`cold`]).
+    cold: cold::ColdLog,
+    /// How many messages stay in `messages` once older ones go cold.
+    hot_limit: usize,
     pub room_state: RoomState,
     /// Our own standing here, from `USERSTATE` badges.
     pub is_mod: bool,
@@ -320,6 +328,12 @@ pub struct MessageLog {
     pub popped: u64,
     /// Messages appended at the back since the last structure change.
     pub pushed: u64,
+    /// The numbers of the channel's cold messages ([`cold::ColdLog`]):
+    /// `cold_first..cold_end`. Neither ever goes down. While the channel
+    /// uses cold storage, every message dropped from the front of the
+    /// hot ones becomes the next cold one.
+    pub cold_first: u64,
+    pub cold_end: u64,
 }
 
 impl MessageLog {
@@ -330,6 +344,8 @@ impl MessageLog {
             structure: 0,
             popped: 0,
             pushed: 0,
+            cold_first: 0,
+            cold_end: 0,
         }
     }
 }
@@ -348,6 +364,8 @@ impl Channel {
             },
             name,
             messages: VecDeque::new(),
+            cold: cold::ColdLog::default(),
+            hot_limit: cold::HOT_MESSAGES,
             is_mod: false,
             is_vip: false,
             is_staff: false,
@@ -446,12 +464,7 @@ impl Channel {
         }
         message.seq = next_seq();
         message.shrink();
-        if self.messages.len() == self.limit
-            && let Some(removed) = self.messages.pop_front()
-        {
-            self.log.popped += 1;
-            self.message_removed_from_start(&removed);
-        }
+        self.make_room();
         self.messages.push_back(Arc::new(message));
         self.log.pushed += 1;
     }
@@ -459,19 +472,28 @@ impl Channel {
     /// Adds a message another channel holds, keeping its number
     /// (`MessageContext::Repost`): not logged, no name color noted.
     pub fn push_shared(&mut self, message: Arc<Message>) {
-        if self.messages.len() == self.limit {
-            self.messages.pop_front();
-            self.log.popped += 1;
-        }
+        self.make_room();
         self.messages.push_back(message);
         self.log.pushed += 1;
     }
 
     /// Replaces every message with ones other channels hold, keeping the
     /// newest `limit`.
-    pub fn set_shared(&mut self, messages: Vec<Arc<Message>>) {
+    ///
+    /// Messages this channel already moved to disk stay as they are:
+    /// only what is newer than them is replaced, since the channels the
+    /// messages come from may no longer have the older ones at hand.
+    pub fn set_shared(&mut self, mut messages: Vec<Arc<Message>>) {
+        if let Some(last) = self.cold.newest() {
+            // Messages sent at the same moment as the newest cold one may
+            // be cold already, in any block: those are looked up.
+            messages.retain(|m| {
+                m.time > last.time || (m.time == last.time && self.cold.find_seq(m.seq).is_none())
+            });
+        }
         let skip = messages.len().saturating_sub(self.limit);
         self.messages = messages.into_iter().skip(skip).collect();
+        self.trim();
         self.structure_changed();
     }
 
@@ -488,17 +510,133 @@ impl Channel {
             return;
         }
         self.limit = limit;
-        while self.messages.len() > limit {
-            if let Some(removed) = self.messages.pop_front() {
-                self.log.popped += 1;
-                self.message_removed_from_start(&removed);
+        self.trim();
+    }
+
+    /// The older messages that are kept on disk; see [`cold`].
+    pub fn cold(&self) -> &cold::ColdLog {
+        &self.cold
+    }
+
+    /// Moves messages past the newest `hot_limit` to cold storage in
+    /// `pool` (in memory without one), whatever the scrollback limit.
+    /// Channels do this by themselves once [`cold::enable`] was called
+    /// and their limit is at least [`cold::MIN_LIMIT`].
+    pub fn use_cold_storage(&mut self, pool: Option<Arc<cold::Pool>>, hot_limit: usize) {
+        self.hot_limit = hot_limit.max(1);
+        self.cold.activate(pool);
+        self.trim();
+    }
+
+    /// Every message the channel has, hot and cold.
+    pub fn total_len(&self) -> usize {
+        self.cold.len() + self.messages.len()
+    }
+
+    /// Calls `f` with every message, oldest first: the cold ones read
+    /// from disk block by block, then the hot ones.
+    pub fn for_each_message(&self, f: &mut dyn FnMut(&Arc<Message>)) {
+        self.cold.for_each(self.cold.range(), &mut |_, m| f(m));
+        for m in &self.messages {
+            f(m);
+        }
+    }
+
+    /// The message numbered `seq`, hot or cold.
+    pub fn message_by_seq(&self, seq: u64) -> Option<Arc<Message>> {
+        self.messages
+            .iter()
+            .rev()
+            .find(|m| m.seq == seq)
+            .cloned()
+            .or_else(|| self.cold.find_seq(seq))
+    }
+
+    /// The message with this id, if it is at hand: a hot one, or a cold
+    /// one that was read lately (one a view shows, say). Old messages
+    /// that are only on disk aren't searched.
+    pub fn find_message(&self, id: &str) -> Option<Arc<Message>> {
+        self.messages
+            .iter()
+            .rev()
+            .find(|m| m.has_id(id))
+            .cloned()
+            .or_else(|| self.cold.find_id_at_hand(id))
+    }
+
+    /// Shows what `source` shows: the same hot messages and a snapshot
+    /// of its cold ones, shared, not copied.
+    pub fn share_messages_of(&mut self, source: &Channel) {
+        self.messages = source.messages.clone();
+        self.cold = source.cold.clone();
+        self.limit = self.limit.max(source.total_len());
+        self.log = MessageLog::new();
+    }
+
+    /// How many messages `messages` holds before the oldest leaves.
+    /// Starts using cold storage when the channel should.
+    fn hot_capacity(&mut self) -> usize {
+        if !self.cold.is_active()
+            && self.limit >= cold::MIN_LIMIT
+            && self.messages.len() >= self.hot_limit
+            && let Some(pool) = cold::pool()
+        {
+            self.cold.activate(Some(pool));
+        }
+        if self.cold.is_active() {
+            self.hot_limit.min(self.limit)
+        } else {
+            self.limit
+        }
+    }
+
+    /// Makes room for one more message.
+    fn make_room(&mut self) {
+        let capacity = self.hot_capacity();
+        while self.messages.len() >= capacity {
+            self.evict_front(capacity);
+        }
+    }
+
+    /// Brings the channel back under its limits after messages were
+    /// inserted or a limit changed.
+    pub(crate) fn trim(&mut self) {
+        let capacity = self.hot_capacity();
+        // The oldest go first: cold ones before hot ones.
+        let cold_quota = self.limit - capacity.min(self.limit);
+        if self.cold.len() > cold_quota {
+            self.cold.drop_front(self.cold.len() - cold_quota);
+        }
+        while self.messages.len() > capacity {
+            self.evict_front(capacity);
+        }
+    }
+
+    /// Takes the oldest hot message out: into cold storage if the
+    /// channel uses it and has room there, otherwise it is dropped.
+    fn evict_front(&mut self, capacity: usize) {
+        let Some(removed) = self.messages.pop_front() else {
+            return;
+        };
+        self.log.popped += 1;
+        self.message_removed_from_start(&removed);
+        let cold_quota = self.limit - capacity.min(self.limit);
+        if self.cold.is_active() && (cold_quota > 0 || !self.cold.is_empty()) {
+            self.cold.push(removed);
+            if self.cold.len() > cold_quota {
+                self.cold.drop_front(self.cold.len() - cold_quota);
             }
         }
     }
 
     /// How the message list changed; see [`MessageLog`].
     pub fn message_log(&self) -> MessageLog {
-        self.log
+        let cold = self.cold.range();
+        MessageLog {
+            cold_first: cold.start,
+            cold_end: cold.end,
+            ..self.log
+        }
     }
 
     /// Notes a change other than appending or dropping from the front.

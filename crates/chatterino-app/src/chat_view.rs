@@ -1130,13 +1130,10 @@ impl ChatView {
                     view.revealed = reply_target.map(str::to_owned);
                 }
                 if let Some((id, tries)) = &mut view.revealing {
-                    let target = channel
-                        .messages
-                        .iter()
-                        .enumerate()
-                        .rev()
-                        .find(|(_, m)| m.has_id(id))
-                        .and_then(|(i, m)| view.index.find(view.index.key(channel, i, m)));
+                    let target = view
+                        .index
+                        .key_of_id(channel, id)
+                        .and_then(|key| view.index.find(key));
                     let goal = target.and_then(|i| {
                         message_view::reveal_start(
                             view.index.top(i),
@@ -1490,9 +1487,10 @@ impl ChatView {
                             actions.push(ChatAction::JumpToChannel(name));
                         }
                         Some(ElementLink::UserAction(action)) => {
+                            // Hot or on disk: buttons work on old messages too.
                             let msg =
                                 hovered.and_then(|(seq, _)| index.message_by_key(channel, seq));
-                            if let Some(msg) = msg {
+                            if let Some(msg) = &msg {
                                 actions.push(ChatAction::ModerationAction {
                                     action,
                                     channel: source_channel(),
@@ -1509,7 +1507,7 @@ impl ChatView {
                         Some(ElementLink::ReplyToMessage(id)) => {
                             let msg =
                                 hovered.and_then(|(seq, _)| index.message_by_key(channel, seq));
-                            if let Some(msg) = msg {
+                            if let Some(msg) = &msg {
                                 let root = channel.thread_of(msg).map(|t| &*t.root);
                                 if threads::reply_status(msg, root)
                                     != threads::ReplyStatus::NotReplyable
@@ -1529,7 +1527,7 @@ impl ChatView {
                         actions.extend(username_right_click(
                             &replies,
                             can_reply,
-                            msg.map(|m| &**m),
+                            msg.as_deref(),
                             user,
                             modifiers,
                         ));
@@ -1562,7 +1560,7 @@ impl ChatView {
                 if menu.is_some() {
                     response.context_menu(|ui| {
                         if let Some(target) = menu.as_ref()
-                            && let Some(msg) = index.message_by_key(channel, target.seq)
+                            && let Some(msg) = &index.message_by_key(channel, target.seq)
                             && let Some(layout) = cache.get(&target.seq)
                         {
                             let reply = can_reply.then(|| channel.thread_of(msg).map(|t| &*t.root));
@@ -1751,7 +1749,7 @@ fn full_selection_text(
             && cache.get(&seq).is_none_or(|l| l.key != key)
             && let Some(msg) = index.message(channel, i)
         {
-            cache.insert(seq, ctx.layout(msg, key));
+            cache.insert(seq, ctx.layout(&msg, key));
         }
     }
     selected_text(selection, &order, cache)
@@ -3752,6 +3750,14 @@ mod cost {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(20_000);
+        // As in the app, older messages go to disk (`COLD=0`: all stay
+        // in memory).
+        let cold = std::env::var("COLD").map_or(true, |v| v != "0");
+        let pool = cold.then(|| {
+            let dir = std::env::temp_dir().join("chatterino-cost-scrollback");
+            chatterino_core::cold::enable(&dir).unwrap();
+            chatterino_core::cold::pool().unwrap()
+        });
         let rt = tokio::runtime::Runtime::new().unwrap();
         let ctx = egui::Context::default();
         let dir = std::env::temp_dir().join("chatterino-cost-cache");
@@ -3764,9 +3770,11 @@ mod cost {
         let badges = Badges::default();
         let mut channel = Channel::with_limit("c", n + 10);
         let before = rss();
+        let t = Instant::now();
         for i in 0..n {
             channel.push(message(i));
         }
+        let ingest = t.elapsed().as_secs_f64() * 1e6 / n as f64;
         let messages = rss() - before;
         let mut view = ChatView::default();
         let input = |events: Vec<egui::Event>| egui::RawInput {
@@ -3808,15 +3816,58 @@ mod cost {
             ];
             scrolling += frame(&mut view, &channel, &mut images, ev);
         }
+        let wheel = |delta: f32| {
+            vec![
+                egui::Event::PointerMoved(pos2(250.0, 400.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, delta),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                    source: egui::MouseWheelSource::Unknown,
+                },
+            ]
+        };
+        // On through the scrollback, a few screens a frame: past the
+        // messages in memory, this reads blocks back from disk.
+        let (mut through, mut through_max) = (0.0, 0.0f64);
+        const THROUGH: usize = 300;
+        for _ in 0..THROUGH {
+            let ms = frame(&mut view, &channel, &mut images, wheel(3000.0));
+            through += ms;
+            through_max = through_max.max(ms);
+        }
+        // Straight to the oldest message, and the frames after it.
+        let to_top = frame(&mut view, &channel, &mut images, wheel(1e9));
+        let mut at_top = 0.0f64;
+        for _ in 0..5 {
+            at_top = at_top.max(frame(&mut view, &channel, &mut images, vec![]));
+        }
+        let top = view.views[&1].memory.anchor.map(|(seq, _)| seq);
+        assert_eq!(
+            top,
+            Some(view.views[&1].index.seq(0)),
+            "the view reached the oldest message"
+        );
+        let after = rss() - before;
         println!(
-            "{n} messages: {} B/message stored; view {} B ({} B/message); \
-             first frame {first:.1} ms, steady {:.2} ms, new message {:.2} ms, scrolling {:.2} ms",
+            "{n} messages ({} in memory, {} on disk, {:.1} MB file): {} B/message stored, \
+             ingest {ingest:.2} us/message; view {} B ({} B/message); \
+             first frame {first:.1} ms, steady {:.2} ms, new message {:.2} ms, scrolling {:.2} ms, \
+             scrolling through {:.2} ms (max {through_max:.2} ms), \
+             to the top {to_top:.2} ms (then max {at_top:.2} ms); \
+             {} B/message in all afterwards",
+            channel.messages.len(),
+            channel.cold().len(),
+            pool.map_or(0.0, |p| p.file_size() as f64 / 1e6),
             messages / n as isize,
             view_bytes,
             view_bytes / n as isize,
             steady / 20.0,
             live / 20.0,
             scrolling / 20.0,
+            through / THROUGH as f64,
+            after / n as isize,
         );
     }
 
@@ -3910,7 +3961,7 @@ mod cost {
     /// every view follows the bottom. Run with `cargo test --release -p
     /// chatterino-app busy_splits_cost -- --ignored --nocapture`.
     /// `SPLITS`, `RATE`, `SECONDS` and `MESSAGES` (scrollback per split)
-    /// change the load.
+    /// change the load; `COLD=0` keeps every message in memory.
     #[test]
     #[ignore]
     fn busy_splits_cost() {
@@ -3931,6 +3982,12 @@ mod cost {
         let rate = env("RATE", 100);
         let seconds = env("SECONDS", 10);
         let scrollback = env("MESSAGES", 10_000);
+        // As in the app, messages past the newest few thousand of a split
+        // go to disk (`COLD=0`: all stay in memory).
+        if env("COLD", 1) != 0 {
+            let dir = std::env::temp_dir().join("chatterino-busy-scrollback");
+            chatterino_core::cold::enable(&dir).unwrap();
+        }
 
         let rt = tokio::runtime::Runtime::new().unwrap();
         let ctx = egui::Context::default();
@@ -4119,6 +4176,11 @@ mod cost {
             ingest_secs * 100.0 / seconds as f64,
             frame_secs * 100.0 / seconds as f64,
             state.mentions.messages.len(),
+        );
+        println!(
+            "scrollback per split: {} messages in memory, {} on disk",
+            state.channels[0].messages.len(),
+            state.channels[0].cold().len(),
         );
         // What the views asked egui for once they had drawn: with new
         // messages every frame the wait hardly matters, but it shows the
@@ -4397,5 +4459,78 @@ mod cost {
             frame(&mut view, &channel, vec![]);
         }
         assert_ne!(anchor(&view), before);
+    }
+
+    /// Scrolling up past the messages in memory shows the ones kept on
+    /// disk, and a timeout greys those out too.
+    #[test]
+    fn shows_messages_kept_on_disk() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ctx = egui::Context::default();
+        let mut images = test_images(&ctx, &rt, "cv-cold-test");
+        let badges = Badges::default();
+        let dir = std::env::temp_dir().join(format!("cv-cold-{}", std::process::id()));
+        let pool = chatterino_core::cold::Pool::create(&dir).unwrap();
+        let mut channel = Channel::with_limit("c", 5000);
+        channel.use_cold_storage(Some(pool), 40);
+        for i in 0..3000 {
+            channel.push(message(i));
+        }
+        assert_eq!((channel.messages.len(), channel.total_len()), (40, 3000));
+        let mut view = ChatView::default();
+        let mut frame = |view: &mut ChatView, channel: &Channel, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                view.show(ui, 1, channel, &mut images, &badges, 0, None);
+            });
+            out.textures_delta.clear();
+        };
+        let wheel = |dy: f32| {
+            vec![
+                egui::Event::PointerMoved(pos2(200.0, 300.0)),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, dy),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                    source: egui::MouseWheelSource::Unknown,
+                },
+            ]
+        };
+        for _ in 0..3 {
+            frame(&mut view, &channel, vec![]);
+        }
+        assert_eq!(view.views[&1].index.len(), 3000);
+        assert_eq!(view.views[&1].index.cold_len(), 2960);
+        frame(&mut view, &channel, wheel(1e9));
+        for _ in 0..5 {
+            frame(&mut view, &channel, vec![]);
+        }
+        // The oldest message is at the top, laid out from what was read.
+        let oldest = view.views[&1].index.seq(0);
+        assert_eq!(view.views[&1].memory.anchor, Some((oldest, 0.0)));
+        let shown = channel.message_by_seq(oldest).unwrap();
+        assert_eq!(shown.text, message(0).text);
+        assert_eq!(view.splits[&1][&oldest].state, (false, false));
+        // More messages arrive; the view stays where it is.
+        for i in 0..100 {
+            channel.push(message(3000 + i));
+            frame(&mut view, &channel, vec![]);
+        }
+        assert_eq!(view.views[&1].index.len(), 3100);
+        assert_eq!(view.views[&1].memory.anchor, Some((oldest, 0.0)));
+
+        let mut timeout = Message::system("user0 has been timed out for 10m.");
+        timeout.timeout = true;
+        timeout.moderation_action = true;
+        timeout.set_timeout_user(shown.sender_login());
+        channel.add_or_replace_timeout(timeout, Default::default());
+        frame(&mut view, &channel, vec![]);
+        assert_eq!(view.splits[&1][&oldest].state, (true, false));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
