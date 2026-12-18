@@ -60,6 +60,9 @@ pub struct Message {
     pub highlight_color: Option<Rgba>,
     /// `MessageFlag::ShowInMentions`: copied to the `/mentions` channel.
     pub show_in_mentions: bool,
+    /// `MessageFlag::DoNotTriggerNotification`: doesn't highlight its tab.
+    /// Set for Chatterino's own system lines.
+    pub no_notification: bool,
     /// The channel it was sent in, shown as `#channel` in `/mentions`.
     pub channel: Arc<str>,
     /// For a received whisper, who it was sent to (`sender -> me:`).
@@ -162,6 +165,7 @@ impl Message {
             highlighted: false,
             highlight_color: None,
             show_in_mentions: false,
+            no_notification: false,
             channel: intern::str(&m.channel),
             whisper_to: None,
             disabled: false,
@@ -224,6 +228,7 @@ impl Message {
             highlighted: false,
             highlight_color: None,
             show_in_mentions: false,
+            no_notification: true,
             channel: intern::str(""),
             whisper_to: None,
             disabled: false,

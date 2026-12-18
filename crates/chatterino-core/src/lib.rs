@@ -652,6 +652,9 @@ impl Channel {
                 if !n.system_message.is_empty() {
                     // makeSystemMessageWithUser: highlights run on the system text.
                     let mut msg = Message::system(&n.system_message);
+                    // makeSubgiftMessage and the sub/resub builders notify;
+                    // makeSystemMessageWithUser (everything else) doesn't.
+                    msg.no_notification = !matches!(&*n.kind, "sub" | "resub" | "subgift");
                     msg.channel = self.name.clone().into();
                     msg.sender_login = n.raw.tags.get("login").map(intern::str);
                     let mut sys_alerts = Vec::new();

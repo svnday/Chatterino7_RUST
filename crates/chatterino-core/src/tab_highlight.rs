@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use crate::{Channel, MENTIONS_CHANNEL, Message, MessageKind, WHISPERS_CHANNEL};
+use crate::{Channel, MENTIONS_CHANNEL, Message, WHISPERS_CHANNEL};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HighlightState {
@@ -25,13 +25,10 @@ pub fn request_for(
     channel: &str,
     highlight_mentions: bool,
 ) -> Option<HighlightState> {
-    let system = message.kind == MessageKind::System
-        && !message.traits.subscription
-        && !message.traits.announcement;
     let inline_whisper = message.traits.received_whisper
         && channel != WHISPERS_CHANNEL
         && channel != MENTIONS_CHANNEL;
-    if message.history || system || inline_whisper {
+    if message.history || message.no_notification || inline_whisper {
         return None;
     }
     let channel_is_mentions = channel == MENTIONS_CHANNEL;
@@ -128,10 +125,12 @@ impl TabHighlights {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::MessageKind;
 
     fn msg(highlighted: bool, history: bool) -> Message {
         let mut m = Message::system("x");
         m.kind = MessageKind::Chat;
+        m.no_notification = false;
         m.highlighted = highlighted;
         m.show_in_mentions = highlighted;
         m.history = history;
@@ -204,7 +203,7 @@ mod tests {
         let system = Message::system("connected");
         assert_eq!(request_for(&system, "a", true), None);
         let mut sub = Message::system("x subscribed");
-        sub.traits.subscription = true;
+        sub.no_notification = false;
         assert_eq!(
             request_for(&sub, "a", true),
             Some(HighlightState::NewMessage)
