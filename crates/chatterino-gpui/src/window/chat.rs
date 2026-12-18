@@ -28,13 +28,20 @@ enum Item {
 /// "Copy message" (`CopyMode::OnlyTextAndEmotes`) or, with `full`,
 /// "Copy full message": the time and the name too.
 pub(super) fn copy_text(msg: &Message, full: bool) -> String {
-    let text = msg.text.trim();
+    // What the row shows in the text's place.
+    let text = if msg.deleted {
+        "<message deleted>"
+    } else {
+        msg.text.trim()
+    };
     if !full {
         return text.to_owned();
     }
     let time = msg.time.format("%-H:%M");
     let name = &msg.sender.display_name;
-    if name.is_empty() {
+    if let Some(to) = &msg.rare.whisper_to {
+        format!("{time} {name} -> {to}: {text}")
+    } else if name.is_empty() {
         format!("{time} {text}")
     } else if msg.is_action {
         format!("{time} {name} {text}")
@@ -104,6 +111,15 @@ impl ChatWindow {
                     window.focus(&entry.input.read(cx).focus_handle(cx), cx);
                 }
             }
+            ChatAction::Whisper(user) => {
+                if let Some(entry) = self.inputs.get(&split) {
+                    entry.input.update(cx, |input, cx| {
+                        let text = format!("{}/w {user} ", input.text());
+                        input.set_text_and_cursor(&text, usize::MAX, cx);
+                    });
+                    window.focus(&entry.input.read(cx).focus_handle(cx), cx);
+                }
+            }
             // The user card and the reply thread popup aren't ported.
             ChatAction::UserCard { .. } | ChatAction::ViewThread { .. } => {}
             ChatAction::Menu { seq, link } => {
@@ -137,7 +153,7 @@ impl ChatWindow {
         let splits = &self.theme.splits;
         let hover = theme_color(splits.input.background);
         let size = window.viewport_size();
-        let height = px(menu.items.len() as f32 * 24.0 + 8.0);
+        let height = px(menu.items.len() as f32 * 24.0 + 10.0);
         let width = px(170.0);
         // Kept inside the window.
         let x = menu.at.x.min(size.width - width).max(px(0.0));

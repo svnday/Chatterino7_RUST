@@ -64,6 +64,8 @@ pub enum ChatAction {
     UserCard { login: String },
     /// Right click on a name: `@name` goes to the input.
     Mention(String),
+    /// Right click on a whisper's sender: `/w name ` goes to the input.
+    Whisper(String),
     /// `Link::ViewThread`: the reply thread with this root.
     ViewThread { root_id: String },
     /// Right click: the context menu for message `seq`, and the link
@@ -326,31 +328,42 @@ impl Row<'_, '_> {
         self.push_any(holder.into_any_element());
     }
 
-    /// A word that does something when clicked. A right click on a name
-    /// mentions it; on a link it adds the link to the context menu.
-    fn clickable(&mut self, word: Div, action: ChatAction) -> Stateful<Div> {
+    /// A word that does something when clicked. A right click runs
+    /// `right` in place of the context menu; on a link it adds the link
+    /// to the menu.
+    fn clickable(
+        &mut self,
+        word: Div,
+        action: ChatAction,
+        right: Option<ChatAction>,
+    ) -> Stateful<Div> {
         self.next_image += 1;
         let on = self.assets.on_action.clone();
         let mut word = word.id(self.next_image).cursor_pointer();
-        match &action {
-            ChatAction::UserCard { login } => {
-                let on = on.clone();
-                let login = login.clone();
-                word = word.on_mouse_down(MouseButton::Right, move |_, window, cx| {
-                    cx.stop_propagation();
-                    on(ChatAction::Mention(login.clone()), window, cx);
-                });
-            }
-            ChatAction::OpenLink(url) => {
-                let hit = self.link_hit.clone();
-                let url = url.clone();
-                word = word.on_mouse_down(MouseButton::Right, move |_, _, _| {
-                    *hit.borrow_mut() = Some(url.clone());
-                });
-            }
-            _ => {}
+        if let Some(right) = right {
+            let on = on.clone();
+            word = word.on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                cx.stop_propagation();
+                on(right.clone(), window, cx);
+            });
+        } else if let ChatAction::OpenLink(url) = &action {
+            let hit = self.link_hit.clone();
+            let url = url.clone();
+            word = word.on_mouse_down(MouseButton::Right, move |_, _, _| {
+                *hit.borrow_mut() = Some(url.clone());
+            });
         }
         word.on_click(move |_, window, cx| on(action.clone(), window, cx))
+    }
+
+    /// A name: a click opens its user card, a right click mentions it.
+    fn name(&mut self, text: &str, color: Rgba, login: &str, right: Option<ChatAction>) {
+        let word = self.word_div(text, color, true);
+        let card = ChatAction::UserCard {
+            login: login.to_owned(),
+        };
+        let word = self.clickable(word, card, right);
+        self.push_any(word.into_any_element());
     }
 
     fn word_div(&self, text: &str, color: Rgba, bold: bool) -> Div {
@@ -372,7 +385,7 @@ impl Row<'_, '_> {
             return;
         }
         let word = self.word_div(text, color, bold);
-        let word = self.clickable(word, action);
+        let word = self.clickable(word, action, None);
         self.push_any(word.into_any_element());
     }
 
@@ -408,14 +421,13 @@ impl Row<'_, '_> {
             .flex_none()
             .text_color(style.system)
             .child("Replying to");
-        if let Some(root) = &reply.thread {
-            let action = ChatAction::ViewThread {
-                root_id: root.clone(),
-            };
-            line = line.child(self.clickable(lead, action));
-        } else {
-            line = line.child(lead);
-        }
+        let view = reply.thread.as_ref().map(|root| ChatAction::ViewThread {
+            root_id: root.clone(),
+        });
+        line = match view.clone() {
+            Some(view) => line.child(self.clickable(lead, view, None)),
+            None => line.child(lead),
+        };
         if !reply.name.is_empty() {
             let name = format!("@{}{}", reply.name, if reply.is_action { "" } else { ":" });
             let color = reply.color.map_or(style.text, rgb);
@@ -427,21 +439,24 @@ impl Row<'_, '_> {
             let action = ChatAction::UserCard {
                 login: reply.login.clone(),
             };
-            line = line.child(self.clickable(word, action));
+            let right = Some(ChatAction::Mention(reply.login.clone()));
+            line = line.child(self.clickable(word, action, right));
         }
         let color = match reply.color {
             Some(color) if reply.is_action => rgb(color),
             _ => style.text,
         };
         // SingleLineTextElement: cut to what is left of the line.
-        line = line.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_color(color)
-                .child(SharedString::from(reply.text.clone())),
-        );
+        let text = div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_color(color)
+            .child(SharedString::from(reply.text.clone()));
+        line = match view {
+            Some(view) => line.child(self.clickable(text, view, None)),
+            None => line.child(text),
+        };
         self.push(line);
     }
 
@@ -523,8 +538,8 @@ impl Row<'_, '_> {
                     None if mention.text_fallback => style.text,
                     None => style.system,
                 };
-                let login = mention.login.clone();
-                self.link(&mention.text, color, true, ChatAction::UserCard { login });
+                let right = Some(ChatAction::Mention(mention.login.clone()));
+                self.name(&mention.text, color, &mention.login, right);
             }
             Word::Button(button) => self.bold(&button.text, rgb(button.color)),
             Word::LineBreak => self.line_break(),
@@ -612,18 +627,23 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
     } else {
         out.badges(msg);
         let name_color = rgb(msg.name_color);
-        let card = ChatAction::UserCard {
-            login: msg.sender.login.as_deref().unwrap_or_default().to_owned(),
+        // appendUsername: the link holds the display name, or the login
+        // when the display name is localized.
+        let user: &str = match &msg.sender.login {
+            Some(login) if !msg.sender.display_name.eq_ignore_ascii_case(login) => login,
+            _ => &msg.sender.display_name,
         };
+        let mention = (!user.is_empty()).then(|| ChatAction::Mention(user.to_owned()));
         if let Some(to) = &msg.rare.whisper_to {
-            out.link(&msg.sender.display_name, name_color, true, card);
+            let whisper = ChatAction::Whisper(msg.sender.display_name.to_string());
+            out.name(&msg.sender.display_name, name_color, user, Some(whisper));
             out.text("->", style.system);
             out.bold(&format!("{to}:"), style.text);
         } else if msg.is_action {
-            out.link(&msg.sender.display_name, name_color, true, card);
+            out.name(&msg.sender.display_name, name_color, user, mention);
         } else {
             let name = format!("{}:", msg.sender.display_name);
-            out.link(&name, name_color, true, card);
+            out.name(&name, name_color, user, mention);
         }
         if msg.deleted {
             out.text("<message deleted>", style.text);

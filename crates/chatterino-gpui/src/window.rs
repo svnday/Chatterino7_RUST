@@ -286,6 +286,7 @@ impl ChatWindow {
     }
 
     fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.menu = None;
         for (i, tab) in self
             .session
             .layout
@@ -621,7 +622,9 @@ impl ChatWindow {
                 let this = cx.weak_entity();
                 let id = split.id;
                 let on_action = Self::on_action(id, cx);
-                div().flex_1().overflow_hidden().child(
+                // Two splits can show one channel: the id keeps their
+                // rows' clicks and tooltips apart.
+                div().id(("chat", id)).flex_1().overflow_hidden().child(
                     list(view.list.clone(), move |index, _, cx| {
                         this.upgrade().map_or_else(
                             || div().into_any_element(),
@@ -635,7 +638,7 @@ impl ChatWindow {
                     .size_full(),
                 )
             }
-            _ => div().flex_1(),
+            _ => div().id("no-chat").flex_1(),
         };
         let input = div()
             // One line at least; taller as the text wraps, up to
