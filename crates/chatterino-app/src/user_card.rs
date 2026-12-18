@@ -160,6 +160,10 @@ impl UserCards {
         }
     }
 
+    pub fn set_badge_options(&mut self, options: crate::chat_view::BadgeOptions) {
+        self.view.set_badge_options(options);
+    }
+
     /// `ChannelView::showUserInfoPopup` and `UserInfoPopup::setData`:
     /// `name` may be `id:<user id>`.
     pub fn open(&mut self, name: &str, channel: &str, split: SplitId, env: &CardEnv) {

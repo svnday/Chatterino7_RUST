@@ -207,6 +207,8 @@ settings! {
     SHOW_BADGES_BTTV: bool = "/appearance/badges/bttv", true;
     /// C++ `showBadgesSevenTV`.
     SHOW_BADGES_SEVEN_TV: bool = "/appearance/badges/seventv", true;
+    /// C++ `animateSevenTVBadges`.
+    ANIMATE_SEVEN_TV_BADGES: bool = "/appearance/badges/animateSeventv", true;
     /// C++ `lastPopupSize`.
     LAST_POPUP_SIZE: Size = "/appearance/lastPopup/size", Size { width: 300, height: 500 };
     /// C++ `hideScrollbarThumb`.

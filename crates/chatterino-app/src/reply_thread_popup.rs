@@ -119,6 +119,12 @@ impl ReplyThreadPopups {
             .map(|p| (&mut p.input, p.split, p.channel.as_str()))
     }
 
+    pub fn set_badge_options(&mut self, options: crate::chat_view::BadgeOptions) {
+        for p in &mut self.popups {
+            p.view.set_badge_options(options);
+        }
+    }
+
     pub fn set_fade_history(&mut self, fade: bool) {
         for p in &mut self.popups {
             p.view.fade_history = fade;

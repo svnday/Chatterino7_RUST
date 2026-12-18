@@ -206,6 +206,7 @@ async fn play(channel: String, nick: String, out: tokio::sync::mpsc::UnboundedSe
         tokio::time::sleep(Duration::from_millis(700)).await;
         let (name, color, badges) = USERS[i % USERS.len()];
         let login = name.to_lowercase();
+        let user_id = user_id(name);
         let text = LINES[i % LINES.len()];
         let emotes = match text {
             "Kappa Keepo" => "25:0-4/1902:6-10",
@@ -219,7 +220,7 @@ async fn play(channel: String, nick: String, out: tokio::sync::mpsc::UnboundedSe
                 "@msg-id=announcement;msg-param-color=BLUE;system-msg=;display-name={name};login={login};color={color};badges={badges} :tmi.twitch.tv USERNOTICE #{channel} :Stream starts in 5 minutes!"
             )),
             3 => send(format!(
-                "@id=m{i};display-name={name};color={color};badges={badges};tmi-sent-ts={} :{login}!{login}@{login}.tmi.twitch.tv PRIVMSG #{channel} :@{nick} are you here?",
+                "@id=m{i};user-id={user_id};display-name={name};color={color};badges={badges};tmi-sent-ts={} :{login}!{login}@{login}.tmi.twitch.tv PRIVMSG #{channel} :@{nick} are you here?",
                 now_ms()
             )),
             7 => send(format!(
@@ -247,12 +248,12 @@ async fn play(channel: String, nick: String, out: tokio::sync::mpsc::UnboundedSe
                 let id = format!("m{i}");
                 let (tags, text) = reply_to(&format!("m{}", i - 2), &id, &login, name, "agreed!");
                 send(format!(
-                    "@id={id};display-name={name};color={color};badges={badges};tmi-sent-ts={}{tags} :{login}!{login}@{login}.tmi.twitch.tv PRIVMSG #{channel} :{text}",
+                    "@id={id};user-id={user_id};display-name={name};color={color};badges={badges};tmi-sent-ts={}{tags} :{login}!{login}@{login}.tmi.twitch.tv PRIVMSG #{channel} :{text}",
                     now_ms()
                 ))
             }
             _ => send(format!(
-                "@id=m{i};display-name={name};color={color};badges={badges};badge-info=subscriber/14;emotes={emotes};tmi-sent-ts={} :{login}!{login}@{login}.tmi.twitch.tv PRIVMSG #{channel} :{text}",
+                "@id=m{i};user-id={user_id};display-name={name};color={color};badges={badges};badge-info=subscriber/14;emotes={emotes};tmi-sent-ts={} :{login}!{login}@{login}.tmi.twitch.tv PRIVMSG #{channel} :{text}",
                 now_ms()
             )),
         };
@@ -278,6 +279,19 @@ async fn play(channel: String, nick: String, out: tokio::sync::mpsc::UnboundedSe
         if !ok {
             return;
         }
+    }
+}
+
+/// The fake user ID for one of `USERS`: Pajlada is the channel (1), the
+/// others count up from 101. Third-party badges are handed out by ID:
+/// Pajlada has a Chatterino and a 7TV badge, ModGuy an FFZ badge and the
+/// channel's custom FFZ moderator badge, VipFriend a badge from the
+/// channel's FFZ room, DarkBlueName a BTTV badge, Chatter a 7TV badge.
+fn user_id(name: &str) -> String {
+    match USERS.iter().position(|(n, ..)| *n == name) {
+        Some(0) => "1".to_owned(),
+        Some(i) => (100 + i).to_string(),
+        None => String::new(),
     }
 }
 
@@ -343,6 +357,16 @@ mod mirror {
             ),
             "/api.frankerfacez.com/v1/set/global" => json(
                 r#"{"default_sets":[3],"sets":{"3":{"id":3,"emoticons":[{"id":9,"name":"ZreknarF","width":40,"height":30,"owner":{"display_name":"Dan"},"urls":{"1":"//cdn.frankerfacez.com/emote/9/1","2":"//cdn.frankerfacez.com/emote/9/2","4":"//cdn.frankerfacez.com/emote/9/4"}}]}}}"#.into(),
+            ),
+            // Third-party badges (see `user_id`).
+            "/api.chatterino.com/badges" => json(
+                r#"{"badges":[{"tooltip":"Chatterino Developer","image1":"https://fourtf.com/badges/dev-1x.png","image2":"https://fourtf.com/badges/dev-2x.png","image3":"https://fourtf.com/badges/dev-3x.png","users":["1"]}]}"#.into(),
+            ),
+            "/api.frankerfacez.com/v1/badges/ids" => json(
+                r##"{"badges":[{"id":2,"name":"bot","title":"Bot","color":"#595959","urls":{"1":"//cdn.frankerfacez.com/badges/2/1","2":"//cdn.frankerfacez.com/badges/2/2","4":"//cdn.frankerfacez.com/badges/2/4"}},{"id":3,"name":"supporter","title":"FFZ Supporter","color":"#755000","urls":{"1":"//cdn.frankerfacez.com/badges/3/1","2":"//cdn.frankerfacez.com/badges/3/2","4":"//cdn.frankerfacez.com/badges/3/4"}}],"users":{"2":[101]}}"##.into(),
+            ),
+            "/api.frankerfacez.com/v1/room/id/1" => json(
+                r#"{"room":{"mod_urls":{"1":"//cdn.frankerfacez.com/badges/room/mod/1","2":"//cdn.frankerfacez.com/badges/room/mod/2","4":"//cdn.frankerfacez.com/badges/room/mod/4"},"vip_badge":null,"user_badge_ids":{"3":[102]}},"sets":{}}"#.into(),
             ),
             "/7tv.io/v3/emote-sets/global" => json(format!(
                 r#"{{"emotes":[{}]}}"#,
@@ -507,6 +531,71 @@ mod mirror {
         out
     }
 
+    /// A BTTV or 7TV live update connection that hands out badges: BTTV's
+    /// Pro badge to DarkBlueName once a channel is joined, 7TV's badge to
+    /// Pajlada and Chatter once a channel is subscribed to.
+    async fn live_updates(
+        ws: tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+        bttv: bool,
+    ) {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let (mut tx, mut rx) = ws.split();
+        if !bttv {
+            let _ = tx
+                .send(Message::text(
+                    r#"{"op":1,"d":{"heartbeat_interval":20000}}"#,
+                ))
+                .await;
+        }
+        let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(20));
+        let mut sent = false;
+        loop {
+            let text = tokio::select! {
+                frame = rx.next() => match frame {
+                    Some(Ok(Message::Text(text))) => text.to_string(),
+                    Some(Ok(_)) => continue,
+                    _ => return,
+                },
+                _ = heartbeat.tick() => {
+                    if !bttv && tx.send(Message::text(r#"{"op":2,"d":{}}"#)).await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+            };
+            if sent {
+                continue;
+            }
+            let replies: Vec<String> = if bttv && text.contains("join_channel") {
+                vec![format!(
+                    r#"{{"name":"lookup_user","data":{{"providerId":"{}","badge":{{"type":1,"url":"https://cdn.betterttv.net/badges/pro-4x.png","description":"BetterTTV Pro"}}}}}}"#,
+                    super::user_id("DarkBlueName")
+                )]
+            } else if !bttv && text.contains("cosmetic.create") {
+                let badge = r#"{"op":0,"d":{"type":"cosmetic.create","body":{"object":{"kind":"BADGE","data":{"id":"7tvbadge","name":"NNYS 2024","tooltip":"7TV NNYS 2024","host":{"url":"//cdn.7tv.app/badges/7tvbadge","files":[{"name":"1x.webp","static_name":"1x_static.webp","width":18,"height":18,"format":"WEBP"},{"name":"2x.webp","static_name":"2x_static.webp","width":36,"height":36,"format":"WEBP"},{"name":"4x.webp","static_name":"4x_static.webp","width":72,"height":72,"format":"WEBP"}]}}}}}}"#;
+                let mut out = vec![badge.to_owned()];
+                for name in ["Pajlada", "Chatter"] {
+                    out.push(format!(
+                        r#"{{"op":0,"d":{{"type":"entitlement.create","body":{{"object":{{"kind":"BADGE","ref_id":"7tvbadge","user":{{"connections":[{{"platform":"TWITCH","id":"{}","username":"{}"}}]}}}}}}}}}}"#,
+                        super::user_id(name),
+                        name.to_lowercase()
+                    ));
+                }
+                out
+            } else {
+                Vec::new()
+            };
+            for reply in replies {
+                sent = true;
+                if tx.send(Message::text(reply)).await.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+
     pub async fn serve() {
         let listener = TcpListener::bind("127.0.0.1:6681")
             .await
@@ -518,6 +607,17 @@ mod mirror {
             };
             tokio::spawn(async move {
                 let mut buf = vec![0; 8192];
+                // BTTV's and 7TV's live updates are websockets.
+                if let Ok(n) = tcp.peek(&mut buf).await {
+                    let head = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                    if head.contains("upgrade: websocket") {
+                        let bttv = head.contains("sockets.betterttv.net");
+                        if let Ok(ws) = tokio_tungstenite::accept_async(tcp).await {
+                            live_updates(ws, bttv).await;
+                        }
+                        return;
+                    }
+                }
                 let Ok(n) = tcp.read(&mut buf).await else {
                     return;
                 };

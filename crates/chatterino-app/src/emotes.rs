@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use chatterino_core::{ChatState, EmoteSets};
+use chatterino_providers::badges::{self, ExternalBadge, FfzBadgeList};
 use chatterino_providers::twitch::{BadgeImage, BadgeSets, HelixAuth};
 use chatterino_providers::{EmoteMap, FetchError, Provider, bttv, ffz, seventv, twitch};
 use eframe::egui;
@@ -41,6 +42,15 @@ enum Loaded {
         emotes: EmoteMap,
     },
     GlobalBadges(BadgeSets),
+    /// `ChatterinoBadges::loadChatterinoBadges`.
+    ChatterinoBadges(HashMap<String, Arc<ExternalBadge>>),
+    /// `FfzBadges::load`.
+    FfzBadges(FfzBadgeList),
+    /// A channel's FFZ room: emotes and badges.
+    FfzRoom {
+        channel: String,
+        room: ffz::FfzRoom,
+    },
     ChannelBadges {
         channel: String,
         badges: BadgeSets,
@@ -108,6 +118,19 @@ impl EmoteLoader {
                 .await
                 .map(|e| Loaded::GlobalEmotes(Provider::SevenTv, e))
         });
+        // Application::initialize: Chatterino and FFZ badges load once.
+        let client = self.client.clone();
+        self.spawn(async move {
+            badges::fetch_chatterino_badges(&client)
+                .await
+                .map(Loaded::ChatterinoBadges)
+        });
+        let client = self.client.clone();
+        self.spawn(async move {
+            badges::fetch_ffz_badges(&client)
+                .await
+                .map(Loaded::FfzBadges)
+        });
     }
 
     fn load_global_badges(&self) {
@@ -136,7 +159,9 @@ impl EmoteLoader {
         });
         let (c, id, client) = (channel.to_owned(), room_id.to_owned(), self.client.clone());
         self.spawn(async move {
-            channel_emotes(c, Provider::Ffz, ffz::fetch_channel(&client, &id).await)
+            ffz::fetch_room(&client, &id)
+                .await
+                .map(|room| Loaded::FfzRoom { channel: c, room })
         });
         let (c, id, client) = (channel.to_owned(), room_id.to_owned(), self.client.clone());
         self.spawn(async move {
@@ -172,6 +197,22 @@ impl EmoteLoader {
                 } => {
                     if let Some(c) = state.channel_mut(&channel) {
                         set(&mut c.emotes, provider, emotes);
+                    }
+                }
+                Loaded::ChatterinoBadges(users) => {
+                    if let Ok(mut b) = state.badges.write() {
+                        b.set_chatterino(users);
+                    }
+                }
+                Loaded::FfzBadges(list) => {
+                    if let Ok(mut b) = state.badges.write() {
+                        b.set_ffz(list);
+                    }
+                }
+                Loaded::FfzRoom { channel, room } => {
+                    if let Some(c) = state.channel_mut(&channel) {
+                        set(&mut c.emotes, Provider::Ffz, room.emotes);
+                        c.ffz_badges = room.badges;
                     }
                 }
                 Loaded::GlobalBadges(badges) => {

@@ -28,6 +28,7 @@ use chatterino_core::threads::{self, Reply};
 use chatterino_core::{
     AUTOMOD_CHANNEL, Channel, MENTIONS_CHANNEL, Message, MessageKind, Rgb, Word, WordAction,
 };
+use chatterino_providers::badges::{BadgeSource, ExternalBadge};
 use chatterino_providers::{Emote, ImageSet};
 use chatterino_settings::enums::{KeyboardModifier, UsernameRightClickBehavior};
 use eframe::egui::{self, Color32, FontId, Galley, Pos2, Rect, Sense, Vec2, pos2, vec2};
@@ -60,6 +61,9 @@ enum Item {
         layers: Vec<(String, Vec2)>,
         tooltip: Tooltip,
         dim: bool,
+        /// Filled behind the image (`ImageWithBackgroundLayoutElement`):
+        /// FFZ badge colors.
+        background: Option<Color32>,
         /// Its images and page, for the context menu; one per emote of a
         /// layered emote.
         menu: Vec<ImageMenu>,
@@ -173,6 +177,70 @@ impl Default for ReplyViewOptions {
             right_click: UsernameRightClickBehavior::Mention,
             right_click_with_modifier: UsernameRightClickBehavior::Reply,
             right_click_modifier: KeyboardModifier::Shift,
+        }
+    }
+}
+
+/// Which badges show, from "Visible badges" in the settings
+/// (`WindowManager::updateWordTypeMask`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BadgeOptions {
+    pub global_authority: bool,
+    pub predictions: bool,
+    pub channel_authority: bool,
+    pub subscription: bool,
+    pub vanity: bool,
+    pub chatterino: bool,
+    pub ffz: bool,
+    pub bttv: bool,
+    pub seventv: bool,
+    /// `useCustomFfzModeratorBadges`, `useCustomFfzVipBadges`.
+    pub custom_ffz_moderator: bool,
+    pub custom_ffz_vip: bool,
+    /// `animateSevenTVBadges`.
+    pub animate_seventv: bool,
+}
+
+impl Default for BadgeOptions {
+    fn default() -> Self {
+        Self {
+            global_authority: true,
+            predictions: true,
+            channel_authority: true,
+            subscription: true,
+            vanity: true,
+            chatterino: true,
+            ffz: true,
+            bttv: true,
+            seventv: true,
+            custom_ffz_moderator: true,
+            custom_ffz_vip: true,
+            animate_seventv: true,
+        }
+    }
+}
+
+impl BadgeOptions {
+    /// `TwitchBadge`'s flag for a Twitch badge; anything not listed is
+    /// vanity.
+    pub fn shows_twitch(&self, name: &str) -> bool {
+        match name {
+            "staff" | "admin" | "global_mod" => self.global_authority,
+            "predictions" => self.predictions,
+            "lead_moderator" | "moderator" | "vip" | "broadcaster" => self.channel_authority,
+            "subscriber" | "founder" => self.subscription,
+            _ => self.vanity,
+        }
+    }
+
+    pub fn shows_external(&self, source: BadgeSource) -> bool {
+        match source {
+            BadgeSource::Chatterino => self.chatterino,
+            BadgeSource::Ffz => self.ffz,
+            BadgeSource::Bttv => self.bttv,
+            BadgeSource::SevenTv => self.seventv,
+            // Drawn in place of the Twitch badge, never on their own.
+            BadgeSource::FfzModerator | BadgeSource::FfzVip => false,
         }
     }
 }
@@ -419,6 +487,7 @@ pub struct ChatView {
     /// no reply context lines, reply buttons or reply menu entries.
     pub thread_view: bool,
     replies: ReplyViewOptions,
+    badge_options: BadgeOptions,
     colors: Colors,
     fonts: ChatFonts,
 }
@@ -452,6 +521,7 @@ impl Default for ChatView {
             search: None,
             thread_view: false,
             replies: ReplyViewOptions::default(),
+            badge_options: BadgeOptions::default(),
             filtered: HashMap::new(),
             menu: None,
             selections: HashMap::new(),
@@ -487,6 +557,15 @@ impl ChatView {
             );
         self.replies = options;
         if relayout {
+            self.splits.clear();
+        }
+    }
+
+    /// Uses new "Visible badges" settings, laying messages out again if
+    /// they changed.
+    pub fn set_badge_options(&mut self, options: BadgeOptions) {
+        if options != self.badge_options {
+            self.badge_options = options;
             self.splits.clear();
         }
     }
@@ -585,6 +664,7 @@ impl ChatView {
                     ui,
                     images,
                     badges,
+                    badge_options: self.badge_options,
                     channel: &channel.name,
                     // Channel::shouldIgnoreHighlights
                     ignore_highlights: self.search.is_none() && channel.is_special(),
@@ -711,10 +791,14 @@ impl ChatView {
                                 layers,
                                 tooltip: tip,
                                 dim,
+                                background,
                                 ..
                             } => {
                                 let r = r.translate(origin.to_vec2());
                                 let _ = dim;
+                                if let Some(bg) = background {
+                                    painter.rect_filled(r, 0.0, *bg);
+                                }
                                 let tint = Color32::WHITE;
                                 // Layers are centered on each other (LayeredEmoteElement).
                                 for (url, size) in layers {
@@ -1400,6 +1484,7 @@ struct LayoutCtx<'a> {
     ui: &'a mut egui::Ui,
     images: &'a mut ImageStore,
     badges: &'a Badges,
+    badge_options: BadgeOptions,
     channel: &'a str,
     ignore_highlights: bool,
     show_channel_name: bool,
@@ -1515,6 +1600,7 @@ impl Lines {
                     layers,
                     tooltip,
                     dim,
+                    background,
                     menu,
                     ..
                 } => Item::Image {
@@ -1522,6 +1608,7 @@ impl Lines {
                     layers,
                     tooltip,
                     dim,
+                    background,
                     menu,
                 },
             });
@@ -1863,7 +1950,24 @@ impl LayoutCtx<'_> {
     }
 
     fn badges(&mut self, lines: &mut Lines, msg: &Message, dim: bool) {
+        let opts = self.badge_options;
         for badge in &msg.badges {
+            if !opts.shows_twitch(&badge.name) {
+                continue;
+            }
+            // appendBadges: a channel's custom FFZ moderator and VIP
+            // badges replace Twitch's.
+            let custom = match badge.name.as_str() {
+                "moderator" if opts.custom_ffz_moderator => Some(BadgeSource::FfzModerator),
+                "vip" if opts.custom_ffz_vip => Some(BadgeSource::FfzVip),
+                _ => None,
+            };
+            if let Some(source) = custom
+                && let Some(b) = msg.external_badges.iter().find(|b| b.source == source)
+            {
+                self.external_badge(lines, b, dim);
+                continue;
+            }
             let Some(image) = self.badges.get(self.channel, &badge.name, &badge.version) else {
                 continue;
             };
@@ -1877,11 +1981,43 @@ impl LayoutCtx<'_> {
                 layers: vec![(url, size)],
                 tooltip: vec![(large, badge_tooltip(&image.title, badge, msg))],
                 dim,
+                background: None,
                 menu: vec![ImageMenu::new(None, "badge", &image.images, None)],
             };
             // BadgeElement copies nothing.
             lines.add(size, false, true, item, (String::new(), true));
         }
+        // appendChatterinoBadges, appendFfzBadges, appendBttvBadges,
+        // appendSeventvBadges.
+        for b in &msg.external_badges {
+            if opts.shows_external(b.source) {
+                self.external_badge(lines, b, dim);
+            }
+        }
+    }
+
+    /// `BadgeElement` (and `FfzBadgeElement`, `ModBadgeElement` with their
+    /// background) for a third-party badge.
+    fn external_badge(&mut self, lines: &mut Lines, badge: &ExternalBadge, dim: bool) {
+        let images = match &badge.static_images {
+            Some(still) if !self.badge_options.animate_seventv => still,
+            _ => &badge.images,
+        };
+        let Some((url, size)) = self.image(images) else {
+            return;
+        };
+        let large = images.best_for(3.0).map(|i| i.url.clone());
+        let item = Item::Image {
+            rect: Rect::NOTHING,
+            layers: vec![(url, size)],
+            tooltip: vec![(large, badge.tooltip.clone())],
+            dim,
+            background: badge
+                .background
+                .map(|[r, g, b, a]| Color32::from_rgba_unmultiplied(r, g, b, a)),
+            menu: vec![ImageMenu::new(None, "badge", images, None)],
+        };
+        lines.add(size, false, true, item, (String::new(), true));
     }
 
     /// `MessageBuilder::addLink`: the prefix and suffix are plain text
@@ -1959,6 +2095,7 @@ impl LayoutCtx<'_> {
                         layers: drawn,
                         tooltip,
                         dim,
+                        background: None,
                         menu,
                     };
                     // LayeredEmoteElement::getCleanCopyString: the names.
@@ -2012,6 +2149,9 @@ fn text_item(galley: Arc<Galley>, link: Option<ElementLink>) -> Item {
 
 /// `appendBadges`: sub badges add the months (and tier) to the tooltip.
 fn badge_tooltip(title: &str, badge: &chatterino_twitch::Badge, msg: &Message) -> String {
+    if badge.name == "bits" {
+        return format!("Twitch cheer {}", badge.version);
+    }
     if badge.name == "subscriber"
         && let Some(info) = msg.badge_info.iter().find(|b| b.name == badge.name)
     {
@@ -2064,6 +2204,26 @@ mod tests {
     }
 
     #[test]
+    fn badge_settings_pick_what_shows() {
+        let all = BadgeOptions::default();
+        assert!(all.shows_twitch("moderator") && all.shows_twitch("premium"));
+        let opts = BadgeOptions {
+            channel_authority: false,
+            vanity: false,
+            seventv: false,
+            ..all
+        };
+        assert!(!opts.shows_twitch("broadcaster"));
+        assert!(!opts.shows_twitch("bits"));
+        assert!(opts.shows_twitch("subscriber"));
+        assert!(opts.shows_twitch("staff"));
+        assert!(!opts.shows_external(BadgeSource::SevenTv));
+        assert!(opts.shows_external(BadgeSource::Bttv));
+        // Custom FFZ mod/VIP badges only replace Twitch's.
+        assert!(!all.shows_external(BadgeSource::FfzModerator));
+    }
+
+    #[test]
     fn sub_badge_tooltips_show_months_and_tier() {
         let mut msg = Message::system("");
         msg.badge_info = vec![Badge {
@@ -2087,5 +2247,13 @@ mod tests {
             version: "1".into(),
         };
         assert_eq!(badge_tooltip("VIP", &vip, &msg), "VIP");
+        let bits = Badge {
+            name: "bits".into(),
+            version: "1000".into(),
+        };
+        assert_eq!(
+            badge_tooltip("cheer 1000", &bits, &msg),
+            "Twitch cheer 1000"
+        );
     }
 }

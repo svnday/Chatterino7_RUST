@@ -57,6 +57,9 @@ struct Host {
 #[derive(Deserialize)]
 struct File {
     name: String,
+    /// The first frame of an animated image.
+    #[serde(default)]
+    static_name: Option<String>,
     #[serde(default)]
     width: f32,
     #[serde(default)]
@@ -110,6 +113,12 @@ pub struct ChannelInfo {
 /// `SeventvEmotes::createImageSet`: the first four WEBP files, each scaled
 /// against the first; the third slot prefers 4x and falls back to 3x.
 fn image_set(host: &Host) -> Option<ImageSet> {
+    image_set_with(host, false)
+}
+
+/// [`image_set`], with `use_static` picking each file's still image where
+/// there is one (`createImageSet(json, useStatic)`).
+fn image_set_with(host: &Host, use_static: bool) -> Option<ImageSet> {
     let mut images: Vec<(Image, [f32; 2])> = Vec::new();
     let mut base_width = 0.0;
     for file in host.files.iter().filter(|f| f.format == "WEBP").take(4) {
@@ -119,9 +128,13 @@ fn image_set(host: &Host) -> Option<ImageSet> {
             base_width = file.width;
             1.0
         };
+        let name = match &file.static_name {
+            Some(still) if use_static && !still.is_empty() => still,
+            _ => &file.name,
+        };
         images.push((
             Image {
-                url: format!("https:{}/{}", host.url, file.name),
+                url: format!("https:{}/{name}", host.url),
                 scale,
             },
             [file.width, file.height.unwrap_or(16.0)],
@@ -134,6 +147,14 @@ fn image_set(host: &Host) -> Option<ImageSet> {
         images: [x1, x2, x4.or(x3)],
         size,
     })
+}
+
+/// A 7TV cosmetic's images from its `host` JSON, animated and still
+/// (`SeventvBadges::createBadge` with `animateSevenTVBadges` on and off).
+/// `None` when it has no WEBP images.
+pub fn cosmetic_image_sets(host: &serde_json::Value) -> Option<(ImageSet, ImageSet)> {
+    let host = Host::deserialize(host).ok()?;
+    Some((image_set_with(&host, false)?, image_set_with(&host, true)?))
 }
 
 /// `createTooltip` / `createAliasedTooltip`.

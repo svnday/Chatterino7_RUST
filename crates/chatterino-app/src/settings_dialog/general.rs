@@ -1074,6 +1074,10 @@ pub fn layout() -> Vec<Item> {
         )
         .keywords(&["ffz"]),
     );
+    l.add(Widget::checkbox(
+        "Animate 7TV badges",
+        &keys::ANIMATE_SEVEN_TV_BADGES,
+    ));
 
     l.subtitle("Overlay");
     l.add(

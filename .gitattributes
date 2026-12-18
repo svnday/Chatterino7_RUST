@@ -1,2 +1,19 @@
 # Normalize line endings to LF for files that Git detects as text
 *   text=auto
+
+# The C++ code is chatterino7, kept as the reference for the Rust rebuild in
+# crates/. Mark it vendored so GitHub's language stats show the Rust.
+/src/** linguist-vendored
+/lib/** linguist-vendored
+/tests/** linguist-vendored
+/mocks/** linguist-vendored
+/benchmarks/** linguist-vendored
+/cmake/** linguist-vendored
+/tools/** linguist-vendored
+/scripts/** linguist-vendored
+/.CI/** linguist-vendored
+/resources/** linguist-vendored
+/docs/** linguist-vendored
+CMakeLists.txt linguist-vendored
+*.cmake linguist-vendored
+conanfile.py linguist-vendored

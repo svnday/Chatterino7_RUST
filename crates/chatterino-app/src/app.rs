@@ -26,7 +26,7 @@ use eframe::egui::{self, Align2, FontId, Sense, vec2};
 use tokio::runtime::Handle;
 
 use crate::accounts::{self, Account};
-use crate::chat_view::{ChatAction, ChatView, ReplyViewOptions, theme_color as rgba};
+use crate::chat_view::{BadgeOptions, ChatAction, ChatView, ReplyViewOptions, theme_color as rgba};
 use crate::crash::LastRunCrashDialog;
 use crate::emotes::EmoteLoader;
 use crate::fonts::{self, FontSettings};
@@ -2367,6 +2367,24 @@ fn migrate_highlight_settings(settings: &mut Settings, storage: Option<&dyn efra
 }
 
 /// The font, zoom and always-on-top values last applied.
+/// "Visible badges" (`WindowManager::updateWordTypeMask`).
+fn badge_options(settings: &Settings) -> BadgeOptions {
+    BadgeOptions {
+        global_authority: settings.get(&keys::SHOW_BADGES_GLOBAL_AUTHORITY),
+        predictions: settings.get(&keys::SHOW_BADGES_PREDICTIONS),
+        channel_authority: settings.get(&keys::SHOW_BADGES_CHANNEL_AUTHORITY),
+        subscription: settings.get(&keys::SHOW_BADGES_SUBSCRIPTION),
+        vanity: settings.get(&keys::SHOW_BADGES_VANITY),
+        chatterino: settings.get(&keys::SHOW_BADGES_CHATTERINO),
+        ffz: settings.get(&keys::SHOW_BADGES_FFZ),
+        bttv: settings.get(&keys::SHOW_BADGES_BTTV),
+        seventv: settings.get(&keys::SHOW_BADGES_SEVEN_TV),
+        custom_ffz_moderator: settings.get(&keys::USE_CUSTOM_FFZ_MODERATOR_BADGES),
+        custom_ffz_vip: settings.get(&keys::USE_CUSTOM_FFZ_VIP_BADGES),
+        animate_seventv: settings.get(&keys::ANIMATE_SEVEN_TV_BADGES),
+    }
+}
+
 struct Appearance {
     fonts: FontSettings,
     zoom: f32,
@@ -2386,6 +2404,11 @@ impl eframe::App for ChatterinoApp {
             .set_fade_history(self.chat_view.fade_history);
         self.chat_view
             .set_reply_options(reply_view_options(&self.settings));
+        let badge_options = badge_options(&self.settings);
+        self.chat_view.set_badge_options(badge_options);
+        self.search_popups.set_badge_options(badge_options);
+        self.thread_popups.set_badge_options(badge_options);
+        self.user_cards.set_badge_options(badge_options);
         self.state.replies = chatterino_core::threads::ReplyOptions {
             strip_reply_mention: self.settings.get(&keys::STRIP_REPLY_MENTION),
             hide_reply_context: self.settings.get(&keys::HIDE_REPLY_CONTEXT),
