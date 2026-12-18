@@ -65,6 +65,8 @@ enum Event {
     CloseNow(u64),
     CloseMany(u64, CloseScope),
     Duplicate(u64),
+    /// "Popup Tab" (`SplitContainer::popup`).
+    Popup(u64),
     Highlights(u64, bool),
     AlwaysShow(u64, bool),
     Visibility(VisibilityChoice),
@@ -101,6 +103,7 @@ pub(super) enum VisibilityChoice {
 /// What the tab and notebook menus show.
 struct MenuInfo {
     close_shortcut: String,
+    popup_shortcut: String,
     locked: bool,
     top_most: bool,
     visibility: Visibility,
@@ -203,7 +206,7 @@ impl ChatterinoApp {
     }
 
     fn tab_infos(&self) -> Vec<TabInfo> {
-        self.main_window()
+        self.window()
             .tabs
             .iter()
             .map(|tab| {
@@ -244,6 +247,10 @@ impl ChatterinoApp {
                 .hotkeys
                 .display_sequence(Category::Window, "removeTab", None)
                 .to_string(),
+            popup_shortcut: self
+                .hotkeys
+                .display_sequence(Category::Window, "popup", Some(&["window"]))
+                .to_string(),
             locked: self.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT),
             top_most: self.settings.get(&keys::WINDOW_TOP_MOST),
             visibility: self.tab_visibility(),
@@ -263,7 +270,7 @@ impl ChatterinoApp {
             font: egui::TextStyle::Body.resolve(ui.style()),
         };
         let rename_on_click = !self.settings.get(&keys::DISABLE_TAB_RENAMING_ON_CLICK);
-        let dragging_split = self.split_drag.is_some();
+        let dragging_split = self.dragging_split_here();
 
         // The shown tabs, measured (`minimumTabWidth`).
         let shown: Vec<usize> = (0..tabs.len()).filter(|&i| visible[i]).collect();
@@ -283,9 +290,11 @@ impl ChatterinoApp {
             .iter()
             .map(|g| (g.size().x + extra).floor().clamp(TAB_HEIGHT, 150.0))
             .collect();
-        // The notebook's own buttons: settings, then the account.
-        let show_settings = !self.settings.get(&keys::HIDE_PREFERENCES_BUTTON);
-        let show_user = !self.settings.get(&keys::HIDE_USER_BUTTON);
+        // The notebook's own buttons: settings, then the account. Only the
+        // main window has them (`Window::addCustomTitlebarButtons`).
+        let main = self.window().main;
+        let show_settings = main && !self.settings.get(&keys::HIDE_PREFERENCES_BUTTON);
+        let show_user = main && !self.settings.get(&keys::HIDE_USER_BUTTON);
         let mut buttons = Vec::new();
         if show_user {
             let label = self
@@ -641,6 +650,7 @@ impl ChatterinoApp {
                 });
             }
             Event::Duplicate(uid) => self.duplicate_tab(uid),
+            Event::Popup(uid) => self.popup_tab(uid),
             Event::Highlights(uid, on) => {
                 if let Some(tab) = self.tab_by_uid_mut(uid) {
                     tab.highlights_enabled = on;
@@ -657,7 +667,7 @@ impl ChatterinoApp {
             Event::Sort => {
                 // The menu entry is disabled while the layout is locked.
                 if !self.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
-                    nb::sort_alphabetically(&mut self.layout.main_window_mut().tabs);
+                    nb::sort_alphabetically(&mut self.window_mut().tabs);
                 }
             }
             Event::Move(uid, to) => {
@@ -671,15 +681,11 @@ impl ChatterinoApp {
     }
 
     fn tab_by_uid(&self, uid: u64) -> Option<&Tab> {
-        self.main_window().tabs.iter().find(|t| t.uid.0 == uid)
+        self.window().tabs.iter().find(|t| t.uid.0 == uid)
     }
 
     fn tab_by_uid_mut(&mut self, uid: u64) -> Option<&mut Tab> {
-        self.layout
-            .main_window_mut()
-            .tabs
-            .iter_mut()
-            .find(|t| t.uid.0 == uid)
+        self.window_mut().tabs.iter_mut().find(|t| t.uid.0 == uid)
     }
 
     /// `Notebook::rearrangePage`: does nothing while the layout is locked.
@@ -687,7 +693,7 @@ impl ChatterinoApp {
         if self.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
             return;
         }
-        nb::move_item(&mut self.layout.main_window_mut().tabs, from, to);
+        nb::move_item(&mut self.window_mut().tabs, from, to);
     }
 
     /// `Notebook::duplicatePage`: a copy right after the tab, not
@@ -696,10 +702,10 @@ impl ChatterinoApp {
         let Some(index) = self.tab_index_of(uid) else {
             return;
         };
-        let original = self.main_window().tabs[index].clone();
+        let original = self.window().tabs[index].clone();
         let copy = nb::duplicate(&original, &mut self.ids);
         let new_uid = copy.uid.0;
-        self.layout.main_window_mut().tabs.insert(index + 1, copy);
+        self.window_mut().tabs.insert(index + 1, copy);
         self.tab_highlights.copy_tab(uid, new_uid);
         self.sync_channels();
     }
@@ -707,16 +713,15 @@ impl ChatterinoApp {
     /// `Notebook::removePage`: picks the tab to select first, like a web
     /// browser (the next visible tab, else the previous one).
     pub(super) fn close_tab(&mut self, index: usize) {
-        if index >= self.main_window().tabs.len() {
+        if index >= self.window().tabs.len() {
             return;
         }
         let visible = self.visible_tabs();
-        let was_selected = self.main_window().tabs[index].selected;
+        let was_selected = self.window().tabs[index].selected;
         let next = nb::selection_after_remove(&visible, index);
-        let window = self.layout.main_window_mut();
-        let uid = window.tabs[index].uid.0;
-        window.tabs.remove(index);
+        let uid = self.window_mut().tabs.remove(index).uid.0;
         self.tab_history.remove_page(uid);
+        let window = self.window_mut();
         // The Rust layout always keeps one tab.
         if window.tabs.is_empty() {
             window.tabs.push(Tab::new(SplitTree::default()));
@@ -752,7 +757,7 @@ impl ChatterinoApp {
             return;
         };
         let selected = self.selected_tab_index();
-        match nb::move_target(selected, self.main_window().tabs.len(), arg) {
+        match nb::move_target(selected, self.window().tabs.len(), arg) {
             Ok(Some(to)) => self.rearrange_tab(selected, to),
             Ok(None) => {}
             Err(err) => tracing::warn!("{err}"),
@@ -954,6 +959,13 @@ fn tab_menu_ui(
             }
         });
     });
+    if ui
+        .add(egui::Button::new("Popup Tab").shortcut_text(menu.popup_shortcut.as_str()))
+        .clicked()
+    {
+        events.push(Event::Popup(tab.uid));
+        ui.close();
+    }
     if ui.button("Duplicate Tab").clicked() {
         events.push(Event::Duplicate(tab.uid));
         ui.close();

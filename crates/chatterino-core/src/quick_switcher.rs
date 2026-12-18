@@ -22,12 +22,19 @@ pub enum Item {
     Switch { tab: u64, split: Option<SplitId> },
     /// `NewTabItem`: open the channel in a new tab.
     NewTab(String),
+    /// `NewPopupItem`: open the channel in a new popup window.
+    NewPopup(String),
 }
 
 impl Item {
     /// The label (`NewTabItem::TEXT_FORMAT`) of a "new" item.
     pub fn new_tab_text(channel: &str) -> String {
         format!("Open channel \"{channel}\" in new tab")
+    }
+
+    /// `NewPopupItem::TEXT_FORMAT`.
+    pub fn new_popup_text(channel: &str) -> String {
+        format!("Open channel \"{channel}\" in new popup")
     }
 }
 
@@ -40,8 +47,7 @@ fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
 ///
 /// Empty text lists the visited tabs. Otherwise a page is listed once: by
 /// its first split whose channel matches, else by its tab title. Then the
-/// "open in new tab" item. (The "new popup" item is left out: the app has
-/// no popup windows yet.)
+/// "open in new tab" and "open in new popup" items.
 pub fn suggestions(tabs: &[TabEntry], history: &[u64], text: &str) -> Vec<Item> {
     if text.is_empty() {
         return history
@@ -69,6 +75,7 @@ pub fn suggestions(tabs: &[TabEntry], history: &[u64], text: &str) -> Vec<Item> 
         }
     }
     items.push(Item::NewTab(text.to_owned()));
+    items.push(Item::NewPopup(text.to_owned()));
     items
 }
 
@@ -119,7 +126,8 @@ mod tests {
                     tab: 1,
                     split: Some(11)
                 },
-                Item::NewTab("PAJ".into())
+                Item::NewTab("PAJ".into()),
+                Item::NewPopup("PAJ".into())
             ]
         );
         let items = suggestions(&tabs(), &[], "mine");
@@ -135,7 +143,8 @@ mod tests {
     #[test]
     fn page_listed_once() {
         let items = suggestions(&tabs(), &[], "e");
-        // tab 1 (forsen), tab 2 (xqc), new tab
-        assert_eq!(items.len(), 3);
+        // tab 1 (forsen), tab 2 (xqc), new tab, new popup
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[3], Item::NewPopup("e".into()));
     }
 }

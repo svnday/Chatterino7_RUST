@@ -170,7 +170,7 @@ impl Message {
 /// parsed.
 fn split_word(word: &Word, text: &str) -> Vec<Word> {
     match word {
-        Word::Span { .. } => word.plain_words(text).map(Word::text).collect(),
+        Word::Span { .. } | Word::Styled { .. } => word.plain_words(text).map(Word::text).collect(),
         Word::LinkSpan { .. } => word
             .link(text)
             .map(|l| Word::Link(Box::new(l.into_owned())))
@@ -184,7 +184,7 @@ fn split_word(word: &Word, text: &str) -> Vec<Word> {
 fn word_json(word: &Word, text: &str) -> Value {
     let mut out = Map::new();
     let (kind, trailing, link) = match word {
-        Word::Text(_) | Word::Span { .. } | Word::LinkSpan { .. } => {
+        Word::Text(_) | Word::Span { .. } | Word::Styled { .. } | Word::LinkSpan { .. } => {
             out.insert(
                 "words".into(),
                 json!([word.plain(text).unwrap_or_default()]),

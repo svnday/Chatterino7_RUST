@@ -26,6 +26,7 @@ pub mod links;
 pub mod live;
 pub mod live_emotes;
 pub mod logging;
+pub mod markdown;
 mod message;
 pub mod message_json;
 pub mod message_view;
@@ -39,6 +40,7 @@ pub mod own_emotes;
 pub mod paths;
 pub mod pause;
 pub mod personal_emotes;
+pub mod popup_window;
 pub mod quick_switcher;
 pub mod recent_messages;
 pub mod search;
@@ -275,6 +277,8 @@ pub struct Channel {
     /// Technorino's abnormal nonce detection: chat from a client with an
     /// odd `client-nonce` gets an "Abnormal nonce: x" line above it.
     pub abnormal_nonces: bool,
+    /// `markdownParsing` (Technorino): markdown styles in chat.
+    pub markdown: bool,
     /// Reply threads by root message id (`TwitchChannel::threads_`).
     pub threads: std::collections::HashMap<String, threads::MessageThread>,
     limit: usize,
@@ -351,6 +355,7 @@ impl Channel {
             find_all_usernames: false,
             channel_links: false,
             abnormal_nonces: false,
+            markdown: false,
             threads: std::collections::HashMap::new(),
             limit: limit.max(1),
             log: MessageLog::new(),
@@ -370,6 +375,7 @@ impl Channel {
             chatters: &self.chatters,
             find_all: self.find_all_usernames,
             channel_links: self.channel_links,
+            markdown: self.markdown,
         };
         let personal = personal_emotes::sets_for(&self.personal_emotes, m.sender_id.as_deref());
         let cheers = m.bits.map(|bits| cheers::CheerCtx {
@@ -1100,6 +1106,8 @@ pub struct ChatState {
     channel_links: bool,
     /// Abnormal nonce lines, copied to every channel.
     abnormal_nonces: bool,
+    /// `markdownParsing`, copied to every channel.
+    markdown: bool,
     stack_bits: bool,
     /// `/misc/scrollback/splitLimit`: messages each opened channel keeps.
     scrollback_limit: usize,
@@ -1139,6 +1147,7 @@ impl Default for ChatState {
             find_all_usernames: false,
             channel_links: false,
             abnormal_nonces: false,
+            markdown: false,
             stack_bits: false,
             scrollback_limit: DEFAULT_MESSAGE_LIMIT,
             logger: None,
@@ -1236,6 +1245,14 @@ impl ChatState {
         }
     }
 
+    /// `markdownParsing` (Technorino), for every channel, now and later.
+    pub fn set_markdown(&mut self, on: bool) {
+        self.markdown = on;
+        for channel in &mut self.channels {
+            channel.markdown = on;
+        }
+    }
+
     /// `stackBits`, for every channel, now and later.
     pub fn set_stack_bits(&mut self, on: bool) {
         self.stack_bits = on;
@@ -1296,6 +1313,7 @@ impl ChatState {
         channel.find_all_usernames = self.find_all_usernames;
         channel.channel_links = self.channel_links;
         channel.abnormal_nonces = self.abnormal_nonces;
+        channel.markdown = self.markdown;
         channel.stack_bits = self.stack_bits;
         channel.logger.clone_from(&self.logger);
         if let Some(i) = self.channels.iter().position(|c| c.name == channel.name) {
