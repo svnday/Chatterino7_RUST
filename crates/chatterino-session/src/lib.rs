@@ -20,6 +20,7 @@ pub mod streamer_mode;
 pub mod streamlink;
 pub mod toasts;
 pub mod twitch_services;
+pub mod updates;
 
 pub use chat_options::{BadgeOptions, badge_tooltip, completion_settings, disk_cache};
 pub use repaint::Repaint;

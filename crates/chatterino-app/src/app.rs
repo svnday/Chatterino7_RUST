@@ -448,7 +448,7 @@ impl ChatterinoApp {
         crate::updates::init(
             runtime.clone(),
             http.clone(),
-            cc.egui_ctx.clone(),
+            session.repaint.clone(),
             Paths::new(None).ok().map(|p| p.misc),
         );
         let images = ImageStore::new(

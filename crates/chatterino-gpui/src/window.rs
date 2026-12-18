@@ -10,6 +10,7 @@ mod pinned;
 mod split_menu;
 mod streamlink;
 mod typing;
+mod updates;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -167,6 +168,8 @@ pub struct ChatWindow {
     window_handle: Option<gpui::AnyWindowHandle>,
     /// Whether each split shows its channel's pinned message.
     pinned_banners: HashMap<SplitId, chatterino_core::pinned::PinnedBanner>,
+    /// The update button's popup is open.
+    update_popup: bool,
     _wakes: Task<()>,
 }
 
@@ -179,6 +182,12 @@ impl ChatWindow {
             http.clone(),
             chatterino_session::disk_cache(&runtime),
             repaint.clone(),
+        );
+        chatterino_session::updates::init(
+            runtime.clone(),
+            http.clone(),
+            repaint.clone(),
+            Paths::new(None).ok().map(|p| p.misc),
         );
         let session = Session::new(runtime, repaint, http, extra_channels, &Legacy::default());
         // Background work asks to draw through `repaint`; catch up here,
@@ -223,6 +232,7 @@ impl ChatWindow {
             streamlink_popups: Vec::new(),
             window_handle: None,
             pinned_banners: HashMap::new(),
+            update_popup: false,
             _wakes: wakes,
         };
         window.session.sync_channels(std::iter::empty());
@@ -261,6 +271,7 @@ impl ChatWindow {
         self.load_hotkeys();
         self.poll_streamlink();
         self.update_pinned_banners();
+        self.updater_tick(cx);
         self.sync_views(cx);
         cx.notify();
     }
@@ -596,6 +607,7 @@ impl ChatWindow {
         };
         let text = theme_color(tabs.regular.text);
         bar.child(div().flex_1())
+            .children(self.tab_bar_buttons(cx))
             .child(
                 div()
                     .flex_none()
@@ -777,6 +789,7 @@ impl Render for ChatWindow {
             .children(self.prompt_overlay(cx))
             .children(self.streamlink_overlay(cx))
             .children(self.split_menu_overlay(cx))
+            .children(self.update_overlay(cx))
             .children(self.menu_overlay(window, cx))
     }
 }
