@@ -220,6 +220,21 @@ impl Default for ReplyViewOptions {
     }
 }
 
+/// Messages laid out as nothing (`MessageLayout::actuallyLayout`):
+/// `hideModerated` (timed out or deleted) and `hideModerationActions`
+/// (timeout, ban, deletion and clear lines).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HiddenMessages {
+    pub moderated: bool,
+    pub moderation_actions: bool,
+}
+
+impl HiddenMessages {
+    fn hides(self, msg: &Message) -> bool {
+        (self.moderated && msg.disabled) || (self.moderation_actions && msg.moderation_action)
+    }
+}
+
 /// Which notice headers show (`showAnnouncementHeader`,
 /// `showSubscriptionHeader`, `showWatchStreakHeader`,
 /// `showHeaderTimestamps`).
@@ -637,6 +652,7 @@ pub struct ChatView {
     pub pause_modifier: KeyboardModifier,
     replies: ReplyViewOptions,
     headers: HeaderOptions,
+    hidden: HiddenMessages,
     badge_options: BadgeOptions,
     colors: Colors,
     fonts: ChatFonts,
@@ -683,6 +699,7 @@ impl Default for ChatView {
             pause_modifier: KeyboardModifier::None,
             replies: ReplyViewOptions::default(),
             headers: HeaderOptions::default(),
+            hidden: HiddenMessages::default(),
             badge_options: BadgeOptions::default(),
             menu: None,
             selections: HashMap::new(),
@@ -775,6 +792,15 @@ impl ChatView {
     pub fn set_header_options(&mut self, options: HeaderOptions) {
         if options != self.headers {
             self.headers = options;
+            self.splits.clear();
+        }
+    }
+
+    /// Uses new `hideModerated`/`hideModerationActions` settings, laying
+    /// messages out again if they changed.
+    pub fn set_hidden_messages(&mut self, hidden: HiddenMessages) {
+        if hidden != self.hidden {
+            self.hidden = hidden;
             self.splits.clear();
         }
     }
@@ -949,6 +975,7 @@ impl ChatView {
                     reply_context: !self.thread_view && !self.replies.hide_reply_context,
                     reply_button: self.replies.show_reply_button && can_reply,
                     headers: self.headers,
+                    hidden: self.hidden,
                     moderation_actions: if moderation {
                         &self.moderation_actions
                     } else {
@@ -2067,6 +2094,7 @@ struct LayoutCtx<'a> {
     reply_context: bool,
     reply_button: bool,
     headers: HeaderOptions,
+    hidden: HiddenMessages,
     /// The buttons to put in front of messages; empty outside moderation
     /// mode.
     moderation_actions: &'a [ModerationAction],
@@ -2270,6 +2298,11 @@ impl LayoutCtx<'_> {
                 let font = self.fonts.timestamp.clone();
                 let text = time.format(TIMESTAMP_FORMAT).to_string();
                 self.text_with_link(lines, &text, self.colors.system, true, None, &font);
+                // AutoMod and suspicious user lines: the buttons act on
+                // the user named next (`eventsub/MessageBuilder.cpp`).
+                let part = std::mem::replace(&mut lines.part, Part::Meta);
+                self.moderation_buttons(lines);
+                lines.part = part;
             }
             Word::Text(_)
             | Word::Span { .. }
@@ -2445,6 +2478,20 @@ impl LayoutCtx<'_> {
             word: 0,
             same_word: false,
         };
+        // Every element skipped: the message takes no space.
+        if self.hidden.hides(msg) {
+            return Layout {
+                key,
+                state: (msg.disabled, msg.deleted),
+                height: 0.0,
+                highlight: None,
+                items: Vec::new(),
+                sels: Vec::new(),
+                item_lines: Vec::new(),
+                line_spans: Vec::new(),
+                space,
+            };
+        }
         let dim = msg.disabled;
         // Disabled messages keep their colors; an overlay dims them.
         let text_color = colors.text;
@@ -2511,7 +2558,10 @@ impl LayoutCtx<'_> {
             // Badges and the username (`MessageElementFlag::Badges`,
             // `Username`), after the moderation buttons.
             lines.part = Part::Meta;
+            // Held messages get theirs on their second line instead.
+            let inner_timestamp = msg.words.iter().any(|w| matches!(w, Word::Timestamp(_)));
             if !self.moderation_actions.is_empty()
+                && !inner_timestamp
                 && moderation_actions::has_buttons(msg, self.my_login)
             {
                 self.moderation_buttons(&mut lines);
@@ -2670,7 +2720,7 @@ impl LayoutCtx<'_> {
 
     /// `TwitchModerationElement::addToContainer`: a 16×16 button per
     /// moderation action.
-    fn moderation_buttons(&mut self, lines: &mut Lines) {
+    fn moderation_buttons(&self, lines: &mut Lines) {
         let size = vec2(16.0, 16.0);
         for action in self.moderation_actions {
             let image = action.image().map(|image| match image {
