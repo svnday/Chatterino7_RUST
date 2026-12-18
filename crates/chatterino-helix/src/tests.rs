@@ -465,3 +465,32 @@ fn case_insensitive_prefixes() {
     assert!(!starts_with_ci("Miss", "Missing scope"));
     assert!(!starts_with_ci("Missing scopé", "Missing scopex"));
 }
+
+#[tokio::test]
+async fn cheermotes_read_dark_images_of_each_tier() {
+    let (helix, seen) = helix(Box::new(|_| {
+        (
+            200,
+            r##"{"data":[{"prefix":"Cheer","type":"global_first_party","tiers":[
+                {"id":"100","color":"#979797","min_bits":100,"images":{
+                    "dark":{"animated":{"1":"a1","2":"a2","4":"a4"},"static":{"1":"s1","2":"s2","4":"s4"}},
+                    "light":{"animated":{"1":"x"},"static":{"1":"x"}}}},
+                {"id":"1","min_bits":1}]}]}"##
+                .into(),
+        )
+    }))
+    .await;
+    let sets = helix.get_cheermotes("42").await.unwrap();
+    assert_eq!(
+        seen.lock().unwrap()[0].target,
+        "/bits/cheermotes?broadcaster_id=42"
+    );
+    assert_eq!(sets.len(), 1);
+    assert_eq!(sets[0].prefix, "Cheer");
+    let tier = &sets[0].tiers[0];
+    assert_eq!((tier.min_bits, tier.color.as_str()), (100, "#979797"));
+    assert_eq!(tier.dark_animated.url_2x, "a2");
+    assert_eq!(tier.dark_static.url_4x, "s4");
+    // Missing fields stay empty.
+    assert_eq!(sets[0].tiers[1].dark_static, CheermoteImage::default());
+}

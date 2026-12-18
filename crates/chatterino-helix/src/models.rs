@@ -139,3 +139,73 @@ pub struct Chatters {
     pub chatters: std::collections::BTreeSet<String>,
     pub total: u64,
 }
+
+/// `HelixCheermoteImage`: one image in three sizes (`"1"`, `"2"`, `"4"`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct CheermoteImage {
+    #[serde(rename = "1")]
+    pub url_1x: String,
+    #[serde(rename = "2")]
+    pub url_2x: String,
+    #[serde(rename = "4")]
+    pub url_4x: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct CheermoteBackground {
+    animated: CheermoteImage,
+    #[serde(rename = "static")]
+    still: CheermoteImage,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct CheermoteImages {
+    dark: CheermoteBackground,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct RawCheermoteTier {
+    id: String,
+    color: String,
+    min_bits: i64,
+    images: CheermoteImages,
+}
+
+/// `HelixCheermoteTier`; only the dark images, which are the ones
+/// Chatterino draws.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "RawCheermoteTier")]
+pub struct CheermoteTier {
+    pub id: String,
+    /// e.g. `#979797`.
+    pub color: String,
+    pub min_bits: i64,
+    pub dark_animated: CheermoteImage,
+    pub dark_static: CheermoteImage,
+}
+
+impl From<RawCheermoteTier> for CheermoteTier {
+    fn from(raw: RawCheermoteTier) -> Self {
+        Self {
+            id: raw.id,
+            color: raw.color,
+            min_bits: raw.min_bits,
+            dark_animated: raw.images.dark.animated,
+            dark_static: raw.images.dark.still,
+        }
+    }
+}
+
+/// `HelixCheermoteSet`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct CheermoteSet {
+    pub prefix: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub tiers: Vec<CheermoteTier>,
+}

@@ -2323,6 +2323,7 @@ impl ChatterinoApp {
         self.state.inline_whispers = s.get(&keys::INLINE_WHISPERS);
         self.state
             .set_find_all_usernames(s.get(&keys::FIND_ALL_USERNAMES));
+        self.state.set_stack_bits(s.get(&keys::STACK_BITS));
         if let Ok(mut personal) = self.state.personal_emotes.write() {
             personal.set_enabled(s.get(&keys::ENABLE_SEVEN_TV_PERSONAL_EMOTES));
         }
@@ -2394,6 +2395,7 @@ fn badge_options(settings: &Settings) -> BadgeOptions {
         custom_ffz_moderator: settings.get(&keys::USE_CUSTOM_FFZ_MODERATOR_BADGES),
         custom_ffz_vip: settings.get(&keys::USE_CUSTOM_FFZ_VIP_BADGES),
         animate_seventv: settings.get(&keys::ANIMATE_SEVEN_TV_BADGES),
+        animate_emotes: settings.get(&keys::ANIMATE_EMOTES),
         paints: settings.get(&keys::DISPLAY_SEVEN_TV_PAINTS),
         paint_shadows: settings.get(&keys::DISPLAY_SEVEN_TV_PAINT_SHADOWS),
         large_paint_shadows: settings.get(&keys::LARGE_SEVEN_TV_PAINT_SHADOWS),

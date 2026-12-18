@@ -208,6 +208,11 @@ fn word_json(word: &Word, text: &str) -> Value {
                 ("LayeredEmoteElement", *trailing_space, None)
             }
         }
+        // The image; the amount after it is a `TextElement` of its own.
+        Word::Cheer(cheer) => {
+            out.insert("emote".into(), emote_json(&cheer.tier.animated));
+            ("EmoteElement", true, None)
+        }
         Word::Link(link) => {
             out.insert("link".into(), link.original.clone().into());
             out.insert("lowercase".into(), json!([link.lowercase]));

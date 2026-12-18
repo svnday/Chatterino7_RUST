@@ -4,6 +4,7 @@
 //! can draw. It does no networking and no drawing, so it is easy to test.
 
 pub mod channel_action;
+pub mod cheers;
 pub mod color;
 pub mod commands;
 pub mod completion;
@@ -199,6 +200,10 @@ pub struct Channel {
     pub ffz_badges: FfzChannelBadges,
     /// 7TV personal emotes, shared by every channel.
     pub personal_emotes: personal_emotes::SharedPersonalEmotes,
+    /// The channel's cheermotes (`cheerEmoteSets_`).
+    pub cheers: cheers::CheerSets,
+    /// `stackBits`: one cheermote image with the total for a message.
+    pub stack_bits: bool,
     /// Recent chatters, for user completion (`ChannelChatters`).
     pub chatters: completion::ChatterSet,
     /// Live status and display name, from Helix.
@@ -275,6 +280,8 @@ impl Channel {
             badges: SharedBadges::default(),
             ffz_badges: FfzChannelBadges::default(),
             personal_emotes: Default::default(),
+            cheers: Default::default(),
+            stack_bits: false,
             chatters: completion::ChatterSet::default(),
             live: live::LiveState::default(),
             history: recent_messages::HistoryState::default(),
@@ -301,7 +308,19 @@ impl Channel {
             find_all: self.find_all_usernames,
         };
         let personal = personal_emotes::sets_for(&self.personal_emotes, m.sender_id.as_deref());
-        Message::from_chat_with(m, &personal, &self.emotes, &self.global_emotes, Some(&ctx))
+        let cheers = m.bits.map(|bits| cheers::CheerCtx {
+            sets: &self.cheers,
+            bits: i32::try_from(bits).unwrap_or(i32::MAX),
+            stack: self.stack_bits,
+        });
+        Message::from_chat_with(
+            m,
+            &personal,
+            &self.emotes,
+            &self.global_emotes,
+            Some(&ctx),
+            cheers.as_ref(),
+        )
     }
 
     pub fn push(&mut self, mut message: Message) {
@@ -703,6 +722,7 @@ pub struct ChatState {
     pub inline_whispers: bool,
     /// `findAllUsernames`, copied to every channel.
     find_all_usernames: bool,
+    stack_bits: bool,
     /// The logged-in login, `None` when anonymous.
     login: Option<String>,
     highlight_settings: HighlightSettings,
@@ -731,6 +751,7 @@ impl Default for ChatState {
             last_user_that_whispered_me: None,
             inline_whispers: true,
             find_all_usernames: false,
+            stack_bits: false,
             login: None,
             highlight_settings: HighlightSettings::default(),
             highlights: HighlightController::new(&HighlightSettings::default(), None),
@@ -794,6 +815,14 @@ impl ChatState {
         }
     }
 
+    /// `stackBits`, for every channel, now and later.
+    pub fn set_stack_bits(&mut self, on: bool) {
+        self.stack_bits = on;
+        for channel in &mut self.channels {
+            channel.stack_bits = on;
+        }
+    }
+
     /// Sets the global emotes for every channel, now and later.
     pub fn set_global_emotes(&mut self, emotes: EmoteSets) {
         for channel in &mut self.channels {
@@ -822,6 +851,7 @@ impl ChatState {
         channel.badges = self.badges.clone();
         channel.personal_emotes = self.personal_emotes.clone();
         channel.find_all_usernames = self.find_all_usernames;
+        channel.stack_bits = self.stack_bits;
         if let Some(i) = self.channels.iter().position(|c| c.name == channel.name) {
             return i;
         }

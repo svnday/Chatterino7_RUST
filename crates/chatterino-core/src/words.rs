@@ -40,6 +40,8 @@ pub enum Word {
     Mention(Box<Mention>),
     /// A bold, colored text button, e.g. AutoMod's "Allow" and "Deny".
     Button(Box<Button>),
+    /// A cheermote (`Cheer100`) in a message with bits.
+    Cheer(Box<crate::cheers::Cheer>),
     /// `LinebreakElement`.
     LineBreak,
     /// `#channel` (`MessageElementFlag::ChannelName`), shown only where
@@ -182,6 +184,7 @@ impl EmoteSets {
 
 /// Where a message's words look for third-party emotes (`parseEmote`).
 struct Scope<'a> {
+    cheers: Option<crate::cheers::CheerRun<'a>>,
     personal: &'a [Arc<EmoteMap>],
     channel: &'a EmoteSets,
     global: &'a EmoteSets,
@@ -250,7 +253,7 @@ pub fn split(
     channel: &EmoteSets,
     global: &EmoteSets,
 ) -> Vec<Word> {
-    split_with(text, twitch_emotes, &[], channel, global, None)
+    split_with(text, twitch_emotes, &[], channel, global, None, None)
 }
 
 /// [`split`], also finding the sender's 7TV personal emotes (which win
@@ -262,8 +265,10 @@ pub fn split_with(
     channel: &EmoteSets,
     global: &EmoteSets,
     mentions: Option<&MentionCtx<'_>>,
+    cheers: Option<&crate::cheers::CheerCtx<'_>>,
 ) -> Vec<Word> {
     let scope = Scope {
+        cheers: cheers.map(crate::cheers::CheerRun::new),
         personal,
         channel,
         global,
@@ -370,8 +375,7 @@ fn add_text_with_emoji(
     }
 }
 
-/// `MessageBuilder::addTextOrEmote` without cheermotes (yet): a
-/// third-party emote if the word names one, else a link, else text. A
+/// `MessageBuilder::addTextOrEmote`: a cheermote, a third-party emote if the word names one, else a link, else text. A
 /// zero-width emote right after another emote is layered on top of it.
 fn add_text_or_emote(
     words: &mut Vec<Word>,
@@ -380,6 +384,10 @@ fn add_text_or_emote(
     scope: &Scope<'_>,
     mentions: Option<&MentionCtx<'_>>,
 ) {
+    if let Some(cheer) = scope.cheers.as_ref().and_then(|run| run.word(word)) {
+        words.extend(cheer.map(|cheer| Word::Cheer(Box::new(cheer))));
+        return;
+    }
     let found = crate::personal_emotes::find(scope.personal, word)
         .or_else(|| find_emote(word, scope.channel, scope.global));
     let Some(emote) = found else {
@@ -633,6 +641,7 @@ mod tests {
             &sets,
             &sets,
             Some(&ctx(false)),
+            None,
         );
         let mentions: Vec<_> = words
             .iter()
@@ -651,9 +660,9 @@ mod tests {
             ]
         );
         // Without `findAllUsernames`, plain names stay text.
-        let words = split_with("alice, hi", &[], &[], &sets, &sets, Some(&ctx(false)));
+        let words = split_with("alice, hi", &[], &[], &sets, &sets, Some(&ctx(false)), None);
         assert!(words.iter().all(|w| !matches!(w, Word::Mention(_))));
-        let words = split_with("alice, bob", &[], &[], &sets, &sets, Some(&ctx(true)));
+        let words = split_with("alice, bob", &[], &[], &sets, &sets, Some(&ctx(true)), None);
         let found: Vec<_> = words
             .iter()
             .filter_map(|w| match w {
@@ -663,7 +672,53 @@ mod tests {
             .collect();
         assert_eq!(found, ["alice"]);
         // Links stay links, a lone "@" stays text.
-        let words = split_with("@ @@x", &[], &[], &sets, &sets, Some(&ctx(false)));
+        let words = split_with("@ @@x", &[], &[], &sets, &sets, Some(&ctx(false)), None);
         assert!(words.iter().all(|w| !matches!(w, Word::Mention(_))));
+    }
+
+    #[test]
+    fn cheermotes_replace_words_while_bits_last() {
+        use crate::cheers::{CheerCtx, from_helix};
+        use chatterino_helix::{CheermoteImage, CheermoteSet, CheermoteTier};
+        let cheers = from_helix(&[CheermoteSet {
+            prefix: "Cheer".into(),
+            kind: String::new(),
+            tiers: vec![CheermoteTier {
+                id: "1".into(),
+                color: "#979797".into(),
+                min_bits: 1,
+                dark_animated: CheermoteImage::default(),
+                dark_static: CheermoteImage::default(),
+            }],
+        }]);
+        let sets = EmoteSets::default();
+        let ctx = |bits, stack| CheerCtx {
+            sets: &cheers,
+            bits,
+            stack,
+        };
+        let split =
+            |text, c: Option<&CheerCtx<'_>>| split_with(text, &[], &[], &sets, &sets, None, c);
+        let amounts = |words: &[Word]| -> Vec<i32> {
+            words
+                .iter()
+                .filter_map(|w| match w {
+                    Word::Cheer(c) => Some(c.amount),
+                    _ => None,
+                })
+                .collect()
+        };
+        let text = "hi Cheer5 cheer3 Cheer9";
+        assert_eq!(amounts(&split(text, Some(&ctx(10, false)))), [5, 3, 1]);
+        // (Cheer9 with 2 bits left is cut by 2 until it fits: 9, 7, 5, 3, 1.)
+        // Cheers without bits, or after they ran out, stay text.
+        assert!(amounts(&split(text, None)).is_empty());
+        let words = split(text, Some(&ctx(8, false)));
+        assert_eq!(amounts(&words), [5, 3]);
+        assert_eq!(words.len(), 4);
+        // Stacked: one image with the total, later cheers vanish.
+        let words = split(text, Some(&ctx(17, true)));
+        assert_eq!(amounts(&words), [17]);
+        assert_eq!(words.len(), 2);
     }
 }
