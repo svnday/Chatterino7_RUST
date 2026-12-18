@@ -114,6 +114,8 @@ impl Notifications {
         let name = formatted_name(&payload.channel_name, &payload.display_name);
         let mut message = Message::system(&format!("{name} is live!"));
         message.id = Some(payload.channel_id.as_str().into());
+        // makeLiveMessage: the /live line notifies.
+        message.no_notification = false;
         live_channel.push(message);
 
         // Notify on all channels with a ping sound.

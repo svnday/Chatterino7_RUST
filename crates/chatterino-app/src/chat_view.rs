@@ -30,7 +30,8 @@ use chatterino_core::multi_channel::IndicatorMode;
 use chatterino_core::theme::{Rgba as ThemeRgba, Theme};
 use chatterino_core::threads::{self, Reply};
 use chatterino_core::{
-    AUTOMOD_CHANNEL, Channel, MENTIONS_CHANNEL, Message, MessageKind, Rgb, Word, WordAction,
+    AUTOMOD_CHANNEL, Channel, HeaderKind, MENTIONS_CHANNEL, Message, MessageKind, Rgb, Word,
+    WordAction,
 };
 use chatterino_providers::badges::{BadgeSource, ExternalBadge};
 use chatterino_providers::{Emote, ImageSet};
@@ -40,6 +41,7 @@ use eframe::egui::{self, Color32, FontId, Galley, Pos2, Rect, Sense, Vec2, pos2,
 use crate::emotes::Badges;
 use crate::fonts::{FontStyle, Fonts};
 use crate::images::ImageStore;
+use crate::link_info;
 use crate::selection::{self, CopyMode, Part, Sel, Selection, SelectionItem, add_selection_text};
 
 /// The `timestampFormat` setting's default, Qt `h:mm`: 24-hour, no leading
@@ -187,6 +189,38 @@ impl Default for ReplyViewOptions {
             right_click: UsernameRightClickBehavior::Mention,
             right_click_with_modifier: UsernameRightClickBehavior::Reply,
             right_click_modifier: KeyboardModifier::Shift,
+        }
+    }
+}
+
+/// Which notice headers show (`showAnnouncementHeader`,
+/// `showSubscriptionHeader`, `showWatchStreakHeader`,
+/// `showHeaderTimestamps`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeaderOptions {
+    pub announcement: bool,
+    pub subscription: bool,
+    pub watch_streak: bool,
+    pub timestamps: bool,
+}
+
+impl Default for HeaderOptions {
+    fn default() -> Self {
+        Self {
+            announcement: true,
+            subscription: true,
+            watch_streak: true,
+            timestamps: false,
+        }
+    }
+}
+
+impl HeaderOptions {
+    fn shows(self, kind: HeaderKind) -> bool {
+        match kind {
+            HeaderKind::Announcement => self.announcement,
+            HeaderKind::Subscription => self.subscription,
+            HeaderKind::WatchStreak => self.watch_streak,
         }
     }
 }
@@ -488,6 +522,8 @@ struct Colors {
     background: Color32,
     /// `messages.selection`, drawn over selected text.
     selection: Color32,
+    /// `theme.accent`, the outline of the reply target.
+    accent: Color32,
 }
 
 impl Colors {
@@ -501,6 +537,7 @@ impl Colors {
             disabled: rgba(m.disabled),
             background: rgba(m.backgrounds.regular),
             selection: rgba(m.selection),
+            accent: rgba(theme.accent),
         }
     }
 }
@@ -533,7 +570,11 @@ pub struct ChatView {
     /// Set while drawing a multi-channel split: its channel indicator
     /// (`ChannelView::getMultiChannelInfo`).
     pub multi: Option<IndicatorMode>,
+    /// The message the input is replying to (`replyNavigationTarget_`);
+    /// drawn with an outline. Set before each `show`.
+    pub reply_target: Option<String>,
     replies: ReplyViewOptions,
+    headers: HeaderOptions,
     badge_options: BadgeOptions,
     colors: Colors,
     fonts: ChatFonts,
@@ -568,7 +609,9 @@ impl Default for ChatView {
             search: None,
             thread_view: false,
             multi: None,
+            reply_target: None,
             replies: ReplyViewOptions::default(),
+            headers: HeaderOptions::default(),
             badge_options: BadgeOptions::default(),
             menu: None,
             selections: HashMap::new(),
@@ -604,6 +647,15 @@ impl ChatView {
             );
         self.replies = options;
         if relayout {
+            self.splits.clear();
+        }
+    }
+
+    /// Uses new notice header settings, laying messages out again if they
+    /// changed.
+    pub fn set_header_options(&mut self, options: HeaderOptions) {
+        if options != self.headers {
+            self.headers = options;
             self.splits.clear();
         }
     }
@@ -723,6 +775,7 @@ impl ChatView {
                     // where replying isn't possible.
                     reply_context: !self.thread_view && !self.replies.hide_reply_context,
                     reply_button: self.replies.show_reply_button && can_reply,
+                    headers: self.headers,
                     colors,
                     fonts,
                     width,
@@ -811,6 +864,7 @@ impl ChatView {
                 let mut hovered: Option<(u64, Option<&Item>)> = None;
 
                 let fade_history = self.fade_history;
+                let reply_target = self.reply_target.as_deref();
                 for (i, &(seq, msg_top)) in settled.visible.clone().zip(&order) {
                     let (Some(msg), Some(layout)) = (index.message(channel, i), cache.get(&seq))
                     else {
@@ -921,6 +975,15 @@ impl ChatView {
                             colors.disabled,
                         );
                     }
+                    // Outline the reply target (`ChannelView::paintEvent`).
+                    if reply_target.is_some() && msg.id.as_deref() == reply_target {
+                        painter.rect_stroke(
+                            Rect::from_min_size(origin, vec2(width, layout.height)).shrink(1.0),
+                            0.0,
+                            egui::Stroke::new(2.0, colors.accent),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
                 }
                 if animated {
                     ctx.ui
@@ -930,8 +993,16 @@ impl ChatView {
                 // Drawn directly rather than with egui's tooltips, which
                 // wait for the pointer and content to stop moving, and chat
                 // keeps scrolling.
+                let tip_options = link_info::options();
                 if let (Some(tip), Some(pointer)) = (tooltip, hover) {
-                    show_tooltip(ctx.ui.ctx(), ctx.images, pointer, tip);
+                    let shift_only = ctx.ui.input(|i| i.modifiers == egui::Modifiers::SHIFT);
+                    let tip = emote_tooltip(tip, tip_options, shift_only);
+                    let style = TipStyle {
+                        scale: tip_options.scale,
+                        grid: tip.len() > 2,
+                        ..TipStyle::EMOTE
+                    };
+                    show_tooltip(ctx.ui.ctx(), ctx.images, pointer, &tip, style);
                 }
 
                 let link = hovered.and_then(|(_, i)| match i {
@@ -940,6 +1011,19 @@ impl ChatView {
                 });
                 if link.is_some() {
                     ctx.ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if let (Some(ElementLink::Url(url)), Some(pointer)) = (&link, hover)
+                    && let Some(info) = link_info::lookup(url)
+                    // An empty tooltip hides it.
+                    && !info.tooltip.is_empty()
+                {
+                    let style = TipStyle {
+                        fit: Some(tip_options.thumbnail_size as f32),
+                        wrap: true,
+                        ..TipStyle::EMOTE
+                    };
+                    let tip = link_tooltip(&info, tip_options);
+                    show_tooltip(ctx.ui.ctx(), ctx.images, pointer, &tip, style);
                 }
                 // ChannelView::inferChannel: in a multi-channel split, the
                 // channel the hovered message is from.
@@ -956,7 +1040,7 @@ impl ChatView {
                 };
                 if response.clicked() || response.middle_clicked() {
                     match link {
-                        Some(ElementLink::Url(url)) => open_url(&url),
+                        Some(ElementLink::Url(url)) => open_url(&link_info::open_url(&url)),
                         Some(ElementLink::UserInfo(user) | ElementLink::UserWhisper(user)) => {
                             actions.push(ChatAction::OpenUserCard {
                                 user,
@@ -1645,6 +1729,7 @@ struct LayoutCtx<'a> {
     /// `MessageElementFlag::RepliedMessage` and `ReplyButton`.
     reply_context: bool,
     reply_button: bool,
+    headers: HeaderOptions,
     colors: Colors,
     fonts: ChatFonts,
     width: f32,
@@ -2035,6 +2120,12 @@ impl LayoutCtx<'_> {
             );
             lines.part = Part::Body;
         }
+        // The sub, announcement or watch streak header and its line break.
+        if let Some(header) = &msg.header
+            && self.headers.shows(header.kind)
+        {
+            self.notice_header(&mut lines, msg, header);
+        }
         if self.reply_context
             && msg.kind == MessageKind::Chat
             && let Some(reply) = &msg.reply
@@ -2141,6 +2232,31 @@ impl LayoutCtx<'_> {
             line_spans: lines.line_spans,
             space,
         }
+    }
+
+    /// The header elements of `MessageBuilder::parseMessageTags`: an
+    /// optional timestamp, the text, then a line break.
+    fn notice_header(&self, lines: &mut Lines, msg: &Message, header: &chatterino_core::Header) {
+        let colors = self.colors;
+        lines.part = Part::Meta;
+        if self.headers.timestamps {
+            let time = msg.time.format(TIMESTAMP_FORMAT).to_string();
+            let timestamp = self.fonts.timestamp.clone();
+            self.text_with_link(lines, &time, colors.system, true, None, &timestamp);
+        }
+        for word in &header.words {
+            match word {
+                Word::Text(text) if header.kind == HeaderKind::Announcement => {
+                    // "Announcement" is `ChatMediumBold`.
+                    let bold = self.fonts.bold.clone();
+                    self.text_with_link(lines, text, colors.system, true, None, &bold);
+                }
+                Word::Text(text) => self.text(lines, text, colors.system, true),
+                other => self.special_word(lines, other),
+            }
+        }
+        lines.break_line();
+        lines.part = Part::Body;
     }
 
     fn badges(&mut self, lines: &mut Lines, msg: &Message, dim: bool) {
@@ -2250,6 +2366,8 @@ impl LayoutCtx<'_> {
         if !link.prefix.is_empty() {
             self.text(lines, &link.prefix, color, false);
         }
+        // MessageBuilder resolves links as it builds the message.
+        let _ = link_info::lookup(&link.url);
         let url = Some(ElementLink::Url(link.url.clone()));
         self.text_with_link(
             lines,
@@ -2370,11 +2488,60 @@ impl LayoutCtx<'_> {
     }
 }
 
+/// How `TooltipWidget` lays out and sizes its entries.
+#[derive(Clone, Copy)]
+struct TipStyle {
+    /// `getTooltipScale`: multiplies the images' sizes.
+    scale: f32,
+    /// A box every image fits into (link thumbnails).
+    fit: Option<f32>,
+    /// `TooltipStyle::Grid`: the first entry on top, the rest in columns.
+    grid: bool,
+    wrap: bool,
+}
+
+impl TipStyle {
+    const EMOTE: Self = Self {
+        scale: 1.0,
+        fit: None,
+        grid: false,
+        wrap: false,
+    };
+}
+
+/// `TOOLTIP_EMOTE_ENTRIES_LIMIT` and `GRID_NUM_COLS`.
+const TOOLTIP_ENTRIES_LIMIT: usize = 7;
+const TOOLTIP_GRID_COLS: usize = 3;
+
 /// `TooltipWidget`: each entry's image at its own pixel size, with its text
 /// centered below.
-fn show_tooltip(ctx: &egui::Context, images: &mut ImageStore, pointer: Pos2, tooltip: &Tooltip) {
+fn show_tooltip(
+    ctx: &egui::Context,
+    images: &mut ImageStore,
+    pointer: Pos2,
+    tooltip: &Tooltip,
+    style: TipStyle,
+) {
     let ppp = ctx.pixels_per_point();
     let time = ctx.input(|i| i.time);
+    let entry = |ui: &mut egui::Ui, images: &mut ImageStore, url: &Option<String>, text: &str| {
+        ui.vertical_centered(|ui| {
+            if let Some(img) = url.as_deref().and_then(|u| images.get(u)) {
+                let mut size = vec2(img.size[0] as f32, img.size[1] as f32) / ppp * style.scale;
+                if let Some(fit) = style.fit {
+                    size *= fit / size.x.max(size.y).max(1.0);
+                }
+                ui.image((img.frame_at(time), size));
+            }
+            for line in text.lines() {
+                if style.wrap {
+                    ui.add(egui::Label::new(line).wrap());
+                } else {
+                    ui.label(line);
+                }
+            }
+        });
+    };
     egui::Area::new(egui::Id::unique("chat-tooltip"))
         .order(egui::Order::Tooltip)
         .interactable(false)
@@ -2383,19 +2550,53 @@ fn show_tooltip(ctx: &egui::Context, images: &mut ImageStore, pointer: Pos2, too
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_max_width(320.0);
-                for (url, text) in tooltip {
-                    ui.vertical_centered(|ui| {
-                        if let Some(img) = url.as_deref().and_then(|u| images.get(u)) {
-                            let size = vec2(img.size[0] as f32, img.size[1] as f32) / ppp;
-                            ui.image((img.frame_at(time), size));
-                        }
-                        for line in text.lines() {
-                            ui.label(line);
+                if style.grid && tooltip.len() > 1 {
+                    let (first, rest) = tooltip.split_first().expect("not empty");
+                    entry(ui, images, &first.0, &first.1);
+                    egui::Grid::new("chat-tooltip-grid").show(ui, |ui| {
+                        for (i, (url, text)) in rest.iter().enumerate() {
+                            entry(ui, images, url, text);
+                            if (i + 1) % TOOLTIP_GRID_COLS == 0 {
+                                ui.end_row();
+                            }
                         }
                     });
+                } else {
+                    for (url, text) in tooltip {
+                        entry(ui, images, url, text);
+                    }
                 }
             });
         });
+}
+
+/// What hovering an emote or badge shows, with the "Show emote & badge
+/// thumbnail" and size settings and the layered emote limit applied.
+fn emote_tooltip(tip: &Tooltip, options: link_info::TooltipOptions, shift_only: bool) -> Tooltip {
+    let thumbnails = options.show_thumbnail(shift_only);
+    let mut out: Tooltip = tip
+        .iter()
+        .take(if tip.len() > TOOLTIP_ENTRIES_LIMIT {
+            TOOLTIP_ENTRIES_LIMIT - 1
+        } else {
+            tip.len()
+        })
+        .map(|(url, text)| (url.clone().filter(|_| thumbnails), text.clone()))
+        .collect();
+    if tip.len() > TOOLTIP_ENTRIES_LIMIT {
+        out.push((None, "...".to_owned()));
+    }
+    out
+}
+
+/// `ChannelView::setLinkInfoTooltip`.
+fn link_tooltip(info: &link_info::LinkInfo, options: link_info::TooltipOptions) -> Tooltip {
+    // Streamer mode shows no thumbnails (C++ shows its streamer mode icon).
+    let thumbnail = info
+        .thumbnail
+        .clone()
+        .filter(|_| options.thumbnail_size > 0 && !options.hide_thumbnails);
+    vec![(thumbnail, info.tooltip.clone())]
 }
 
 fn text_item(galley: Arc<Galley>, link: Option<ElementLink>) -> Item {

@@ -11,10 +11,14 @@ use crate::settings_dialog::hotkeys::qt_key_name;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WindowAction {
     OpenQuickSwitcher,
+    /// `openFollowedChannels`.
+    OpenFollowedChannels,
     /// `last`, `next`, `previous` or an index.
     OpenTab(String),
     HistoryBack,
     HistoryForward,
+    /// `toggleLocalR9K`: show or hide similar messages.
+    ToggleLocalR9K,
     /// `changeMultichannelContext`: `next`, `prev` or an index; `None`
     /// when the hotkey has no argument.
     ChangeMultichannelContext(Option<String>),
@@ -30,9 +34,11 @@ pub fn load(hotkeys: &Hotkeys) -> Vec<Hotkey> {
             Category::Window => matches!(
                 h.action.as_str(),
                 "openQuickSwitcher"
+                    | "openFollowedChannels"
                     | "openTab"
                     | "selectTabHistoryBack"
                     | "selectTabHistoryForward"
+                    | "toggleLocalR9K"
             ),
             Category::Split => h.action == "changeMultichannelContext",
             _ => false,
@@ -44,12 +50,14 @@ pub fn load(hotkeys: &Hotkeys) -> Vec<Hotkey> {
 fn action_of(hotkey: &Hotkey) -> Option<WindowAction> {
     match hotkey.action.as_str() {
         "openQuickSwitcher" => Some(WindowAction::OpenQuickSwitcher),
+        "openFollowedChannels" => Some(WindowAction::OpenFollowedChannels),
         "openTab" => hotkey
             .arguments
             .first()
             .map(|a| WindowAction::OpenTab(a.clone())),
         "selectTabHistoryBack" => Some(WindowAction::HistoryBack),
         "selectTabHistoryForward" => Some(WindowAction::HistoryForward),
+        "toggleLocalR9K" => Some(WindowAction::ToggleLocalR9K),
         "changeMultichannelContext" => Some(WindowAction::ChangeMultichannelContext(
             hotkey.arguments.first().cloned(),
         )),

@@ -32,6 +32,41 @@ impl TokenInfo {
     }
 }
 
+/// What a periodic token check found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenStatus {
+    /// Still good; `expires_in` is the seconds left, if it expires.
+    Valid { expires_in: Option<u64> },
+    /// Twitch says the token no longer works.
+    Expired,
+    /// Twitch couldn't be asked; try again later.
+    Unknown,
+}
+
+impl TokenStatus {
+    /// Twitch asks apps to validate their token every hour
+    /// (<https://dev.twitch.tv/docs/authentication/validate-tokens/>).
+    pub fn from_result(result: &Result<TokenInfo, AuthError>) -> Self {
+        match result {
+            Ok(info) => Self::Valid {
+                expires_in: info.expires_in.filter(|s| *s > 0),
+            },
+            Err(AuthError::InvalidToken) => Self::Expired,
+            Err(_) => Self::Unknown,
+        }
+    }
+
+    /// Whole days left when the token expires within `days`.
+    pub fn days_left_within(&self, days: u64) -> Option<u64> {
+        match self {
+            Self::Valid {
+                expires_in: Some(s),
+            } if *s <= days * 86_400 => Some(s / 86_400),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum AuthError {
     #[error("the token is invalid or expired")]
@@ -82,6 +117,33 @@ mod tests {
     fn cleans_tokens() {
         assert_eq!(clean_token("  oauth:abc123\n"), "abc123");
         assert_eq!(clean_token("abc123"), "abc123");
+    }
+
+    #[test]
+    fn token_status_from_validation() {
+        let info = |expires_in| TokenInfo {
+            login: "me".into(),
+            user_id: "1".into(),
+            client_id: String::new(),
+            scopes: vec![],
+            expires_in,
+        };
+        assert_eq!(
+            TokenStatus::from_result(&Err(AuthError::InvalidToken)),
+            TokenStatus::Expired
+        );
+        assert_eq!(
+            TokenStatus::from_result(&Err(AuthError::Network("x".into()))),
+            TokenStatus::Unknown
+        );
+        let soon = TokenStatus::from_result(&Ok(info(Some(3 * 86_400 + 5))));
+        assert_eq!(soon.days_left_within(7), Some(3));
+        assert_eq!(soon.days_left_within(2), None);
+        // Tokens that never expire report 0 or nothing.
+        assert_eq!(
+            TokenStatus::from_result(&Ok(info(Some(0)))).days_left_within(7),
+            None
+        );
     }
 
     #[test]
