@@ -286,6 +286,34 @@ impl Helix {
         }
     }
 
+    /// `Helix::getUserEmotes`: every emote the user can use, all pages.
+    /// <https://dev.twitch.tv/docs/api/reference#get-user-emotes>
+    ///
+    /// Errors: `UserMissingScope`, `Forwarded`, `Unknown`.
+    pub async fn get_user_emotes(&self, user_id: &str) -> Result<Vec<UserEmote>, Error> {
+        let mut result = Vec::new();
+        let mut cursor = String::new();
+        loop {
+            let mut query = vec![("user_id", user_id)];
+            if !cursor.is_empty() {
+                query.push(("after", cursor.as_str()));
+            }
+            let response = self.get("chat/emotes/user", &query).await.map_err(|f| {
+                f.into_error(|status, message| match status {
+                    401 if starts_with_ci(message, "Missing scope") => ErrorKind::UserMissingScope,
+                    _ => ErrorKind::Forwarded,
+                })
+            })?;
+            let page: Page<UserEmote> = response.json()?;
+            let empty = page.data.is_empty();
+            result.extend(page.data);
+            cursor = page.pagination.cursor.unwrap_or_default();
+            if empty || cursor.is_empty() {
+                return Ok(result);
+            }
+        }
+    }
+
     /// `Helix::blockUser`. The C++ reports any failure the same way.
     /// <https://dev.twitch.tv/docs/api/reference#block-user>
     pub async fn block_user(&self, target_user_id: &str) -> Result<(), Error> {

@@ -1036,6 +1036,9 @@ pub struct ChatState {
     /// The connection status line, e.g. "Connected as justinfan123".
     pub status: String,
     pub connected: bool,
+    /// The account's own Twitch emotes, name to emote ID
+    /// (`TwitchAccount::accessEmotes`).
+    pub own_twitch_emotes: Arc<std::collections::HashMap<String, String>>,
     pub global_emotes: EmoteSets,
     /// Chatterino, FFZ, BTTV and 7TV badges; every channel shares it.
     pub badges: SharedBadges,
@@ -1085,6 +1088,7 @@ impl Default for ChatState {
             channels: Vec::new(),
             status: String::new(),
             connected: false,
+            own_twitch_emotes: Arc::default(),
             global_emotes: EmoteSets::default(),
             badges: SharedBadges::default(),
             personal_emotes: Default::default(),
@@ -1423,12 +1427,49 @@ fn badges_for(
     out
 }
 
+/// Twitch emote positions for the space-separated words of `text` that are
+/// emotes of the account (`appendWhisperMessageWordsLocally` looks each
+/// word up in `accessEmotes()`). Positions count characters, like the IRC
+/// `emotes` tag.
+fn own_emote_ranges(
+    text: &str,
+    emotes: &std::collections::HashMap<String, String>,
+) -> Vec<chatterino_twitch::EmoteRange> {
+    let mut ranges = Vec::new();
+    if emotes.is_empty() {
+        return ranges;
+    }
+    let mut start = 0;
+    for word in text.split(' ') {
+        let len = word.chars().count();
+        if len > 0
+            && let Some(id) = emotes.get(word)
+        {
+            ranges.push(chatterino_twitch::EmoteRange {
+                id: id.clone(),
+                start,
+                end: start + len - 1,
+            });
+        }
+        start += len + 1;
+    }
+    ranges
+}
+
 impl ChatState {
     /// `appendWhisperMessageWordsLocally`: a whisper we sent (`/w`) shows
     /// as `me -> target: text` in the whispers channel and, with inline
     /// whispers, in every channel. It doesn't highlight or notify.
-    pub fn add_sent_whisper(&mut self, sender: &str, target: &str, text: &str) {
+    ///
+    /// `target` is the name as typed; `target_login` is added to the
+    /// users the whispers channel completes (`addWhisperUser`).
+    pub fn add_sent_whisper(&mut self, sender: &str, target: &str, target_login: &str, text: &str) {
         let me = sender.to_owned();
+        if !target_login.is_empty() {
+            self.whispers
+                .chatters
+                .add_recent_chatter(&target_login.to_lowercase());
+        }
         let chat = ChatMessage {
             channel: target.to_owned(),
             room_id: None,
@@ -1439,7 +1480,8 @@ impl ChatState {
             color: None,
             badges: Vec::new(),
             badge_info: Vec::new(),
-            emotes: Vec::new(),
+            // The account's Twitch emotes come first, then BTTV/FFZ globals.
+            emotes: own_emote_ranges(text, &self.own_twitch_emotes),
             text: text.to_owned(),
             is_action: false,
             bits: None,
@@ -1477,6 +1519,12 @@ impl ChatState {
         msg.channel = WHISPERS_CHANNEL.to_owned().into();
         msg.whisper_to = Some(m.channel.clone().into());
         self.last_user_that_whispered_me = Some(m.sender_login.clone());
+        // addWhisperUser: the whispers channel completes this user.
+        if !m.sender_login.is_empty() {
+            self.whispers
+                .chatters
+                .add_recent_chatter(&m.sender_login.to_lowercase());
+        }
         let highlighter = Highlighter {
             controller: &self.highlights,
             ignores: &self.ignores,
@@ -1801,10 +1849,14 @@ mod tests {
         let mut state = ChatState::default();
         state.open("alice");
         state.open(WHISPERS_CHANNEL);
-        state.add_sent_whisper("me", "bob", "psst");
+        state.own_twitch_emotes = Arc::new([("Kappa".to_owned(), "25".to_owned())].into());
+        state.add_sent_whisper("me", "@Bob", "bob", "psst Kappa");
         let w = &state.whispers.messages[0];
-        assert_eq!(w.whisper_to.as_deref(), Some("bob"));
+        assert_eq!(w.whisper_to.as_deref(), Some("@Bob"));
         assert_eq!(w.display_name.as_ref(), "me");
+        assert_eq!(w.emotes.len(), 1, "own Twitch emote: {:?}", w.emotes);
+        assert_eq!((w.emotes[0].start, w.emotes[0].end), (5, 9));
+        assert!(state.whispers.chatters.contains("bob"));
         assert!(!w.highlighted && !w.show_in_mentions);
         assert_eq!(state.channel("alice").unwrap().messages.len(), 1);
         assert!(state.mentions.messages.is_empty());
@@ -1826,6 +1878,7 @@ mod tests {
         assert_eq!(w.text, "psst".into());
         assert_eq!(w.whisper_to.as_deref(), Some("me"));
         assert_eq!(state.last_user_that_whispered_me.as_deref(), Some("bob"));
+        assert!(state.whispers.chatters.contains("bob"), "addWhisperUser");
         assert!(w.highlighted, "the Whispers highlight");
         assert!(!w.show_in_mentions);
         assert_eq!(
