@@ -887,6 +887,7 @@ impl ChatView {
                     fonts,
                     width,
                     ppp,
+                    style: std::cell::Cell::new(0),
                 };
 
                 // Follow the channel, guessing heights for new messages.
@@ -1092,7 +1093,7 @@ impl ChatView {
                             vec2(size, size),
                         );
                         painter.image(
-                            img.frame_at(time),
+                            animation.frame(img),
                             icon,
                             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                             Color32::WHITE,
@@ -1969,6 +1970,9 @@ struct LayoutCtx<'a> {
     fonts: ChatFonts,
     width: f32,
     ppp: f32,
+    /// Technorino's markdown style for the text being laid out
+    /// ([`chatterino_core::markdown`] flags), 0 for none.
+    style: std::cell::Cell<u8>,
 }
 
 /// One element waiting for its line to finish.
@@ -2162,6 +2166,7 @@ impl LayoutCtx<'_> {
             | Word::Link(_)
             | Word::LinkSpan { .. }
             | Word::ChannelLink { .. }
+            | Word::Styled { .. }
             | Word::Emote { .. }
             | Word::Cheer(_) => {}
         }
@@ -2232,7 +2237,51 @@ impl LayoutCtx<'_> {
     }
 
     fn galley_in(&self, text: String, color: Color32, font: &FontId) -> Arc<Galley> {
-        self.ui.painter().layout_no_wrap(text, font.clone(), color)
+        use chatterino_core::markdown::{BOLD, CODE, ITALIC, STRIKE};
+        let style = self.style.get();
+        if style == 0 {
+            return self.ui.painter().layout_no_wrap(text, font.clone(), color);
+        }
+        let font_id = if style & CODE != 0 {
+            FontId::monospace(font.size)
+        } else if style & BOLD != 0 {
+            self.fonts.bold.clone()
+        } else {
+            font.clone()
+        };
+        let format = egui::TextFormat {
+            font_id,
+            color,
+            italics: style & ITALIC != 0,
+            strikethrough: if style & STRIKE != 0 {
+                egui::Stroke::new(1.0, color)
+            } else {
+                egui::Stroke::NONE
+            },
+            background: if style & CODE != 0 {
+                Color32::from_white_alpha(24)
+            } else {
+                Color32::TRANSPARENT
+            },
+            ..Default::default()
+        };
+        let job = egui::text::LayoutJob::single_section(text, format);
+        self.ui.painter().layout_job(job)
+    }
+
+    /// Plain words in a markdown style (Technorino's `markdownParsing`).
+    fn styled(&self, lines: &mut Lines, word: &Word, text: &str, color: Color32) {
+        let Word::Styled { style, .. } = word else {
+            return;
+        };
+        self.style.set(*style);
+        // Punctuation after the closing marker follows without a space.
+        let last_space = style & chatterino_core::markdown::NO_SPACE == 0;
+        let mut words = word.plain_words(text).peekable();
+        while let Some(text) = words.next() {
+            self.text(lines, text, color, words.peek().is_some() || last_space);
+        }
+        self.style.set(0);
     }
 
     fn text(&self, lines: &mut Lines, text: &str, color: Color32, trailing_space: bool) {
@@ -2389,6 +2438,9 @@ impl LayoutCtx<'_> {
                         }
                     }
                     Word::ChannelLink { .. } => self.channel_link(&mut lines, word, &msg.text),
+                    Word::Styled { .. } => {
+                        self.styled(&mut lines, word, &msg.text, colors.system);
+                    }
                     Word::Emote { .. } => {}
                     other => self.special_word(&mut lines, other),
                 }
@@ -2654,6 +2706,7 @@ impl LayoutCtx<'_> {
                     }
                 }
                 Word::ChannelLink { .. } => self.channel_link(lines, word, &msg.text),
+                Word::Styled { .. } => self.styled(lines, word, &msg.text, color),
                 Word::Mention { .. }
                 | Word::Button { .. }
                 | Word::LineBreak

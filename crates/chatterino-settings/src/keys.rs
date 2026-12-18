@@ -180,6 +180,9 @@ settings! {
     ANDROID_COLOR: String = "/misc/androidColor", "#3F25D300".to_owned();
     IOS_COLOR: String = "/misc/iosColor", "#3FFF69B4".to_owned();
     MOBILE_NEW_COLOR: String = "/misc/mobileNewColor", "#3F25D300".to_owned();
+    /// Technorino `markdownParsing`: bold, italic, strikethrough and code
+    /// in chat (experimental).
+    MARKDOWN_PARSING: bool = "/misc/markdownParsing", false;
     /// C++ `headerViewerCount`.
     HEADER_VIEWER_COUNT: bool = "/appearance/splitheader/showViewerCount", false;
     /// C++ `headerStreamTitle`.

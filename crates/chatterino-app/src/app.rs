@@ -2975,6 +2975,7 @@ impl ChatterinoApp {
         self.state.set_abnormal_nonces(
             s.get(&keys::CLIENT_DETECTION) && s.get(&keys::ABNORMAL_NONCE_DETECTION),
         );
+        self.state.set_markdown(s.get(&keys::MARKDOWN_PARSING));
         self.state.set_stack_bits(s.get(&keys::STACK_BITS));
         self.state
             .set_scrollback_limit(s.get(&keys::SCROLLBACK_SPLIT_LIMIT).max(1) as usize);
