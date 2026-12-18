@@ -57,9 +57,9 @@ On Linux, the sound backend needs the ALSA headers (`libasound2-dev`).
 | Path              | What it holds                                              |
 | ----------------- | ---------------------------------------------------------- |
 | `crates/`         | The Cargo workspace: app, core, Twitch, Helix, settings    |
-| `resources/`      | Images, sounds, themes, emoji and TLD data the app embeds  |
+| `resources/`      | Images, sounds, themes, emoji and TLD data for the app     |
 | `.CI/`            | Windows installer and portable zip packaging               |
-| `docs/rust-port/` | Screenshots used in `PARITY.md`                            |
+| `docs/rust-port/` | Screenshots of the port                                    |
 | `scripts/`        | Scripts that refresh the bundled emoji, TLD and badge data |
 | `PARITY.md`       | Feature inventory against the C++ app                      |
 | `RUST_ROADMAP.md` | How the port was planned and built                         |
