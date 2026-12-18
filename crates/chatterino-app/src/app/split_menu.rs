@@ -196,8 +196,7 @@ impl ChatterinoApp {
             }),
             mention_tab_highlights: self.settings.get(&keys::HIGHLIGHT_MENTIONS),
             logged_in: self.account.is_some(),
-            // The emote reload lands with the Technorino extras.
-            can_reload_emotes: false,
+            can_reload_emotes: true,
             multi_children: children,
             multi_active: active,
         };
@@ -255,8 +254,13 @@ impl ChatterinoApp {
             }
             MenuAction::FollowedChannels => self.followed_channels.show_window(),
             MenuAction::Reconnect => self.reconnect(),
-            // Waits for the shared emote reload (see `split_menu_entries`).
-            MenuAction::ReloadChannelEmotes => {}
+            // SplitHeader::reloadChannelEmotes
+            MenuAction::ReloadChannelEmotes => {
+                if let Some(name) = &twitch_name {
+                    self.emotes
+                        .reload_channel_emotes(name, std::time::Instant::now());
+                }
+            }
             MenuAction::ExplainMoving => {
                 self.tutorial = Some(Tutorial::new(
                     "Moving",

@@ -159,6 +159,11 @@ settings! {
     COLOR_USERNAMES: bool = "/appearance/messages/colorUsernames", true;
     /// C++ `findAllUsernames`.
     FIND_ALL_USERNAMES: bool = "/appearance/messages/findAllUsernames", false;
+    /// Technorino `channelLinks`: `#name` in chat opens that channel.
+    CHANNEL_LINKS: bool = "/appearance/messages/channelLinks", false;
+    /// Technorino `showTextInputPlaceholder`: the input box hint names the
+    /// account and channel.
+    SHOW_TEXT_INPUT_PLACEHOLDER: bool = "/appearance/showTextInputPlaceholder", true;
     /// C++ `headerViewerCount`.
     HEADER_VIEWER_COUNT: bool = "/appearance/splitheader/showViewerCount", false;
     /// C++ `headerStreamTitle`.

@@ -75,7 +75,7 @@ pub fn estimate_height(msg: &Message, width: f32, measure: &dyn TextMeasure) -> 
                     flow.add(measure.text_width(w), line);
                 }
             }
-            Word::LinkSpan { start, end } => {
+            Word::LinkSpan { start, end } | Word::ChannelLink { start, end } => {
                 let link = msg.text.get(*start as usize..*end as usize).unwrap_or("");
                 flow.add(measure.text_width(link), line)
             }
@@ -514,6 +514,21 @@ pub fn settle(
     }
 }
 
+/// Where the view should start so a message at `top` with `height` is in
+/// view (`ChannelView`'s reply navigation reveal), or `None` when it
+/// already is. A message above the view, or taller than it, goes to the
+/// top; one below goes to the bottom.
+pub fn reveal_start(top: f32, height: f32, start: f32, view_height: f32) -> Option<f32> {
+    let bottom = start + view_height;
+    if top < start || (height > view_height && top != start) {
+        Some(top)
+    } else if height <= view_height && top + height > bottom {
+        Some(top + height - view_height)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -707,5 +722,18 @@ mod tests {
         let h2 = estimate_height(&long, 300.0, &Mono);
         assert_eq!(h1, 10.0 + 2.0 * MARGIN_Y);
         assert!(h2 > 5.0 * h1, "{h2}");
+    }
+
+    #[test]
+    fn reveal_moves_the_least_needed() {
+        // In view: nothing.
+        assert_eq!(reveal_start(120.0, 20.0, 100.0, 200.0), None);
+        // Above: to the top.
+        assert_eq!(reveal_start(50.0, 20.0, 100.0, 200.0), Some(50.0));
+        // Below: to the bottom.
+        assert_eq!(reveal_start(290.0, 20.0, 100.0, 200.0), Some(110.0));
+        // Taller than the view: its top at the top.
+        assert_eq!(reveal_start(150.0, 300.0, 100.0, 200.0), Some(150.0));
+        assert_eq!(reveal_start(100.0, 300.0, 100.0, 200.0), None);
     }
 }
