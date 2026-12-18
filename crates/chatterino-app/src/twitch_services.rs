@@ -58,6 +58,24 @@ impl HistorySettings {
     }
 }
 
+/// What a finished command asks the app to do, besides `addSystemMessage`.
+pub enum CommandOutput {
+    /// A system message in the channel the command ran in.
+    System(String),
+    /// A whisper that Helix accepted (`appendWhisperMessageWordsLocally`).
+    SentWhisper {
+        sender: String,
+        target: String,
+        text: String,
+    },
+    /// `TwitchAccount::blockUser` / `unblockUser`'s local bookkeeping.
+    Blocked {
+        id: String,
+        login: String,
+        blocked: bool,
+    },
+}
+
 enum Update {
     Streams {
         batch: Vec<String>,
@@ -120,6 +138,16 @@ enum Update {
     SystemMessage {
         channel: String,
         text: String,
+    },
+    SentWhisper {
+        sender: String,
+        target: String,
+        text: String,
+    },
+    Blocked {
+        id: String,
+        login: String,
+        blocked: bool,
     },
 }
 
@@ -655,6 +683,39 @@ impl TwitchServices {
         });
     }
 
+    /// Like [`Self::spawn_command`] for a command with more to do than
+    /// show a message.
+    pub fn spawn_command_outputs<F>(&self, channel: String, work: F)
+    where
+        F: std::future::Future<Output = Vec<CommandOutput>> + Send + 'static,
+    {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        self.runtime.spawn(async move {
+            for output in work.await {
+                let update = match output {
+                    CommandOutput::System(text) => Update::SystemMessage {
+                        channel: channel.clone(),
+                        text,
+                    },
+                    CommandOutput::SentWhisper {
+                        sender,
+                        target,
+                        text,
+                    } => Update::SentWhisper {
+                        sender,
+                        target,
+                        text,
+                    },
+                    CommandOutput::Blocked { id, login, blocked } => {
+                        Update::Blocked { id, login, blocked }
+                    }
+                };
+                let _ = tx.send(update);
+            }
+            ctx.request_repaint();
+        });
+    }
+
     /// Runs timers and applies finished work. Call once per frame.
     pub fn poll(&mut self, state: &mut ChatState, moderation: &ModerationOptions) {
         self.refresh_eventsub(state);
@@ -783,6 +844,22 @@ impl TwitchServices {
                 if let Some(channel) = state.channel_mut(&channel) {
                     channel.push(chatterino_core::Message::system(&text));
                 }
+            }
+            Update::SentWhisper {
+                sender,
+                target,
+                text,
+            } => state.add_sent_whisper(&sender, &target, &text),
+            Update::Blocked { id, login, blocked } => {
+                let mut ignores = state.ignores().clone();
+                if blocked {
+                    ignores.blocked_user_ids.insert(id);
+                    ignores.blocked_user_logins.insert(login);
+                } else {
+                    ignores.blocked_user_ids.remove(&id);
+                    ignores.blocked_user_logins.remove(&login);
+                }
+                state.set_ignores(ignores);
             }
             Update::Blocks { for_user, blocks } => {
                 if for_user == self.user_id {
