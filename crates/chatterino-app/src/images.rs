@@ -154,8 +154,14 @@ struct Decoded {
 pub const PLATFORM_TWITCH_18: &str = "resource:badges/platform-twitch-18.webp";
 pub const PLATFORM_TWITCH_36: &str = "resource:badges/platform-twitch-36.webp";
 
+/// The ban and trash can moderation buttons (`Resources::buttons`).
+pub const BUTTON_BAN: &str = "resource:buttons/ban.png";
+pub const BUTTON_TRASH_CAN: &str = "resource:buttons/trashCan.png";
+
 fn builtin(url: &str) -> Option<&'static [u8]> {
     match url {
+        BUTTON_BAN => Some(include_bytes!("../../../resources/buttons/ban.png")),
+        BUTTON_TRASH_CAN => Some(include_bytes!("../../../resources/buttons/trashCan.png")),
         PLATFORM_TWITCH_18 => Some(include_bytes!(
             "../../../resources/badges/platform-twitch-18.webp"
         )),
@@ -310,6 +316,9 @@ impl ImageStore {
             let started = Instant::now();
             let fetched = match builtin(&url) {
                 Some(bytes) => Ok((bytes.to_vec(), Source::Disk)),
+                // A moderation button's own icon (`Image::fromUrl` with a
+                // `file://` URL): read from disk, not cached.
+                None if url.starts_with("file:") => read_local(&url).await,
                 None => cache.get(&client, &url).await,
             };
             let decoded = match fetched {
@@ -358,6 +367,24 @@ impl ImageStore {
             ctx.request_repaint();
         });
     }
+}
+
+/// The file a `file://` URL names.
+async fn read_local(url: &str) -> Result<(Vec<u8>, Source), chatterino_providers::FetchError> {
+    let path = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.to_file_path().ok())
+        .ok_or(chatterino_providers::FetchError::NotFound)?;
+    let read = {
+        let path = path.clone();
+        tokio::task::spawn_blocking(move || std::fs::read(path))
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)))
+    };
+    read.map(|bytes| (bytes, Source::Disk)).map_err(|err| {
+        tracing::warn!(path = %path.display(), %err, "could not read image");
+        chatterino_providers::FetchError::NotFound
+    })
 }
 
 /// Decodes PNG, JPEG, GIF and WebP, keeping every frame of animations.

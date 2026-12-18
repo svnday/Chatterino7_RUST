@@ -29,6 +29,7 @@ mod message;
 pub mod message_json;
 pub mod message_view;
 pub mod moderation;
+pub mod moderation_actions;
 pub mod multi_channel;
 pub mod notebook;
 pub mod notifications;
