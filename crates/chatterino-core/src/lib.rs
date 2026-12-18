@@ -43,6 +43,7 @@ pub mod tab_history;
 pub mod theme;
 pub mod threads;
 pub mod user_data;
+pub mod usernotice;
 pub mod words;
 
 use std::collections::VecDeque;
@@ -58,7 +59,7 @@ use highlights::{
 };
 use ignores::{IgnoreParams, IgnoreSettings};
 
-pub use message::{Message, MessageKind, Rgb};
+pub use message::{Header, HeaderKind, Message, MessageKind, Rgb};
 pub use words::{Button, EmoteSets, Layers, Mention, Word, WordAction};
 
 /// The sequence number of a channel's first live message.
@@ -125,6 +126,17 @@ pub struct HighlightAlert {
 }
 
 /// `MessageBuilder::parseMessageTags`: message flags from the `msg-id` tag.
+/// A notice's system line: its text, the users named in it, and what
+/// the highlight checks see.
+struct NoticeLine<'a> {
+    text: &'a str,
+    users: &'a [usernotice::User<'a>],
+    highlight_text: &'a str,
+    sender: Option<&'a str>,
+    /// Whether it may highlight the tab (no `DoNotTriggerNotification`).
+    notify: bool,
+}
+
 pub fn traits_from_msg_id(msg_id: &str, announcement_color: Option<&str>) -> MessageTraits {
     let mut t = MessageTraits::default();
     match msg_id {
@@ -610,6 +622,245 @@ impl Channel {
         self.apply_highlighted(event, &highlighter, &mut Vec::new())
     }
 
+    /// The color a notice shows a user's name in
+    /// (`twitch::getUserColor`): a color seen in chat, then the tag's.
+    fn notice_user_color(&self, login: &str, tag_color: Option<&str>) -> Option<Rgb> {
+        self.user_colors
+            .get(&login.to_lowercase())
+            .copied()
+            .or_else(|| {
+                let c = chatterino_twitch::Color::parse_hex(tag_color?)?;
+                Some(color::normalize([c.r, c.g, c.b], color::light_theme()))
+            })
+    }
+
+    /// `IrcMessageHandler::parseUserNoticeMessageInto`.
+    fn add_user_notice(
+        &mut self,
+        n: &chatterino_twitch::UserNotice,
+        highlighter: &Highlighter<'_>,
+        alerts: &mut Vec<HighlightAlert>,
+    ) -> bool {
+        let raw = &n.raw;
+        let tags = &raw.tags;
+        let (msg_type, mirrored) = usernotice::message_type(raw);
+        if mirrored && msg_type != "announcement" {
+            // Avoid confusing broadcasters with payments to other channels.
+            return false;
+        }
+        let content = n.message.as_ref().map_or("", |m| &*m.text);
+        if highlighter.ignores.is_ignored(&IgnoreParams {
+            message: content,
+            user_id: tags.get("user-id").unwrap_or_default(),
+            is_mod: self.is_mod,
+            is_broadcaster: self.is_broadcaster(),
+            ..IgnoreParams::default()
+        }) {
+            return false;
+        }
+        let traits = traits_from_msg_id(msg_type, tags.get("msg-param-color"));
+        let login = tags.get("login").unwrap_or_default();
+        let user_color = self.notice_user_color(login, tags.get("color"));
+
+        if msg_type == "subgift" {
+            // Two users: the gifter and the recipient.
+            let text = usernotice::subgift_text(raw);
+            let gifter_name = match tags.get("display-name") {
+                Some(n) if !n.is_empty() => n,
+                _ => login,
+            };
+            let recipient_login = match tags.get("msg-param-recipient-user-name") {
+                Some(n) if !n.is_empty() => n,
+                _ => tags.get("msg-param-recipient-name").unwrap_or_default(),
+            };
+            let recipient_name = match tags.get("msg-param-recipient-display-name") {
+                Some(n) if !n.is_empty() => n,
+                _ => recipient_login,
+            };
+            let recipient_color = self.notice_user_color(recipient_login, None);
+            let users = [
+                usernotice::User {
+                    display_name: gifter_name,
+                    login,
+                    color: user_color,
+                    bang: false,
+                },
+                usernotice::User {
+                    display_name: recipient_name,
+                    login: recipient_login,
+                    color: recipient_color,
+                    bang: true,
+                },
+            ];
+            // makeSubgiftMessage: highlights see no text and no sender.
+            let line = NoticeLine {
+                text: &text,
+                users: &users,
+                highlight_text: "",
+                sender: None,
+                notify: true,
+            };
+            self.push_notice_line(&line, traits, highlighter, alerts, n);
+            return true;
+        }
+
+        let has_content = !content.is_empty();
+        let header_kind = match msg_type {
+            "announcement" => Some(HeaderKind::Announcement),
+            "sub" | "resub" => Some(HeaderKind::Subscription),
+            "viewermilestone" => Some(HeaderKind::WatchStreak),
+            _ => None,
+        };
+        let name = usernotice::display_name(raw, msg_type);
+        let sender_name = match tags.get("display-name") {
+            Some(n) if !n.is_empty() => n,
+            _ => login,
+        };
+        let sender = [usernotice::User {
+            display_name: sender_name,
+            login,
+            color: user_color,
+            bang: false,
+        }];
+
+        // Sub, resub and watch streak notices are one message: the header
+        // over the user's text, or just a system line without any.
+        if matches!(
+            header_kind,
+            Some(HeaderKind::Subscription | HeaderKind::WatchStreak)
+        ) {
+            let text = if msg_type == "viewermilestone" {
+                tags.get("system-msg").map(str::to_owned)
+            } else {
+                usernotice::sub_text(raw, msg_type)
+            };
+            match (has_content, &n.message, header_kind, text) {
+                (true, Some(m), Some(kind), text) => {
+                    // Without `system-msg`, a sub has no header and a watch
+                    // streak an empty one (`getOrEmpty`).
+                    let header = match (kind, text) {
+                        (_, Some(text)) => Some(Header {
+                            kind,
+                            words: usernotice::words_with_users(&text, &sender),
+                        }),
+                        (HeaderKind::WatchStreak, None) => Some(Header {
+                            kind,
+                            words: Vec::new(),
+                        }),
+                        _ => None,
+                    };
+                    self.push_notice_chat(m, header, traits, highlighter, alerts);
+                }
+                (false, _, _, Some(text)) => {
+                    // makeIrcMessage with no content: the sender is kept
+                    // and highlights see empty text.
+                    let line = NoticeLine {
+                        text: &text,
+                        users: &sender,
+                        highlight_text: "",
+                        sender: Some(login),
+                        notify: true,
+                    };
+                    self.push_notice_line(&line, traits, highlighter, alerts, n);
+                }
+                _ => return false,
+            }
+            return true;
+        }
+
+        // The user's own text comes before Twitch's line about it.
+        if usernotice::is_special(msg_type)
+            && has_content
+            && let Some(m) = &n.message
+        {
+            let header = (header_kind == Some(HeaderKind::Announcement)).then(|| Header {
+                kind: HeaderKind::Announcement,
+                words: vec![Word::text("Announcement")],
+            });
+            self.push_notice_chat(m, header, traits, highlighter, alerts);
+        }
+        if let Some(text) = usernotice::system_text(raw, msg_type, &name, login) {
+            let users = [usernotice::User {
+                display_name: &name,
+                login,
+                color: user_color,
+                bang: false,
+            }];
+            // makeSystemMessageWithUser: no sender for highlights.
+            let line = NoticeLine {
+                text: &text,
+                users: &users,
+                highlight_text: &text,
+                sender: None,
+                notify: false,
+            };
+            self.push_notice_line(&line, traits, highlighter, alerts, n);
+        }
+        true
+    }
+
+    /// A system line for a notice (`makeSystemMessageWithUser`).
+    fn push_notice_line(
+        &mut self,
+        line: &NoticeLine<'_>,
+        traits: MessageTraits,
+        highlighter: &Highlighter<'_>,
+        alerts: &mut Vec<HighlightAlert>,
+        n: &chatterino_twitch::UserNotice,
+    ) {
+        let mut msg = Message::system(line.text);
+        // makeSubgiftMessage and the sub builders notify;
+        // makeSystemMessageWithUser doesn't.
+        msg.no_notification = !line.notify;
+        msg.words = usernotice::words_with_users(line.text, line.users);
+        msg.channel = self.name.clone().into();
+        msg.sender_login = line.sender.filter(|s| !s.is_empty()).map(intern::str);
+        if msg.sender_login.is_some() {
+            msg.user_id = n.raw.tags.get("user-id").map(intern::str);
+        }
+        let mut sys_alerts = Vec::new();
+        highlighter.apply(
+            &mut msg,
+            line.highlight_text,
+            traits,
+            self.live.status.live,
+            &mut sys_alerts,
+        );
+        // `historical` messages don't play sounds.
+        if !n.raw.tags.contains("historical") {
+            alerts.extend(sys_alerts);
+        }
+        self.push(msg);
+    }
+
+    /// A chat message that came with a notice, with its header if any.
+    fn push_notice_chat(
+        &mut self,
+        m: &ChatMessage,
+        header: Option<Header>,
+        traits: MessageTraits,
+        highlighter: &Highlighter<'_>,
+        alerts: &mut Vec<HighlightAlert>,
+    ) {
+        let m = &process_ignores(highlighter.ignores, m);
+        let mut msg = self.build_chat(m);
+        msg.external_badges = self.external_badges(&msg).into();
+        msg.header = header.map(Box::new);
+        let mut traits = traits;
+        traits.first_message = m.first_message;
+        let mut own_alerts = Vec::new();
+        highlighter.apply(
+            &mut msg,
+            &m.text,
+            traits,
+            self.live.status.live,
+            &mut own_alerts,
+        );
+        self.apply_similarity(&mut msg, highlighter, &mut own_alerts);
+        alerts.append(&mut own_alerts);
+        self.push(msg);
+    }
+
     /// `Channel::applySimilarityFilters` and the check before
     /// `triggerHighlights`: flags `msg` when it is like a recent message,
     /// and drops its alerts unless similar messages may trigger them.
@@ -672,58 +923,8 @@ impl Channel {
                 self.chatters.add_recent_chatter(&m.display_name);
             }
             TwitchEvent::UserNotice(n) if n.channel == self.name => {
-                // parseUserNoticeMessageInto: the text and sender are
-                // checked before anything is shown.
-                if highlighter.ignores.is_ignored(&IgnoreParams {
-                    message: n.message.as_ref().map_or("", |m| &*m.text),
-                    user_id: n.raw.tags.get("user-id").unwrap_or_default(),
-                    is_mod: self.is_mod,
-                    is_broadcaster: self.is_broadcaster(),
-                    ..IgnoreParams::default()
-                }) {
+                if !self.add_user_notice(n, highlighter, alerts) {
                     return false;
-                }
-                let traits = traits_from_msg_id(&n.kind, n.raw.tags.get("msg-param-color"));
-                if !n.system_message.is_empty() {
-                    // makeSystemMessageWithUser: highlights run on the system text.
-                    let mut msg = Message::system(&n.system_message);
-                    // makeSubgiftMessage and the sub/resub builders notify;
-                    // makeSystemMessageWithUser (everything else) doesn't.
-                    msg.no_notification = !matches!(&*n.kind, "sub" | "resub" | "subgift");
-                    msg.channel = self.name.clone().into();
-                    msg.sender_login = n.raw.tags.get("login").map(intern::str);
-                    let mut sys_alerts = Vec::new();
-                    highlighter.apply(
-                        &mut msg,
-                        &n.system_message,
-                        traits,
-                        self.live.status.live,
-                        &mut sys_alerts,
-                    );
-                    msg.sender_login = None;
-                    // `historical` messages don't play sounds.
-                    if !n.raw.tags.contains("historical") {
-                        alerts.extend(sys_alerts);
-                    }
-                    self.push(msg);
-                }
-                if let Some(m) = &n.message {
-                    let m = &process_ignores(highlighter.ignores, m);
-                    let mut msg = self.build_chat(m);
-                    msg.external_badges = self.external_badges(&msg).into();
-                    let mut traits = traits;
-                    traits.first_message = m.first_message;
-                    let mut own_alerts = Vec::new();
-                    highlighter.apply(
-                        &mut msg,
-                        &m.text,
-                        traits,
-                        self.live.status.live,
-                        &mut own_alerts,
-                    );
-                    self.apply_similarity(&mut msg, highlighter, &mut own_alerts);
-                    alerts.append(&mut own_alerts);
-                    self.push(msg);
                 }
             }
             TwitchEvent::Notice {
@@ -1426,20 +1627,85 @@ mod tests {
         assert!(channel.messages.is_empty());
     }
 
-    #[test]
-    fn user_notices_show_system_text_and_message() {
+    fn notice_channel(lines: &[&str]) -> ChatState {
         let mut state = ChatState::default();
         state.open("chan");
-        state.apply(&ClientEvent::Event(event(
-            "@msg-id=resub;system-msg=bob\\ssubscribed :tmi.twitch.tv USERNOTICE #chan :hype",
-        )));
+        for l in lines {
+            state.apply(&ClientEvent::Event(event(l)));
+        }
+        state
+    }
+
+    #[test]
+    fn resub_with_text_is_one_message_with_a_header() {
+        let state = notice_channel(&[
+            "@msg-id=resub;system-msg=bob\\ssubscribed;display-name=bob;login=bob :tmi.twitch.tv USERNOTICE #chan :hype",
+        ]);
         let channel = state.channel("chan").unwrap();
-        assert_eq!(channel.messages[0].kind, MessageKind::System);
-        assert_eq!(channel.messages[1].text, "hype".into());
-        // The Subscriptions highlight colors both.
+        assert_eq!(channel.messages.len(), 1);
+        let m = &channel.messages[0];
+        assert_eq!(m.kind, MessageKind::Chat);
+        assert_eq!(m.text, "hype".into());
+        let header = m.header.as_ref().unwrap();
+        assert_eq!(header.kind, HeaderKind::Subscription);
+        assert!(matches!(&header.words[0], Word::Mention(b) if b.login == "bob"));
+        // The Subscriptions highlight colors it.
         let purple = Some(highlights::Rgba::new(196, 102, 255, 100));
-        assert!(channel.messages.iter().all(|m| m.highlight_color == purple));
+        assert_eq!(m.highlight_color, purple);
         assert!(state.mentions.messages.is_empty());
+    }
+
+    #[test]
+    fn sub_without_text_is_a_system_line() {
+        let state = notice_channel(&[
+            "@msg-id=sub;system-msg=bob\\ssubscribed;display-name=bob;login=bob :tmi.twitch.tv USERNOTICE #chan",
+        ]);
+        let channel = state.channel("chan").unwrap();
+        assert_eq!(channel.messages.len(), 1);
+        assert_eq!(channel.messages[0].kind, MessageKind::System);
+        assert!(channel.messages[0].header.is_none());
+    }
+
+    #[test]
+    fn sub_without_system_text_keeps_the_message() {
+        let state = notice_channel(&[
+            "@msg-id=resub;display-name=bob;login=bob :tmi.twitch.tv USERNOTICE #chan :hype",
+        ]);
+        let m = &state.channel("chan").unwrap().messages[0];
+        assert_eq!(m.text, "hype".into());
+        assert!(m.header.is_none());
+    }
+
+    #[test]
+    fn announcements_have_a_header_and_no_system_line() {
+        let state = notice_channel(&[
+            "@msg-id=announcement;msg-param-color=BLUE;system-msg=;display-name=Mod;login=mod :tmi.twitch.tv USERNOTICE #chan :Stream soon",
+        ]);
+        let channel = state.channel("chan").unwrap();
+        assert_eq!(channel.messages.len(), 1);
+        let m = &channel.messages[0];
+        assert_eq!(m.header.as_ref().unwrap().kind, HeaderKind::Announcement);
+        assert!(m.traits.announcement);
+    }
+
+    #[test]
+    fn gifts_raids_and_shared_chat() {
+        let state = notice_channel(&[
+            "@msg-id=subgift;system-msg=Al\\sgifted\\sa\\sTier\\s1\\ssub\\sto\\sBo!;display-name=Al;login=al;msg-param-recipient-display-name=Bo;msg-param-recipient-user-name=bo :tmi.twitch.tv USERNOTICE #chan",
+            "@msg-id=raid;system-msg=5\\sraiders\\sfrom\\sRaider\\shave\\sjoined!;login=raider;msg-param-displayName=Raider :tmi.twitch.tv USERNOTICE #chan",
+            "@msg-id=sharedchatnotice;source-msg-id=sub;system-msg=x;login=z :tmi.twitch.tv USERNOTICE #chan",
+        ]);
+        let channel = state.channel("chan").unwrap();
+        // The notice mirrored from another channel is dropped.
+        assert_eq!(channel.messages.len(), 2);
+        let gift = &channel.messages[0].words;
+        assert!(matches!(&gift[0], Word::Mention(m) if m.login == "al"));
+        assert!(
+            gift.iter()
+                .any(|w| matches!(w, Word::Mention(m) if m.login == "bo"))
+        );
+        let raid = &channel.messages[1].words;
+        assert!(matches!(&raid[3], Word::Mention(m) if m.login == "raider"));
     }
 
     #[test]

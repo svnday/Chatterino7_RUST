@@ -29,7 +29,9 @@ use eframe::egui::{self, Align2, FontId, Sense, vec2};
 use tokio::runtime::Handle;
 
 use crate::accounts::{self, Account};
-use crate::chat_view::{BadgeOptions, ChatAction, ChatView, ReplyViewOptions, theme_color as rgba};
+use crate::chat_view::{
+    BadgeOptions, ChatAction, ChatView, HeaderOptions, ReplyViewOptions, theme_color as rgba,
+};
 use crate::crash::LastRunCrashDialog;
 use crate::emotes::EmoteLoader;
 use crate::fonts::{self, FontSettings};
@@ -3097,6 +3099,16 @@ impl eframe::App for ChatterinoApp {
             .set_fade_history(self.chat_view.fade_history);
         self.chat_view
             .set_reply_options(reply_view_options(&self.settings));
+        let header_options = HeaderOptions {
+            announcement: self.settings.get(&keys::SHOW_ANNOUNCEMENT_HEADER),
+            subscription: self.settings.get(&keys::SHOW_SUBSCRIPTION_HEADER),
+            watch_streak: self.settings.get(&keys::SHOW_WATCH_STREAK_HEADER),
+            timestamps: self.settings.get(&keys::SHOW_HEADER_TIMESTAMPS),
+        };
+        self.chat_view.set_header_options(header_options);
+        self.search_popups.set_header_options(header_options);
+        self.thread_popups.set_header_options(header_options);
+        self.user_cards.set_header_options(header_options);
         let badge_options = badge_options(&self.settings);
         self.chat_view.set_badge_options(badge_options);
         self.search_popups.set_badge_options(badge_options);
