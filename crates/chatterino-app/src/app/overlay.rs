@@ -11,7 +11,7 @@
 //! `WindowManager::toggleAllOverlayInertia`; the rules are in
 //! `chatterino_core::overlay`.
 
-use chatterino_core::layout::SplitId;
+use chatterino_core::layout::{Split, SplitId};
 use chatterino_core::overlay::{self as rules, Hit, InertiaTarget};
 use chatterino_settings::hotkeys::Category;
 use chatterino_settings::keys;
@@ -29,7 +29,9 @@ const SHORT_INTERACTION: f64 = 0.75;
 /// An open overlay window; at most one per split (`Split::overlayWindow_`).
 pub(super) struct Overlay {
     split: SplitId,
-    /// The split's channel and filters, kept when the split closes.
+    /// The split as it was last seen: its channel (or channels) and
+    /// filters stay after the split closes.
+    last_split: Split,
     channel: String,
     filters: Vec<String>,
     view: ChatView,
@@ -48,6 +50,15 @@ pub(super) struct Overlays {
     welcome: Option<(String, DialogWindow)>,
 }
 
+impl Overlays {
+    /// The splits the overlays show, as last seen, so their channels stay
+    /// joined (and merged) after the split closes, like the C++ overlay
+    /// keeps its channel.
+    pub(super) fn splits(&self) -> impl Iterator<Item = &Split> {
+        self.open.iter().map(|o| &o.last_split)
+    }
+}
+
 impl ChatterinoApp {
     /// `Split::showOverlayWindow`: opens the split's overlay, or brings it
     /// to the front.
@@ -62,12 +73,14 @@ impl ChatterinoApp {
         let Some(found) = self.find_split(split) else {
             return;
         };
+        let last_split = found.clone();
         let channel = split_channel_name(found).unwrap_or_default();
         let filters = found.filters.clone();
         let mut view = ChatView::overlay(&self.theme);
         view.follow(&self.chat_view);
         self.overlays.open.push(Overlay {
             split,
+            last_split,
             channel,
             filters,
             view,
@@ -98,7 +111,7 @@ impl ChatterinoApp {
         });
         self.overlays.welcome = Some((
             rules::welcome_text(&shortcut),
-            DialogWindow::at_cursor(&self.ctx, egui::vec2(200.0, 100.0)),
+            DialogWindow::at_cursor(&self.ctx, egui::vec2(200.0, 100.0)).on_top(),
         ));
     }
 
@@ -128,8 +141,9 @@ impl ChatterinoApp {
 
     /// Draws every overlay window and the first-activation message.
     pub(super) fn overlays_ui(&mut self, ctx: &egui::Context) {
-        self.welcome_ui(ctx);
         if self.overlays.open.is_empty() {
+            // The message box goes over the overlay.
+            self.welcome_ui(ctx);
             return;
         }
         let mut overlays = std::mem::take(&mut self.overlays.open);
@@ -145,6 +159,7 @@ impl ChatterinoApp {
         if toggle_all {
             self.toggle_all_overlay_inertia();
         }
+        self.welcome_ui(ctx);
     }
 
     /// The message box `triggerFirstActivation` opens.
@@ -188,6 +203,7 @@ impl ChatterinoApp {
                 overlay.channel = name;
             }
             overlay.filters.clone_from(&split.filters);
+            overlay.last_split = split.clone();
         }
         overlay.view.set_overlay_theme(&self.theme);
         overlay.view.follow(&self.chat_view);
@@ -255,7 +271,22 @@ impl ChatterinoApp {
                         i.pointer.delta() != egui::Vec2::ZERO,
                         i.pointer.primary_pressed(),
                         i.pointer.hover_pos(),
-                        i.zoom_delta(),
+                        // OverlayWindow::wheelEvent: each vertical Ctrl+wheel
+                        // event is one zoom step.
+                        i.events
+                            .iter()
+                            .map(|e| match e {
+                                egui::Event::MouseWheel {
+                                    delta, modifiers, ..
+                                } if (modifiers.ctrl || i.modifiers.ctrl)
+                                    && delta.x == 0.0
+                                    && delta.y != 0.0 =>
+                                {
+                                    delta.y.signum()
+                                }
+                                _ => 0.0,
+                            })
+                            .sum::<f32>(),
                         i.viewport().close_requested(),
                         i.viewport().focused == Some(true),
                     )
@@ -342,6 +373,9 @@ impl ChatterinoApp {
 
             // OverlayInteraction: the outline and close button while the
             // mouse moves over it.
+            // The close button shows only if it did before this press
+            // (handleNCHITTEST checks closeButton->isVisible()).
+            let close_visible = !overlay.inert && now - overlay.last_move < SHORT_INTERACTION;
             if has_pointer && (moved || pressed) {
                 overlay.last_move = now;
             }
@@ -393,7 +427,7 @@ impl ChatterinoApp {
             {
                 let local = pos - rect.min;
                 let hit =
-                    rules::hit_test(local.x, local.y, rect.width(), rect.height(), interacting);
+                    rules::hit_test(local.x, local.y, rect.width(), rect.height(), close_visible);
                 ctx.set_cursor_icon(cursor_for(hit));
                 if pressed {
                     match hit {
@@ -411,9 +445,8 @@ impl ChatterinoApp {
             }
 
             // Ctrl+wheel and the zoom hotkeys change the overlay zoom.
-            if has_pointer && zoom != 1.0 {
-                let step = if zoom > 1.0 { 0.1 } else { -0.1 };
-                new_scale = Some(scale + step);
+            if zoom != 0.0 {
+                new_scale = Some(scale + 0.1 * zoom);
             }
             if focused {
                 if let Some(zoom) = crate::fonts::zoom_hotkeys(&ctx, scale) {
@@ -530,7 +563,7 @@ impl Shadow {
             let d = self.radius / 4.0;
             let mut copies = vec![(egui::Vec2::ZERO, 0.6)];
             for (x, y) in [(-d, -d), (d, -d), (-d, d), (d, d)] {
-                copies.push((egui::vec2(x, y), 0.25));
+                copies.push((egui::vec2(x, y), 0.1));
             }
             copies
         };

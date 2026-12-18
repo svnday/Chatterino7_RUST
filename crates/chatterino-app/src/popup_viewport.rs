@@ -28,6 +28,10 @@ pub struct DialogWindow {
     place: Option<egui::Pos2>,
     /// It had the focus: losing it now is a focus-out.
     focused: bool,
+    /// Always on top, whatever the setting says.
+    on_top: bool,
+    /// Asks for the focus once it is shown.
+    raise: bool,
 }
 
 impl DialogWindow {
@@ -41,7 +45,7 @@ impl DialogWindow {
                 Self {
                     position: Some(position),
                     place: Some((position.to_vec2() * scale).to_pos2()),
-                    focused: false,
+                    ..Self::default()
                 }
             }
             None => Self::default(),
@@ -50,6 +54,14 @@ impl DialogWindow {
 }
 
 impl DialogWindow {
+    /// Keeps the window above always-on-top windows (a message box over
+    /// the overlay) and gives it the focus when it shows.
+    pub fn on_top(mut self) -> Self {
+        self.on_top = true;
+        self.raise = true;
+        self
+    }
+
     /// Where to ask for the window when building it.
     pub fn builder_position(&self) -> Option<egui::Pos2> {
         self.position
@@ -112,7 +124,7 @@ pub fn show(
         .with_min_inner_size(min_size)
         .with_app_id("chatterino")
         .with_icon(crate::window_icon())
-        .with_window_level(if top_most {
+        .with_window_level(if top_most || state.on_top {
             egui::WindowLevel::AlwaysOnTop
         } else {
             egui::WindowLevel::Normal
@@ -137,6 +149,9 @@ pub fn show(
             )
         });
         state.place(ui.ctx());
+        if std::mem::take(&mut state.raise) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
         let focus_lost = state.focused && focused == Some(false);
         if let Some(focused) = focused {
             state.focused = focused;

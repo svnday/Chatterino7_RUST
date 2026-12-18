@@ -159,7 +159,12 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
                         (wgpu::DeviceType::VirtualGpu | wgpu::DeviceType::Other, _) => 2,
                         (wgpu::DeviceType::Cpu, _) => 3,
                     };
-                    (info.backend != wgpu::Backend::Dx12, gpu)
+                    // Never software rendering when a GPU works.
+                    (
+                        info.device_type == wgpu::DeviceType::Cpu,
+                        info.backend != wgpu::Backend::Dx12,
+                        gpu,
+                    )
                 };
                 adapters
                     .iter()

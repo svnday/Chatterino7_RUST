@@ -1348,6 +1348,8 @@ impl ChatterinoApp {
             .flat_map(|w| &w.tabs)
             .flat_map(|t| t.splits.splits())
             .chain(self.split_drag.as_ref().map(|d| &d.split))
+            // An overlay keeps its channel after its split closes.
+            .chain(self.overlays.splits())
             .flat_map(|s| {
                 // A multi-channel split joins each of its channels.
                 let multi = s.multi.iter().filter(|_| s.kind == "multi");
@@ -2048,6 +2050,7 @@ impl ChatterinoApp {
             .iter()
             .flat_map(|w| &w.tabs)
             .flat_map(|t| t.splits.splits())
+            .chain(self.overlays.splits())
             .filter(|s| s.kind == "multi")
             .filter_map(|s| Some((s.id, s.multi.clone()?)))
             .collect();
