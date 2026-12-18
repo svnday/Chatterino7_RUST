@@ -4,9 +4,11 @@
 //! [`chatterino_session::accounts`].
 
 use chatterino_session::accounts;
+use std::time::{Duration, Instant};
+
 use gpui::{
-    ClipboardItem, Context, Div, Entity, Focusable, MouseButton, SharedString, Subscription,
-    Window, div, prelude::*, px, rgb, rgba,
+    ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton,
+    SharedString, Subscription, Window, div, prelude::*, px, rgb, rgba,
 };
 
 use super::ChatWindow;
@@ -33,8 +35,10 @@ pub(super) struct Login {
     fields: [Entity<ChatInput>; 4],
     /// A field should take the keys at the next draw.
     focus: Option<usize>,
-    /// Take the keys from the split's input at the next draw.
-    blur: bool,
+    /// The dialog itself takes the keys (Escape) when no field does.
+    panel_focus: FocusHandle,
+    /// Give the keys to the dialog at the next draw.
+    focus_panel: bool,
     _events: Vec<Subscription>,
 }
 
@@ -92,7 +96,8 @@ impl ChatWindow {
             error,
             fields,
             focus: None,
-            blur: true,
+            panel_focus: cx.focus_handle(),
+            focus_panel: true,
             _events: events,
         });
         cx.notify();
@@ -101,6 +106,7 @@ impl ChatWindow {
     pub(super) fn close_login(&mut self, cx: &mut Context<Self>) {
         if self.login.take().is_some() {
             self.focus_input = true;
+            self.focus_prompt = self.prompt.is_some();
             cx.notify();
         }
     }
@@ -110,8 +116,8 @@ impl ChatWindow {
         let Some(login) = &mut self.login else {
             return false;
         };
-        if std::mem::take(&mut login.blur) {
-            window.blur(cx);
+        if std::mem::take(&mut login.focus_panel) {
+            window.focus(&login.panel_focus, cx);
         }
         if let Some(i) = login.focus.take() {
             window.focus(&login.fields[i].focus_handle(cx), cx);
@@ -122,8 +128,14 @@ impl ChatWindow {
     /// Follows `/accounts/current`: picking an account in the popup,
     /// logging in or removing the current account changes it.
     pub(super) fn follow_current_account(&mut self) {
+        self.follow_account(false);
+    }
+
+    /// `force`: switch even when the name is the same, as after logging
+    /// in again as the current account with a new token.
+    fn follow_account(&mut self, force: bool) {
         let current = accounts::current_username(&self.session.settings);
-        if current == self.current_username {
+        if current == self.current_username && !force {
             return;
         }
         self.current_username = current;
@@ -180,7 +192,7 @@ impl ChatWindow {
 
     fn logged_in(&mut self, cx: &mut Context<Self>) {
         self.close_login(cx);
-        self.follow_current_account();
+        self.follow_account(true);
     }
 
     fn set_login_error(&mut self, error: String, cx: &mut Context<Self>) {
@@ -215,6 +227,12 @@ impl ChatWindow {
                     && this.session.account.is_none()
                 {
                     this.open_login(None, cx);
+                } else if this
+                    .account_popup_closed
+                    .is_some_and(|at| at.elapsed() < Duration::from_millis(500))
+                {
+                    // This click already closed the popup (`FocusOutAction`).
+                    this.account_popup_closed = None;
                 } else {
                     this.account_popup = !this.account_popup;
                     cx.notify();
@@ -289,7 +307,12 @@ impl ChatWindow {
             .text_color(theme_color(splits.header.text))
             // Clicks on the popup don't close it.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(list);
+            .child(list)
+            .child(div().h(px(1.0)).bg(theme_color(splits.header.border)))
+            .child(
+                row("account-add".into(), "Add account".to_owned(), false)
+                    .on_click(cx.listener(|this, _, _, cx| this.open_login(None, cx))),
+            );
         Some(
             div()
                 .absolute()
@@ -299,6 +322,7 @@ impl ChatWindow {
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
                         this.account_popup = false;
+                        this.account_popup_closed = Some(Instant::now());
                         cx.notify();
                     }),
                 )
@@ -350,6 +374,8 @@ impl ChatWindow {
                         login.tab = which;
                         if which == LoginTab::Advanced {
                             login.focus = Some(USERNAME);
+                        } else {
+                            login.focus_panel = true;
                         }
                         cx.notify();
                     }
@@ -427,6 +453,12 @@ impl ChatWindow {
             }
         };
         let panel = div()
+            .track_focus(&login.panel_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.close_login(cx);
+                }
+            }))
             .w(px(360.0))
             .max_w_full()
             .flex()

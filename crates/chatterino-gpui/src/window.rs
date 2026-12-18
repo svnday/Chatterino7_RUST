@@ -130,6 +130,8 @@ pub struct ChatWindow {
     login: Option<login::Login>,
     /// The account switcher under the account button is open.
     account_popup: bool,
+    /// When a click outside last closed the account switcher.
+    account_popup_closed: Option<std::time::Instant>,
     /// `/accounts/current` as last followed.
     current_username: String,
     images: Images,
@@ -192,6 +194,7 @@ impl ChatWindow {
             login_warned: false,
             login: None,
             account_popup: false,
+            account_popup_closed: None,
             current_username: String::new(),
             images,
             inputs: HashMap::new(),
