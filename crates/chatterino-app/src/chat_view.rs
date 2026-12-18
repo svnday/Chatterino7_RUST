@@ -2895,7 +2895,10 @@ impl LayoutCtx<'_> {
             let item = Item::Image {
                 rect: Rect::NOTHING,
                 layers: vec![(url, size)],
-                tooltip: vec![(large, badge_tooltip(&image.title, badge, msg))],
+                tooltip: vec![(
+                    large,
+                    chatterino_session::badge_tooltip(&image.title, badge, msg),
+                )],
                 dim,
                 background: None,
                 menu: vec![ImageMenu::new(None, "badge", &image.images, None)],
@@ -3415,29 +3418,6 @@ mod paint {
 }
 
 /// `appendBadges`: sub badges add the months (and tier) to the tooltip.
-fn badge_tooltip(title: &str, badge: &chatterino_twitch::Badge, msg: &Message) -> String {
-    if badge.name == "bits" {
-        return format!("Twitch cheer {}", badge.version);
-    }
-    if badge.name == "subscriber"
-        && let Some(info) = msg.badge_info.iter().find(|b| b.name == badge.name)
-    {
-        // A 4-digit version is tier then months, e.g. 3054 = tier 3.
-        let tier = if badge.version.len() > 3 {
-            badge.version.chars().next().unwrap_or('1')
-        } else {
-            '1'
-        };
-        let tier = if tier == '1' {
-            String::new()
-        } else {
-            format!("Tier {tier}, ")
-        };
-        return format!("{title} ({tier}{} months)", info.version);
-    }
-    title.to_owned()
-}
-
 fn rgb([r, g, b]: Rgb) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
@@ -3577,24 +3557,24 @@ mod tests {
             version: version.into(),
         };
         assert_eq!(
-            badge_tooltip("Subscriber", &badge("12"), &msg),
+            chatterino_session::badge_tooltip("Subscriber", &badge("12"), &msg),
             "Subscriber (14 months)"
         );
         assert_eq!(
-            badge_tooltip("Subscriber", &badge("3012"), &msg),
+            chatterino_session::badge_tooltip("Subscriber", &badge("3012"), &msg),
             "Subscriber (Tier 3, 14 months)"
         );
         let vip = Badge {
             name: "vip".into(),
             version: "1".into(),
         };
-        assert_eq!(badge_tooltip("VIP", &vip, &msg), "VIP");
+        assert_eq!(chatterino_session::badge_tooltip("VIP", &vip, &msg), "VIP");
         let bits = Badge {
             name: "bits".into(),
             version: "1000".into(),
         };
         assert_eq!(
-            badge_tooltip("cheer 1000", &bits, &msg),
+            chatterino_session::badge_tooltip("cheer 1000", &bits, &msg),
             "Twitch cheer 1000"
         );
     }

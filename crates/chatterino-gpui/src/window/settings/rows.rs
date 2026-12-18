@@ -729,7 +729,7 @@ impl SettingsWindow {
                 let answer = window.prompt(
                     PromptLevel::Warning,
                     "Clear cache",
-                    Some("Are you sure that you want to clear your cache? Emotes may take longer to load next time Chatterino is started."),
+                    Some("Are you sure that you want to clear your cache? Emotes may take longer to load next time Rusterino is started."),
                     &["Yes", "No"],
                     cx,
                 );

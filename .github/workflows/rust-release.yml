@@ -3,8 +3,10 @@ name: Rust release
 # Windows builds of the Rust rebuild: an installer and a portable zip.
 # Every push to master, the daily schedule and a manual run publish them to
 # the rolling `nightly` pre-release (the `nightly` tag is moved to the built
-# commit and its assets are replaced). A `rust-v*` tag publishes its own
-# release. Pull requests only build and upload workflow artifacts.
+# commit and its assets are replaced): the beta update channel. A `rust-v*`
+# tag publishes its own release, the stable channel (docs/releasing.md).
+# Every release carries an update.json for the app's updater. Pull requests
+# only build and upload workflow artifacts.
 
 on:
   push:
@@ -58,7 +60,7 @@ jobs:
           if ("${{ github.event_name }}" -eq "schedule") {
             $nightly = git rev-parse -q --verify "refs/tags/nightly^{commit}"
             $assets = gh release view nightly --json assets --jq '.assets | length' 2>$null
-            if ($nightly -eq (git rev-parse HEAD) -and [int]$assets -ge 2) {
+            if ($nightly -eq (git rev-parse HEAD) -and [int]$assets -ge 3) {
               Write-Output "nightly is already at $nightly with its files; nothing to build."
               $build = "false"
             }
@@ -71,6 +73,16 @@ jobs:
         if: steps.changed.outputs.build == 'true'
         with:
           key: release
+      - name: Check the tag matches the Cargo version
+        if: startsWith(github.ref, 'refs/tags/rust-v')
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' |
+              Select-Object -First 1).Matches.Groups[1].Value
+          if ("${{ github.ref_name }}" -ne "rust-v$version") {
+            Write-Error "Tag ${{ github.ref_name }} doesn't match the version in Cargo.toml ($version). Bump the version first (see docs/releasing.md)."
+            exit 1
+          }
       - run: cargo build --release -p chatterino-app
         if: steps.changed.outputs.build == 'true'
       - name: Stage files
@@ -78,7 +90,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force ChatterinoRust | Out-Null
-          Copy-Item target/release/chatterino.exe ChatterinoRust/
+          Copy-Item target/release/rusterino.exe ChatterinoRust/
           Copy-Item LICENSE ChatterinoRust/LICENSE.txt
       - name: Install Inno Setup
         if: steps.changed.outputs.build == 'true'
@@ -100,6 +112,7 @@ jobs:
           path: |
             ${{ steps.package.outputs.BASE_NAME }}.Installer.exe
             ${{ steps.package.outputs.BASE_NAME }}.Portable.zip
+            update.json
       - name: Publish nightly
         if: >-
           steps.changed.outputs.build == 'true' &&
@@ -114,11 +127,15 @@ jobs:
           $short = git rev-parse --short HEAD
           $date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd HH:mm 'UTC'")
           $notes = @"
-          Automatic Windows build of ``master`` at $short ($date). Untested, may be broken.
+          Automatic Windows build of ``master`` at $short ($date): the **beta** channel. Untested, may be broken. For the stable version, see the [latest release](https://github.com/$Env:GITHUB_REPOSITORY/releases/latest).
 
-          **Installer:** download ``$Env:BASE_NAME.Installer.exe``, run it, and if Windows SmartScreen says "Windows protected your PC", click **More info** then **Run anyway** (the build is not code-signed). Installing again later updates it in place; settings are kept.
+          ### Which file do I download?
 
-          **Portable:** download ``$Env:BASE_NAME.Portable.zip``, right-click it, **Extract All**, and run ``chatterino.exe`` from the extracted folder. Settings stay inside that folder.
+          - **``$Env:BASE_NAME.Installer.exe``**: most people want this one. Run it. If Windows says "Windows protected your PC", click **More info**, then **Run anyway** (the build is not code-signed). Installing again later updates it in place; settings are kept.
+          - **``$Env:BASE_NAME.Portable.zip``**: no install. Right-click it, **Extract All**, and run ``rusterino.exe`` from the extracted folder. Settings stay inside that folder.
+          - ``update.json`` is for the app's updater; you don't need it.
+
+          The app updates itself: an update button appears at the top right when a newer build is out. To stay on beta builds, tick **Settings > General > Beta > Receive beta updates**.
 
           Settings of the installed version live in ``%APPDATA%\Chatterino2-Rust``, separate from C++ Chatterino.
           "@
@@ -141,6 +158,14 @@ jobs:
           }
           gh release upload nightly "$Env:BASE_NAME.Installer.exe" "$Env:BASE_NAME.Portable.zip" --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The files' names before the rename to Rusterino.
+          foreach ($old in "Chatterino.Rust.Nightly.Installer.exe", "Chatterino.Rust.Nightly.Portable.zip") {
+            gh release delete-asset nightly $old --yes *> $null
+          }
+          $global:LASTEXITCODE = 0
+          # Last, so the app only sees the new build once its files are up.
+          gh release upload nightly update.json --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           gh release edit nightly --prerelease --title "Nightly ($short)" --notes $notes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -152,7 +177,24 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/rust-v')
         uses: softprops/action-gh-release@v2
         with:
-          prerelease: true
+          # A full release, marked latest: the stable channel reads
+          # `releases/latest/download/update.json`. Nightly stays a
+          # pre-release, so it is never "latest".
+          prerelease: false
+          make_latest: true
+          generate_release_notes: true
+          body: |
+            ### Which file do I download?
+
+            - **`Rusterino.Installer.exe`**: most people want this one. Run it. If Windows says "Windows protected your PC", click **More info**, then **Run anyway** (the app is not code-signed). Installing over an older version keeps your settings.
+            - **`Rusterino.Portable.zip`**: no install. Right-click it, **Extract All**, and run `rusterino.exe` from the extracted folder. Settings stay inside that folder.
+            - `update.json` is for the app's updater; you don't need it.
+
+            Windows 10 or 11, 64-bit. The app updates itself: an update button appears at the top right when a newer version is out.
+
+            Rusterino is an unofficial rebuild of Chatterino7, made for fun as a test for some friends and not affiliated with the Chatterino or 7TV teams. Report bugs in this repository's [issues](https://github.com/svnday/rusterino/issues).
+
           files: |
             ${{ steps.package.outputs.BASE_NAME }}.Installer.exe
             ${{ steps.package.outputs.BASE_NAME }}.Portable.zip
+            update.json

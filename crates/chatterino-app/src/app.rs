@@ -446,6 +446,12 @@ impl ChatterinoApp {
         migrate_highlight_settings(&mut session.settings, cc.storage);
         let current_username = accounts::current_username(&session.settings);
         crate::link_info::init(runtime.clone(), http.clone(), cc.egui_ctx.clone());
+        crate::updates::init(
+            runtime.clone(),
+            http.clone(),
+            cc.egui_ctx.clone(),
+            Paths::new(None).ok().map(|p| p.misc),
+        );
         let images = ImageStore::new(
             runtime.clone(),
             http.clone(),
@@ -1355,7 +1361,7 @@ impl ChatterinoApp {
                 );
                 ui.radio_value(&mut dialog.kind, "whispers", "Whispers")
                     .on_hover_text(
-                        "Shows the whispers that you receive while Chatterino is running.",
+                        "Shows the whispers that you receive while Rusterino is running.",
                     );
                 ui.radio_value(&mut dialog.kind, "mentions", "Mentions")
                     .on_hover_text("Shows all the messages that highlight you from any channel.");
@@ -3294,6 +3300,14 @@ impl eframe::App for ChatterinoApp {
             self.crash_dialog = None;
         }
         self.check_token();
+        // `Updates::checkForUpdates`: on start, when the beta setting
+        // changes, and every few hours.
+        crate::updates::tick(self.session.settings.get(&keys::BETA_UPDATES));
+        if crate::updates::take_quit() {
+            // The updater waits for the app to exit before installing.
+            self.ctx
+                .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+        }
         if self.session.pump().auth_failed {
             // The saved token stopped working (revoked or expired).
             self.login.open = true;
@@ -3528,7 +3542,7 @@ fn reply_view_options(settings: &Settings) -> ReplyViewOptions {
 /// `Window::onAccountSelected`: `Version::fullVersion`, plus the account
 /// on Linux and macOS (Windows shows it in the custom title bar instead).
 fn window_title(login: Option<&str>) -> String {
-    let mut title = format!("Chatterino {}", env!("CARGO_PKG_VERSION"));
+    let mut title = format!("Rusterino {}", env!("CARGO_PKG_VERSION"));
     if cfg!(debug_assertions) {
         title.push_str(" DEBUG");
     }

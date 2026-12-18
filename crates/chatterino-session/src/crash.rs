@@ -84,7 +84,7 @@ pub fn install(crash_dir: PathBuf) {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let report = format!(
-            "Chatterino {} crashed\n{info}\n\nBacktrace:\n{}\n",
+            "Rusterino {} crashed\n{info}\n\nBacktrace:\n{}\n",
             env!("CARGO_PKG_VERSION"),
             std::backtrace::Backtrace::force_capture()
         );

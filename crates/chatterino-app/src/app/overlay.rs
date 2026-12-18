@@ -171,7 +171,7 @@ impl ChatterinoApp {
         let shown = crate::popup_viewport::show(
             ctx,
             "overlay-welcome",
-            "Chatterino - Overlay",
+            "Rusterino - Overlay",
             egui::vec2(420.0, 220.0),
             egui::vec2(300.0, 150.0),
             window,
@@ -224,7 +224,7 @@ impl ChatterinoApp {
         let top_most = egui::WindowLevel::AlwaysOnTop;
 
         let mut builder = egui::ViewportBuilder::default()
-            .with_title("Chatterino - Overlay")
+            .with_title("Rusterino - Overlay")
             .with_app_id("chatterino")
             .with_icon(crate::window_icon())
             .with_decorations(false)

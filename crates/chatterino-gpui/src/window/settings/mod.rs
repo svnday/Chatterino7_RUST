@@ -1,4 +1,4 @@
-//! The "Chatterino Settings" window for the GPUI renderer, like
+//! The "Rusterino Settings" window for the GPUI renderer, like
 //! `SettingsDialog.cpp` and the egui `settings_dialog`.
 //!
 //! A search box on top, the page tabs on the left, the page on the right,
@@ -87,7 +87,7 @@ impl ChatWindow {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(500.0), px(300.0))),
             titlebar: Some(gpui::TitlebarOptions {
-                title: Some("Chatterino Settings".into()),
+                title: Some("Rusterino Settings".into()),
                 ..Default::default()
             }),
             app_id: Some("chatterino".to_owned()),
@@ -250,7 +250,7 @@ impl SettingsWindow {
         let answer = window.prompt(
             gpui::PromptLevel::Info,
             "Switch to the egui renderer?",
-            Some("Chatterino will save your settings and restart automatically."),
+            Some("Rusterino will save your settings and restart automatically."),
             &["Switch and restart", "Cancel"],
             cx,
         );
