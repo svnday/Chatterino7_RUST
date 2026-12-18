@@ -104,12 +104,7 @@ async fn avatar_for(http: &reqwest::Client, helix: &Helix, channel: &str) -> Opt
 /// `toastActivated`.
 fn perform_reaction(toast: &Toast) {
     match toast.reaction {
-        ToastReaction::OpenInStreamlink => {
-            tracing::warn!(
-                "Streamlink isn't supported yet; not opening {}",
-                toast.channel
-            );
-        }
+        ToastReaction::OpenInStreamlink => crate::streamlink::request(&toast.channel),
         ToastReaction::OpenInCustomPlayer if toast.custom_scheme.is_empty() => {
             tracing::warn!(
                 "Can't open {} in custom player because no URI scheme is set",

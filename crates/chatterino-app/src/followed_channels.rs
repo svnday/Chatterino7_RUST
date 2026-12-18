@@ -400,10 +400,9 @@ fn context_menu(ui: &mut egui::Ui, channel: &str, env: &Env, actions: &mut Vec<F
     }
 }
 
-/// STREAMLINK HOOK: `openStreamlinkForChannelOrUrl(channel)`. This only
-/// logs until the streamlink launcher lands; call it from here then.
+/// `openStreamlinkForChannelOrUrl(channel)`.
 fn open_streamlink(channel: &str) {
-    tracing::info!("streamlink requested for {channel}, not wired up yet");
+    crate::streamlink::request(channel);
 }
 
 fn open_url(url: &str) {

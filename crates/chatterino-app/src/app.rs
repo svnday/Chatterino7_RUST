@@ -387,6 +387,7 @@ pub struct ChatterinoApp {
     /// Open chatter lists.
     chatter_lists: crate::chatter_list::ChatterListPopups,
     followed_channels: crate::followed_channels::FollowedChannelsWindow,
+    streamlink: crate::streamlink::Streamlink,
     /// Open `ReplyThreadPopup`s.
     thread_popups: ReplyThreadPopups,
     theme: Theme,
@@ -448,6 +449,7 @@ impl ChatterinoApp {
             .unwrap_or_default();
         egui_extras::install_image_loaders(&cc.egui_ctx);
         crate::streamer_mode::start(&cc.egui_ctx);
+        crate::streamlink::start(&cc.egui_ctx);
         let mut settings = match settings_dir() {
             Some(dir) => {
                 carry_over_settings_file(&dir);
@@ -590,6 +592,7 @@ impl ChatterinoApp {
             search_popups: SearchPopups::default(),
             chatter_lists: Default::default(),
             followed_channels: Default::default(),
+            streamlink: Default::default(),
             thread_popups: ReplyThreadPopups::default(),
             helix,
             services,
@@ -1875,6 +1878,20 @@ impl ChatterinoApp {
                 self.focused.unwrap_or_default(),
                 ChatAction::OpenChannel { name, new_tab },
             );
+        }
+    }
+
+    /// Streamlink's requests and popups; "Opening … in Streamlink ..."
+    /// goes to the selected split (`openStreamlinkForChannelOrUrl`).
+    fn streamlink_ui(&mut self, ctx: &egui::Context) {
+        let messages = self.streamlink.show(ctx, &self.settings);
+        if messages.is_empty() {
+            return;
+        }
+        if let Some(channel) = self.focused.and_then(|id| self.split_channel(id)) {
+            for text in messages {
+                self.add_system_message(&channel, &text);
+            }
         }
     }
 
@@ -3705,6 +3722,7 @@ impl eframe::App for ChatterinoApp {
         self.search_popups_ui(&ctx);
         self.chatter_lists_ui(&ctx);
         self.followed_channels_ui(&ctx);
+        self.streamlink_ui(&ctx);
         self.thread_popups_ui(&ctx);
         self.tutorial_ui(&ctx);
         if self.shows_window_dialogs() {
