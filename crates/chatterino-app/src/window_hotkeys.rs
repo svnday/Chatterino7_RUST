@@ -11,6 +11,8 @@ use crate::settings_dialog::hotkeys::qt_key_name;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WindowAction {
     OpenQuickSwitcher,
+    /// `openFollowedChannels`.
+    OpenFollowedChannels,
     /// `last`, `next`, `previous` or an index.
     OpenTab(String),
     HistoryBack,
@@ -30,6 +32,7 @@ pub fn load(hotkeys: &Hotkeys) -> Vec<Hotkey> {
             Category::Window => matches!(
                 h.action.as_str(),
                 "openQuickSwitcher"
+                    | "openFollowedChannels"
                     | "openTab"
                     | "selectTabHistoryBack"
                     | "selectTabHistoryForward"
@@ -44,6 +47,7 @@ pub fn load(hotkeys: &Hotkeys) -> Vec<Hotkey> {
 fn action_of(hotkey: &Hotkey) -> Option<WindowAction> {
     match hotkey.action.as_str() {
         "openQuickSwitcher" => Some(WindowAction::OpenQuickSwitcher),
+        "openFollowedChannels" => Some(WindowAction::OpenFollowedChannels),
         "openTab" => hotkey
             .arguments
             .first()

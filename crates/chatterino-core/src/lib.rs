@@ -13,6 +13,7 @@ pub mod emoji;
 pub mod emote_popup;
 pub mod eventsub;
 pub mod filters;
+pub mod followed_channels;
 pub mod format_time;
 pub mod highlights;
 pub mod ignores;

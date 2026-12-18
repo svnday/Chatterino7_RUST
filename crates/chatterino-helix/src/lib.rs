@@ -381,6 +381,55 @@ impl Helix {
         Ok(self.fetch_streams(&[], &[login]).await?.into_iter().next())
     }
 
+    /// `Helix::getFollowedChannels`: every channel `user_id` follows,
+    /// following the cursor through all pages (100 per page).
+    /// <https://dev.twitch.tv/docs/api/reference/#get-followed-channels>
+    ///
+    /// Errors forward Twitch's message (`Forwarded`), or "Unknown error".
+    pub async fn get_followed_channels(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<FollowedChannel>, Error> {
+        self.get_all_pages("channels/followed", user_id).await
+    }
+
+    /// `Helix::getFollowedStreams`: the live streams among the channels
+    /// `user_id` follows, through all pages.
+    /// <https://dev.twitch.tv/docs/api/reference/#get-followed-streams>
+    pub async fn get_followed_streams(&self, user_id: &str) -> Result<Vec<Stream>, Error> {
+        self.get_all_pages("streams/followed", user_id).await
+    }
+
+    /// `Helix::paginate` with `user_id` and `first=100`.
+    async fn get_all_pages<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        user_id: &str,
+    ) -> Result<Vec<T>, Error> {
+        let mut all = Vec::new();
+        let mut cursor = String::new();
+        loop {
+            let mut query = vec![("user_id", user_id), ("first", "100")];
+            if !cursor.is_empty() {
+                query.push(("after", cursor.as_str()));
+            }
+            let response = self.get(path, &query).await.map_err(|f| {
+                let mut err = f.into_error(|_, _| ErrorKind::Forwarded);
+                if err.message.is_empty() {
+                    err.kind = ErrorKind::Unknown;
+                    err.message = "Unknown error".to_owned();
+                }
+                err
+            })?;
+            let page: Page<T> = response.json()?;
+            all.extend(page.data);
+            cursor = page.pagination.cursor.unwrap_or_default();
+            if cursor.is_empty() {
+                return Ok(all);
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- games
 
     /// `Helix::fetchGames`: games (categories) by ID and/or name.
