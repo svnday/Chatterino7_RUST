@@ -61,10 +61,31 @@ impl ChatWindow {
     pub(super) fn hotkey_down(
         &mut self,
         event: &KeyDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let keystroke = &event.keystroke;
+        // The message menu is open: Escape closes it, other keys wait.
+        if self.menu.is_some() {
+            if keystroke.key == "escape" {
+                self.menu = None;
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
+        // The emote picker's search has the keys (C++ opens the picker as
+        // its own window, out of reach of the window's hotkeys).
+        if self.picker.is_some()
+            && window.focused(cx).is_some_and(|focused| {
+                !self
+                    .inputs
+                    .values()
+                    .any(|split| split.input.focus_handle(cx) == focused)
+            })
+        {
+            return;
+        }
         // A one-line question, the menu or a Streamlink popup is open:
         // like Qt's modal dialogs, they keep hotkeys from the window.
         if !self.streamlink_popups.is_empty() {
@@ -155,7 +176,7 @@ impl ChatWindow {
     ) {
         if !self.streamlink_popups.is_empty() {
             self.streamlink_popups.remove(0);
-        } else if self.split_menu.take().is_none() {
+        } else if self.split_menu.take().is_none() && self.menu.take().is_none() {
             return;
         }
         cx.stop_propagation();
