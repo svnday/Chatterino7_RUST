@@ -37,11 +37,10 @@ const MAIN_MIN_SIZE: (f32, f32) = (240.0, 200.0);
 /// Which window is which.
 #[derive(Default)]
 pub(super) struct Windows {
-    /// The uid of the window being drawn, else of the one last clicked or
-    /// typed in (`Window::event` on `WindowActivate`); `None` is the main
-    /// window.
+    /// The uid of the window being drawn, else of the selected one;
+    /// `None` is the main window.
     current: Option<u64>,
-    /// The window last clicked or typed in.
+    /// The window last activated, clicked or typed in.
     selected: Option<u64>,
     /// The window the open prompt belongs to.
     prompt: Option<u64>,
@@ -127,6 +126,20 @@ impl ChatWindow {
             .capture_any_mouse_down(cx.listener(move |this, _, _, _| this.select_window(id)))
             .capture_key_down(cx.listener(move |this, _, _, _| this.select_window(id)))
             .child(contents)
+    }
+
+    /// A window became the active one (`Window::event` on
+    /// `WindowActivate`): keys typed now belong to it. One whose keys go
+    /// nowhere yet (a restored popup) hands them to its input.
+    fn window_activated(&mut self, uid: WindowUid, window: &Window, cx: &mut Context<Self>) {
+        if !window.is_window_active() {
+            return;
+        }
+        self.select_window(uid.0);
+        if window.focused(cx).is_none() {
+            self.focus_input = true;
+        }
+        cx.notify();
     }
 
     /// The user clicked or typed in this window.
@@ -223,7 +236,11 @@ impl ChatWindow {
                     })
                     .ok();
                 }
-                Err(err) => tracing::error!("could not open a popup window: {err:#}"),
+                Err(err) => {
+                    tracing::error!("could not open a popup window: {err:#}");
+                    // Not kept as a window that isn't there.
+                    this.update(cx, |this, cx| this.popup_closed(uid, cx)).ok();
+                }
             })
             .detach();
             // Not opened twice while it opens.
@@ -275,6 +292,10 @@ impl ChatWindow {
             this.window_moved(uid, window)
         })
         .detach();
+        cx.observe_window_activation(window, move |this, window, cx| {
+            this.window_activated(uid, window, cx);
+        })
+        .detach();
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             let popups: Vec<AnyWindowHandle> = this
@@ -297,13 +318,17 @@ impl ChatWindow {
             return;
         };
         let saved = &mut self.session.layout.windows[index];
-        let (state, bounds) = match window.window_bounds() {
-            WindowBounds::Windowed(bounds) => (None, bounds),
-            WindowBounds::Maximized(bounds) | WindowBounds::Fullscreen(bounds) => {
-                (Some("maximized".to_owned()), bounds)
+        // Maximized, the place and size stay what they were before, as
+        // some platforms report the maximized ones.
+        let bounds = match window.window_bounds() {
+            WindowBounds::Windowed(bounds) => bounds,
+            WindowBounds::Maximized(_) => {
+                saved.state = Some("maximized".to_owned());
+                return;
             }
+            WindowBounds::Fullscreen(_) => return,
         };
-        saved.state = state;
+        saved.state = None;
         saved.geometry = Some([
             bounds.origin.x.as_f32().round() as i64,
             bounds.origin.y.as_f32().round() as i64,
@@ -352,9 +377,11 @@ fn window_options(
         if w > 0 && h > 0 {
             (width, height) = (w as i32, h as i32);
         }
-        // -1 is C++'s "no geometry".
-        if x != -1 && y != -1 {
-            origin = Some(point(px(x as f32), px(y as f32)));
+        // -1 is C++'s "no geometry". A place on a screen that is gone
+        // isn't used (`BaseWindow`'s `isOnScreen` check).
+        let saved = point(px(x as f32), px(y as f32));
+        if x != -1 && y != -1 && cx.displays().iter().any(|d| d.bounds().contains(&saved)) {
+            origin = Some(saved);
         }
     }
     let window_size = size(
@@ -391,7 +418,7 @@ fn window_options(
 struct PopupWindow {
     uid: WindowUid,
     app: Entity<ChatWindow>,
-    _subscriptions: [gpui::Subscription; 2],
+    _subscriptions: [gpui::Subscription; 3],
 }
 
 impl PopupWindow {
@@ -407,6 +434,11 @@ impl PopupWindow {
             let uid = this.uid;
             this.app.update(cx, |app, _| app.window_moved(uid, window));
         });
+        let activated = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+            let uid = this.uid;
+            this.app
+                .update(cx, |app, cx| app.window_activated(uid, window, cx));
+        });
         let closing = app.clone();
         window.on_window_should_close(cx, move |_, cx| {
             closing.update(cx, |app, cx| app.popup_closed(uid, cx));
@@ -416,7 +448,7 @@ impl PopupWindow {
         Self {
             uid,
             app,
-            _subscriptions: [changed, moved],
+            _subscriptions: [changed, moved, activated],
         }
     }
 }
