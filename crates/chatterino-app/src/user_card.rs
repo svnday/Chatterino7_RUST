@@ -82,6 +82,8 @@ pub struct CardEnv<'a> {
     /// Streamer mode is on and `/streamerMode/hideUsercardAvatars` is set:
     /// the streamer mode picture is shown instead (`loadCurrentAvatar`).
     pub hide_avatar: bool,
+    /// What every view leaves out (`MessageLayout`), for the message list.
+    pub hiding: chatterino_core::LayoutHiding,
     /// `/misc/showPronouns`
     pub show_pronouns: bool,
     /// `/misc/displaySevenTVAnimatedProfile`
@@ -970,6 +972,11 @@ fn card_ui(
         let size = ui.available_size().max(MESSAGES_MIN_SIZE);
         ui.allocate_ui(size, |ui| {
             ui.set_min_size(MESSAGES_MIN_SIZE);
+            // MessageLayout leaves out what `env.hiding` hides.
+            let hiding = env.hiding;
+            let include = |m: &chatterino_core::Message| !hiding.hides(m);
+            let filter: Option<crate::chat_view::MessageFilter<'_>> =
+                hiding.any().then_some((&include, hiding.generation()));
             let chat = view.show(
                 ui,
                 VIEW_ID_BASE - card.id,
@@ -977,7 +984,7 @@ fn card_ui(
                 images,
                 badges,
                 badge_generation,
-                None,
+                filter,
             );
             for action in chat {
                 actions.push(CardAction::Chat {

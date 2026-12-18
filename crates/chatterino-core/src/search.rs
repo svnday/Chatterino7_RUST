@@ -50,7 +50,8 @@ fn message_flags(m: &Message) -> u32 {
     set(m.bits > 0, flag::CHEER_MESSAGE);
     set(t.redeemed || m.reward_id.is_some(), flag::REDEEMED);
     set(m.reply.is_some(), flag::REPLY);
-    set(t.low_trust, flag::RESTRICTED | flag::MONITORED);
+    set(t.restricted, flag::RESTRICTED);
+    set(t.low_trust, flag::MONITORED);
     set(t.watch_streak, flag::WATCH_STREAK);
     set(t.announcement, flag::ANNOUNCEMENT);
     f

@@ -96,10 +96,16 @@ pub fn start(ctx: &egui::Context) {
 
 /// The thread: a 20 second timer while detecting, stopped otherwise.
 fn run(rx: &mpsc::Receiver<Mode>, ctx: &egui::Context) {
-    let check = || {
-        let found = broadcaster_software_active();
-        if DETECTED.swap(found, Ordering::Relaxed) != found {
+    // `setEnabled`: wakes the UI when the state changes.
+    let set_enabled = |enabled: bool| {
+        if DETECTED.swap(enabled, Ordering::Relaxed) != enabled {
             ctx.request_repaint();
+        }
+    };
+    // A failed or timed out listing keeps what was found last.
+    let check = || {
+        if let Some(found) = broadcaster_software_active() {
+            set_enabled(found);
         }
     };
     let mut mode = Mode::Disabled;
@@ -113,8 +119,11 @@ fn run(rx: &mpsc::Receiver<Mode>, ctx: &egui::Context) {
             Ok(new) => {
                 if new != mode {
                     mode = new;
-                    if mode == Mode::DetectStreamingSoftware {
-                        check();
+                    // `settingChanged`.
+                    match mode {
+                        Mode::Disabled => set_enabled(false),
+                        Mode::Enabled => set_enabled(true),
+                        Mode::DetectStreamingSoftware => check(),
                     }
                 }
             }
@@ -129,10 +138,11 @@ fn run(rx: &mpsc::Receiver<Mode>, ctx: &egui::Context) {
 }
 
 /// `isBroadcasterSoftwareActive`: whether a process of streaming
-/// software runs. The processes are listed by `tasklist` (like `pgrep` on
-/// Linux in C++), since this crate has no unsafe code for the Win32 API.
+/// software runs, or `None` when the processes couldn't be listed. The
+/// processes are listed by `tasklist` (like `pgrep` on Linux in C++),
+/// since this crate has no unsafe code for the Win32 API.
 #[cfg(windows)]
-fn broadcaster_software_active() -> bool {
+fn broadcaster_software_active() -> Option<bool> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
@@ -153,13 +163,11 @@ fn broadcaster_software_active() -> bool {
         Ok(child) => child,
         Err(err) => {
             tracing::warn!("streamer mode: could not run tasklist: {err}");
-            return false;
+            return None;
         }
     };
     // Read on another thread so a full pipe can't block `tasklist`.
-    let Some(mut stdout) = child.stdout.take() else {
-        return false;
-    };
+    let mut stdout = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
         let mut out = Vec::new();
         let _ = std::io::Read::read_to_end(&mut stdout, &mut out);
@@ -168,7 +176,11 @@ fn broadcaster_software_active() -> bool {
     let deadline = Instant::now() + TIMEOUT;
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(status)) => {
+                tracing::warn!("streamer mode: tasklist failed: {status}");
+                return None;
+            }
             Ok(None) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -176,16 +188,18 @@ fn broadcaster_software_active() -> bool {
                 tracing::warn!("streamer mode: tasklist timed out");
                 let _ = child.kill();
                 let _ = child.wait();
-                return false;
+                return None;
             }
         }
     }
-    let out = reader.join().unwrap_or_default();
-    model::tasklist_has_broadcaster(&String::from_utf8_lossy(&out))
+    let out = reader.join().ok()?;
+    Some(model::tasklist_has_broadcaster(&String::from_utf8_lossy(
+        &out,
+    )))
 }
 
 /// Streaming software is only looked for on Windows.
 #[cfg(not(windows))]
-fn broadcaster_software_active() -> bool {
-    false
+fn broadcaster_software_active() -> Option<bool> {
+    Some(false)
 }
