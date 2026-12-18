@@ -282,6 +282,8 @@ fn split_overlay(
 /// it is dropped, or put back if the drop goes nowhere.
 struct SplitDrag {
     split: Split,
+    /// The uid of the window it came from; only that window handles it.
+    window: u64,
     /// The tab it came from, and that tab as it was, to put it back.
     tab: usize,
     original: SplitTree,
@@ -1101,6 +1103,9 @@ impl ChatterinoApp {
     /// filter dialogs and the quick switcher, and its hotkeys. Drawn in
     /// that window's pass, so they open in it.
     fn window_dialogs_ui(&mut self, ctx: &egui::Context) {
+        if let Some(zoom) = fonts::zoom_hotkeys(ctx, ctx.zoom_factor()) {
+            ctx.set_zoom_factor(zoom);
+        }
         self.channel_dialog_window();
         self.select_filters_window(ctx);
         // Ctrl+F / Ctrl+Shift+F: the default "showSearch" and
@@ -1348,6 +1353,8 @@ impl ChatterinoApp {
     }
 
     fn open_channel_dialog(&mut self, split: SplitId, title: &'static str, new_split: bool) {
+        // It opens in the window it was asked from.
+        self.dialogs_window = self.window().uid.0;
         let current = self.find_split(split).filter(|_| !new_split);
         let text = current.map(|s| s.channel.clone()).unwrap_or_default();
         let kind = match current.map(|s| s.kind.as_str()) {
@@ -1701,7 +1708,10 @@ impl ChatterinoApp {
             self.settings.get(&keys::ENABLE_STREAMER_MODE) == StreamerModeSetting::Enabled;
         let mute_mentions = streamer_mode && self.settings.get(&keys::STREAMER_MODE_MUTE_MENTIONS);
         let muted = self.settings.get(&keys::MUTED_CHANNELS);
-        let focused = self.ctx.input(|i| i.focused);
+        // Any of the app's windows (`QApplication::focusWidget`).
+        let focused = self
+            .ctx
+            .input(|i| i.raw.viewports.values().any(|v| v.focused == Some(true)));
         let play = !focused || self.settings.get(&keys::HIGHLIGHT_ALWAYS_PLAY_SOUND);
         let mut alert = false;
         for a in self.state.alerts.drain(..) {
@@ -1727,11 +1737,12 @@ impl ChatterinoApp {
     fn show_search(&mut self, split: Option<SplitId>) {
         let ids: Vec<SplitId> = match split {
             Some(id) => vec![id],
-            // Every window's splits (`Split::showSearch`).
+            // The main window's splits (`Split::showSearch`).
             None => self
                 .layout
                 .windows
                 .iter()
+                .filter(|w| w.main)
                 .flat_map(|w| &w.tabs)
                 .flat_map(|t| t.splits.splits())
                 .filter(|s| s.kind != "automod")
@@ -2192,7 +2203,25 @@ impl ChatterinoApp {
         self.user_cards.open(user, channel, split, &env);
     }
 
+    /// A click in a split's messages, or in a popup (user card, search…)
+    /// opened from it: acts in the split's window.
     fn chat_action(&mut self, split: SplitId, action: ChatAction) {
+        match self.layout.windows.iter().position(|w| {
+            w.tabs
+                .iter()
+                .any(|t| t.splits.splits().iter().any(|s| s.id == split))
+        }) {
+            Some(index) if index != self.active_window => {
+                let before = self.active_window;
+                self.active_window = index;
+                self.split_chat_action(split, action);
+                self.active_window = before;
+            }
+            _ => self.split_chat_action(split, action),
+        }
+    }
+
+    fn split_chat_action(&mut self, split: SplitId, action: ChatAction) {
         match action {
             ChatAction::OpenUserCard { user, channel } => {
                 self.open_user_card(split, &user, &channel);
@@ -2388,13 +2417,13 @@ impl ChatterinoApp {
             (
                 i.pointer.latest_pos(),
                 i.pointer.primary_released()
-                    || (self.split_drag.is_some() && !i.pointer.primary_down()),
+                    || (self.dragging_split_here() && !i.pointer.primary_down()),
                 i.key_pressed(egui::Key::Escape),
             )
         });
         // SHOW_ADD_SPLIT_REGIONS / SHOW_SPLIT_OVERLAY_MODIFIERS: Ctrl+Alt.
         let ctrl_alt = ui.input(|i| i.modifiers.command && i.modifiers.alt && !i.modifiers.shift);
-        let dragging_split = self.split_drag.is_some();
+        let dragging_split = self.dragging_split_here();
         // SplitContainer::paintEvent: the container in `splits.background`,
         // its hint text in `splits.header.text`.
         ui.painter()
@@ -2564,17 +2593,26 @@ impl ChatterinoApp {
         }
     }
 
+    /// A split taken out of this window is being dragged.
+    fn dragging_split_here(&self) -> bool {
+        self.split_drag
+            .as_ref()
+            .is_some_and(|d| d.window == self.window().uid.0)
+    }
+
     /// `Split::drag`: takes the split out of its tab until it is dropped.
     fn start_split_drag(&mut self, id: SplitId) {
         if self.split_drag.is_some() {
             return;
         }
         let tab = self.selected_tab_index();
+        let window = self.window().uid.0;
         let tree = &mut self.window_mut().tabs[tab].splits;
         let original = tree.clone();
         if let Some(split) = tree.remove(id) {
             self.split_drag = Some(SplitDrag {
                 split,
+                window,
                 tab,
                 original,
             });
@@ -2596,7 +2634,12 @@ impl ChatterinoApp {
         let Some(drag) = self.split_drag.take() else {
             return;
         };
-        if let Some(tab) = self.window_mut().tabs.get_mut(drag.tab) {
+        let window = self
+            .layout
+            .windows
+            .iter_mut()
+            .find(|w| w.uid.0 == drag.window);
+        if let Some(tab) = window.and_then(|w| w.tabs.get_mut(drag.tab)) {
             tab.splits = drag.original;
         }
     }
@@ -2820,7 +2863,11 @@ impl ChatterinoApp {
             favourites: &mut self.favourite_emotes,
         });
         let send = input.show(&mut input_ui, input_id, &hint, completion);
-        if input_ui.ctx().memory(|m| m.has_focus(input_id)) {
+        // egui keeps a focused widget per window: only the selected
+        // window's input box picks the focused split.
+        if self.window().uid.0 == self.selected_window
+            && input_ui.ctx().memory(|m| m.has_focus(input_id))
+        {
             self.focused = Some(id);
         }
         match send {
@@ -3216,9 +3263,6 @@ impl eframe::App for ChatterinoApp {
             self.ctx
                 .send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.title = title;
-        }
-        if let Some(zoom) = fonts::zoom_hotkeys(&self.ctx, self.ctx.zoom_factor()) {
-            self.ctx.set_zoom_factor(zoom);
         }
         if let Some(reload) = &mut self.theme_reload {
             let key = self.theme.key.clone();

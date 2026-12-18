@@ -158,16 +158,21 @@ arguments in any Twitch channel to open its popout chat.";
     String::new()
 }
 
-/// `/popup [channel]`: the channel in a new popup window, or the split the
-/// command was typed in without one.
+/// `/popup [channel]`: the channel in a new popup window, or without one
+/// the main window's selected split.
 pub fn popup(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+    const USAGE: &str = "Usage: /popup [channel]. Open specified Twitch channel in a new \
+window. If no channel argument is specified, open the currently selected split instead.";
     match ctx
         .words
         .get(1)
         .map(|t| strip_channel_name(t).to_lowercase())
     {
         Some(target) if !target.is_empty() => app.open_in_popup(&target),
-        _ => app.popup_split(ctx.split),
+        _ => match app.main_selected_split() {
+            Some(split) => app.popup_split(split),
+            None => app.add_system_message(&ctx.channel, USAGE),
+        },
     }
     String::new()
 }

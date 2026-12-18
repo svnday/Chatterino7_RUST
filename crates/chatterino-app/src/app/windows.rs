@@ -12,8 +12,9 @@
 
 use std::collections::HashSet;
 
-use chatterino_core::layout::{SplitId, Window, WindowUid};
+use chatterino_core::layout::{ResizeHandle, SplitId, Window, WindowUid};
 use chatterino_core::popup_window;
+use chatterino_core::tab_history::TabHistory;
 use chatterino_settings::Size;
 use chatterino_settings::keys;
 use eframe::egui;
@@ -28,11 +29,16 @@ pub(super) struct WindowUi {
     notebook: NotebookUi,
     splits_have_keyboard: bool,
     open_windows: HashSet<egui::LayerId>,
+    /// The divider being dragged.
+    dragging: Option<ResizeHandle>,
+    /// Each notebook has its own tab history (`Notebook::tabHistory_`).
+    tab_history: TabHistory,
     /// Where the popup opened and its first size, in points. The builder
     /// keeps them so egui doesn't move the window back every frame.
     position: Option<egui::Pos2>,
     size: egui::Vec2,
     maximized: bool,
+    minimized: bool,
 }
 
 impl WindowUi {
@@ -103,7 +109,8 @@ impl ChatterinoApp {
         };
         let uid = window.uid.0;
         let mut ui = WindowUi::new();
-        ui.size = egui::vec2(width as f32, height as f32);
+        // Saved sizes are in logical pixels; egui points shrink with zoom.
+        ui.size = egui::vec2(width as f32, height as f32) / self.ctx.zoom_factor();
         self.window_uis.insert(uid, ui);
         self.focused = window.tabs[0].splits.splits().first().map(|s| s.id);
         self.layout.windows.push(window);
@@ -111,6 +118,20 @@ impl ChatterinoApp {
         self.sync_channels();
         // Opened from inside another popup's pass: draw it next frame.
         self.ctx.request_repaint();
+    }
+
+    /// The main window's selected split (`SplitContainer::getSelectedSplit`
+    /// of its selected tab): the focused one if it is there, else the
+    /// first.
+    pub(super) fn main_selected_split(&mut self) -> Option<SplitId> {
+        let focused = self.focused;
+        self.in_main_window(|app| {
+            let tab = &app.window().tabs[app.selected_tab_index()];
+            let splits = tab.splits.splits();
+            focused
+                .filter(|f| splits.iter().any(|s| s.id == *f))
+                .or_else(|| splits.first().map(|s| s.id))
+        })
     }
 
     /// `Split::popup`: the split's channel in a new popup window.
@@ -233,6 +254,8 @@ impl ChatterinoApp {
         std::mem::swap(&mut self.notebook, &mut ui.notebook);
         std::mem::swap(&mut self.splits_have_keyboard, &mut ui.splits_have_keyboard);
         std::mem::swap(&mut self.open_windows, &mut ui.open_windows);
+        std::mem::swap(&mut self.dragging, &mut ui.dragging);
+        std::mem::swap(&mut self.tab_history, &mut ui.tab_history);
     }
 
     /// Draws every popup window in its own OS window. Closed ones leave
@@ -241,6 +264,7 @@ impl ChatterinoApp {
     pub(super) fn popup_windows_ui(&mut self, ctx: &egui::Context) {
         let main = self.active_window;
         let top_most = self.settings.get(&keys::WINDOW_TOP_MOST);
+        let zoom = ctx.zoom_factor();
         let mut closed = Vec::new();
         for uid in self.layout.popup_uids() {
             let Some(index) = self.layout.index_of(uid) else {
@@ -252,14 +276,18 @@ impl ChatterinoApp {
                 let window = &self.layout.windows[index];
                 let mut ui = WindowUi::new();
                 let Size { width, height } = self.settings.get(&keys::LAST_POPUP_SIZE);
-                ui.size = egui::vec2(width.max(100) as f32, height.max(100) as f32);
+                ui.size = egui::vec2(width.max(100) as f32, height.max(100) as f32) / zoom;
                 if let Some([x, y, w, h]) = window.geometry {
-                    ui.position = Some(egui::pos2(x as f32, y as f32));
+                    // -1 is C++'s "no geometry".
+                    if x != -1 && y != -1 {
+                        ui.position = Some(egui::pos2(x as f32, y as f32) / zoom);
+                    }
                     if w > 0 && h > 0 {
-                        ui.size = egui::vec2(w as f32, h as f32);
+                        ui.size = egui::vec2(w as f32, h as f32) / zoom;
                     }
                 }
                 ui.maximized = window.state.as_deref() == Some("maximized");
+                ui.minimized = window.state.as_deref() == Some("minimized");
                 ui
             });
             let mut builder = egui::ViewportBuilder::default()
@@ -279,8 +307,14 @@ impl ChatterinoApp {
             }
             self.active_window = index;
             self.swap_window_ui(&mut state);
+            // Restored minimized: once, as the builder has no such option.
+            let minimize = std::mem::take(&mut state.minimized);
             let mut close = false;
             ctx.show_viewport_immediate(viewport_id(uid), builder, |ui, _class| {
+                if minimize {
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                }
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| self.notebook_ui(ui));
@@ -290,16 +324,20 @@ impl ChatterinoApp {
                 self.notebook_dialogs_ui(ui.ctx());
                 let info = ui.input(|i| i.viewport().clone());
                 let window = &mut self.layout.windows[index];
-                if let (Some(outer), Some(inner)) = (info.outer_rect, info.inner_rect)
-                    && info.minimized != Some(true)
-                    && info.maximized != Some(true)
-                {
-                    window.geometry = Some([
-                        outer.min.x.round() as i64,
-                        outer.min.y.round() as i64,
-                        inner.width().round() as i64,
-                        inner.height().round() as i64,
-                    ]);
+                // In logical pixels like C++; the place only where the
+                // platform tells it (not on Wayland).
+                let size = info
+                    .inner_rect
+                    .map_or_else(|| ui.ctx().content_rect().size(), |r| r.size())
+                    * zoom;
+                if info.minimized != Some(true) && info.maximized != Some(true) {
+                    let [x, y] = info.outer_rect.map_or([-1, -1], |r| {
+                        [
+                            (r.min.x * zoom).round() as i64,
+                            (r.min.y * zoom).round() as i64,
+                        ]
+                    });
+                    window.geometry = Some([x, y, size.x.round() as i64, size.y.round() as i64]);
                 }
                 window.state = match (info.minimized, info.maximized) {
                     (Some(true), _) => Some("minimized".to_owned()),
@@ -345,9 +383,6 @@ impl ChatterinoApp {
             .flat_map(|t| t.splits.splits())
             .map(|s| s.id)
             .collect();
-        for tab in &window.tabs {
-            self.tab_history.remove_page(tab.uid.0);
-        }
         self.window_uis.remove(&uid.0);
         self.active_window = self.layout.main_index().unwrap_or(0);
         if self.selected_window == uid.0 {

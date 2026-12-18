@@ -220,6 +220,7 @@ impl ChatterinoApp {
             MenuAction::Search => self.show_search(Some(id)),
             MenuAction::SetFilters => {
                 self.select_filters = Some((id, split.filters.clone()));
+                self.dialogs_window = self.window().uid.0;
             }
             MenuAction::SetContext(index) => {
                 self.change_multichannel_context(id, Some(&index.to_string()));

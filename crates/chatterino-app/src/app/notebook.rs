@@ -270,7 +270,7 @@ impl ChatterinoApp {
             font: egui::TextStyle::Body.resolve(ui.style()),
         };
         let rename_on_click = !self.settings.get(&keys::DISABLE_TAB_RENAMING_ON_CLICK);
-        let dragging_split = self.split_drag.is_some();
+        let dragging_split = self.dragging_split_here();
 
         // The shown tabs, measured (`minimumTabWidth`).
         let shown: Vec<usize> = (0..tabs.len()).filter(|&i| visible[i]).collect();
