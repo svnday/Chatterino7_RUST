@@ -11,6 +11,7 @@
 //! offline fake from `cargo run -p chatterino-twitch --example fake_twitch`.
 //! `CHATTERINO_LOG_TO_FILE=<path>` also writes the log to that file, which
 //! is the only way to see it from a release build on Windows (no console).
+//! `CHATTERINO_RENDERER=egui` or `gpui` overrides the "Renderer" setting.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -39,6 +40,9 @@ mod user_notes;
 mod window_hotkeys;
 
 // The session modules shared with the GPUI renderer keep their old paths.
+use chatterino_settings::enums::Renderer;
+use chatterino_settings::{Settings, keys};
+
 use chatterino_session::{accounts, emotes, sound, streamer_mode, twitch_services};
 
 /// `FileLogger`: the file named by `CHATTERINO_LOG_TO_FILE`
@@ -103,6 +107,11 @@ fn main() -> eframe::Result {
         .any(|a| a == crash::CRASH_RECOVERY_ARG);
     extra_channels.retain(|a| a != crash::CRASH_RECOVERY_ARG);
 
+    if renderer(crash_recovery) == Renderer::Gpui {
+        chatterino_gpui::run(handle, extra_channels);
+        return Ok(());
+    }
+
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Chatterino")
@@ -131,7 +140,24 @@ fn main() -> eframe::Result {
     )
 }
 
-/// The renderer's setup. On Windows a window can only be see-through
+/// Which UI to start: `CHATTERINO_RENDERER` if set, else the "Renderer"
+/// setting. After a crash it is egui, so a GPUI problem can't keep the
+/// app from starting.
+fn renderer(crash_recovery: bool) -> Renderer {
+    if crash_recovery {
+        return Renderer::Egui;
+    }
+    match std::env::var(chatterino_gpui::RENDERER_ENV).as_deref() {
+        Ok(name) if name.eq_ignore_ascii_case("gpui") => return Renderer::Gpui,
+        Ok(name) if name.eq_ignore_ascii_case("egui") => return Renderer::Egui,
+        _ => {}
+    }
+    chatterino_session::settings_dir()
+        .map(|dir| Settings::load(&dir).0.get(&keys::RENDERER))
+        .unwrap_or(Renderer::Egui)
+}
+
+/// The egui renderer's setup. On Windows a window can only be see-through
 /// (the overlay) with a DirectX 12 swapchain made from a DirectComposition
 /// visual, so prefer a DirectX 12 adapter and use that swapchain; without
 /// one the overlay gets an opaque background.

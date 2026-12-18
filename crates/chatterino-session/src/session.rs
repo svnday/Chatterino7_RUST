@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+use chatterino_core::highlights::HighlightSettings;
+use chatterino_core::ignores::{IgnoreSettings, ShowBlockedUsersMessages};
 use chatterino_core::layout::{Direction, Ids, Split, SplitTree, Tab, Window, WindowLayout};
 use chatterino_core::paths::Paths;
 use chatterino_core::send::{SendLimiter, SendRefused, prepare_message};
@@ -307,6 +309,59 @@ impl Session {
         }
     }
 
+    /// Hands the chat state the settings it parses messages with:
+    /// highlights, ignores, whispers, scrollback and the like. Call when
+    /// the settings or streamer mode change
+    /// (`HighlightController::rebuildChecks`; ignores are read from the
+    /// settings for every message).
+    pub fn apply_chat_settings(&mut self) {
+        let s = &self.settings;
+        self.state
+            .set_highlight_settings(HighlightSettings::from_values(
+                s.get_raw(HighlightSettings::HIGHLIGHTS_PATH),
+                s.get_raw(HighlightSettings::BLACKLIST_PATH),
+            ));
+        let old = self.state.ignores();
+        self.state.set_ignores(IgnoreSettings {
+            phrases: s.get_serde(keys::IGNORED_MESSAGES),
+            enable_twitch_blocked_users: s.get(&keys::ENABLE_TWITCH_BLOCKED_USERS),
+            show_blocked_users_messages: ShowBlockedUsersMessages::from_setting(i64::from(
+                s.get(&keys::SHOW_BLOCKED_USERS_MESSAGES),
+            )),
+            blocked_user_ids: old.blocked_user_ids.clone(),
+            blocked_user_logins: old.blocked_user_logins.clone(),
+        });
+        // IrcMessageHandler: `streamerModeSuppressInlineWhispers`.
+        self.state.inline_whispers = s.get(&keys::INLINE_WHISPERS)
+            && !crate::streamer_mode::hides(s, &keys::STREAMER_MODE_SUPPRESS_INLINE_WHISPERS);
+        self.services.set_notify_options(notify_options(s));
+        self.state
+            .set_find_all_usernames(s.get(&keys::FIND_ALL_USERNAMES));
+        self.state.set_channel_links(s.get(&keys::CHANNEL_LINKS));
+        self.state.set_abnormal_nonces(
+            s.get(&keys::CLIENT_DETECTION) && s.get(&keys::ABNORMAL_NONCE_DETECTION),
+        );
+        self.state.set_markdown(s.get(&keys::MARKDOWN_PARSING));
+        self.state.set_stack_bits(s.get(&keys::STACK_BITS));
+        self.state
+            .set_scrollback_limit(s.get(&keys::SCROLLBACK_SPLIT_LIMIT).max(1) as usize);
+        if let Ok(mut personal) = self.state.personal_emotes.write() {
+            personal.set_enabled(s.get(&keys::ENABLE_SEVEN_TV_PERSONAL_EMOTES));
+        }
+    }
+
+    /// The options the chat state reads from the settings every frame.
+    pub fn apply_frame_settings(&mut self) {
+        let s = &self.settings;
+        self.state.replies = chatterino_core::threads::ReplyOptions {
+            strip_reply_mention: s.get(&keys::STRIP_REPLY_MENTION),
+            hide_reply_context: s.get(&keys::HIDE_REPLY_CONTEXT),
+            auto_sub_to_participated_threads: s.get(&keys::AUTO_SUB_TO_PARTICIPATED_THREADS),
+        };
+        self.state.moderation = moderation_options(s);
+        self.state.similarity = similarity_options(s);
+    }
+
     /// Applies what arrived from Twitch and the background services since
     /// the last call. Call once per frame, before drawing.
     pub fn pump(&mut self) -> Pumped {
@@ -576,6 +631,41 @@ pub fn moderation_options(settings: &Settings) -> chatterino_core::moderation::M
             settings,
             &keys::STREAMER_MODE_HIDE_BLOCKED_TERM_TEXT,
         ),
+    }
+}
+
+/// `/notifications/twitch`: the channels to notify about going live.
+pub const NOTIFIED_CHANNELS: &str = "/notifications/twitch";
+
+/// What `notifyTwitchChannelLive` looks at.
+fn notify_options(settings: &Settings) -> chatterino_core::notifications::NotifyOptions {
+    chatterino_core::notifications::NotifyOptions {
+        channels: settings.get_serde::<Vec<String>>(NOTIFIED_CHANNELS),
+        suppress_initial: settings.get(&keys::SUPPRESS_INITIAL_LIVE_NOTIFICATION),
+        suppress_all: crate::streamer_mode::hides(
+            settings,
+            &keys::STREAMER_MODE_SUPPRESS_LIVE_NOTIFICATIONS,
+        ),
+        // Toasts are for Windows (`Toasts::isEnabled`).
+        toast: cfg!(windows) && settings.get(&keys::NOTIFICATION_TOAST),
+        play_sound: settings.get(&keys::NOTIFICATION_PLAY_SOUND),
+        flash_taskbar: settings.get(&keys::NOTIFICATION_FLASH_TASKBAR),
+        on_any_channel: settings.get(&keys::NOTIFICATION_ON_ANY_CHANNEL),
+    }
+}
+
+/// The `similarity/*` settings, for the chat state.
+fn similarity_options(settings: &Settings) -> chatterino_core::similarity::SimilarityOptions {
+    chatterino_core::similarity::SimilarityOptions {
+        enabled: settings.get(&keys::SIMILARITY_ENABLED),
+        color_disabled: settings.get(&keys::COLOR_SIMILAR_DISABLED),
+        by_same_user: settings.get(&keys::HIDE_SIMILAR_BY_SAME_USER),
+        hide_myself: settings.get(&keys::HIDE_SIMILAR_MYSELF),
+        shown_trigger_highlights: settings.get(&keys::SHOWN_SIMILAR_TRIGGER_HIGHLIGHTS),
+        hide: settings.get(&keys::HIDE_SIMILAR),
+        percentage: settings.get(&keys::SIMILARITY_PERCENTAGE),
+        max_delay: settings.get(&keys::HIDE_SIMILAR_MAX_DELAY),
+        max_messages: settings.get(&keys::HIDE_SIMILAR_MAX_MESSAGES_TO_CHECK),
     }
 }
 

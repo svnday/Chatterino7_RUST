@@ -1,0 +1,31 @@
+[package]
+name = "chatterino-gpui"
+description = "The experimental GPUI renderer for Chatterino: tabs, splits and chat"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+chatterino-core.workspace = true
+chatterino-providers.workspace = true
+chatterino-session.workspace = true
+chatterino-settings.workspace = true
+futures-util.workspace = true
+gpui.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+gpui_platform_windows.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform_linux.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

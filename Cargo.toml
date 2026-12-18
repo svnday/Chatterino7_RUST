@@ -12,6 +12,7 @@ repository = "https://github.com/svnday/Chatterino7_RustRebuild"
 [workspace.dependencies]
 rodio = { version = "0.23", default-features = false, features = ["playback", "wav", "flac", "mp3"] }
 chatterino-core = { path = "crates/chatterino-core" }
+chatterino-gpui = { path = "crates/chatterino-gpui" }
 chatterino-helix = { path = "crates/chatterino-helix" }
 chatterino-irc = { path = "crates/chatterino-irc" }
 chatterino-eventsub = { path = "crates/chatterino-eventsub" }
@@ -27,6 +28,13 @@ eframe = { version = "0.38", features = ["persistence"] }
 egui_commonmark = { version = "0.27", default-features = false, features = ["pulldown_cmark"] }
 egui_extras = { version = "0.38", default-features = false, features = ["svg", "image"] }
 fancy-regex = "0.21"
+# The experimental second renderer (crates/chatterino-gpui). The platform
+# crates are named one by one because `gpui_platform`, which picks one,
+# also pulls in the web platform, and that pins a `unicode-properties`
+# version egui can't use. Linux (X11) is only for developing.
+gpui = { version = "0.3", default-features = false }
+gpui_platform_linux = { version = "0.3", default-features = false, features = ["x11"] }
+gpui_platform_windows = "0.3"
 fastrand = "2"
 # System fonts by family, weight and style, for the chat font settings.
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "memmap"] }

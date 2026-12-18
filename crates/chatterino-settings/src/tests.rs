@@ -68,8 +68,9 @@ fn paths_are_unique() {
     // enableSevenTVPersonalEmotes and three paint settings, displaySevenTVAnimatedProfile, allowAvifImages and
     // twitchReadConnectionMode, plus Technorino's channelLinks,
     // showTextInputPlaceholder, logsUrl, stvUsercardButton, client
-    // detection (8 keys), markdownParsing and fakeWebChat.
-    assert_eq!(keys::ALL_PATHS.len(), 258);
+    // detection (8 keys), markdownParsing and fakeWebChat, plus our own
+    // renderer setting.
+    assert_eq!(keys::ALL_PATHS.len(), 259);
 }
 
 #[test]
