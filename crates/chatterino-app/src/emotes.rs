@@ -298,55 +298,53 @@ impl EmoteLoader {
     }
 
     fn apply(&mut self, state: &mut ChatState, loaded: Loaded) {
-        {
-            match loaded {
-                Loaded::GlobalEmotes(provider, emotes) => {
-                    let mut sets = state.global_emotes.clone();
-                    set(&mut sets, provider, emotes);
-                    state.set_global_emotes(sets);
+        match loaded {
+            Loaded::GlobalEmotes(provider, emotes) => {
+                let mut sets = state.global_emotes.clone();
+                set(&mut sets, provider, emotes);
+                state.set_global_emotes(sets);
+            }
+            Loaded::ChannelEmotes {
+                channel,
+                provider,
+                emotes,
+            } => {
+                if let Some(c) = state.channel_mut(&channel) {
+                    set(&mut c.emotes, provider, emotes);
                 }
-                Loaded::ChannelEmotes {
-                    channel,
-                    provider,
-                    emotes,
-                } => {
-                    if let Some(c) = state.channel_mut(&channel) {
-                        set(&mut c.emotes, provider, emotes);
-                    }
+            }
+            Loaded::ChatterinoBadges(users) => {
+                if let Ok(mut b) = state.badges.write() {
+                    b.set_chatterino(users);
                 }
-                Loaded::ChatterinoBadges(users) => {
-                    if let Ok(mut b) = state.badges.write() {
-                        b.set_chatterino(users);
-                    }
+            }
+            Loaded::FfzBadges(list) => {
+                if let Ok(mut b) = state.badges.write() {
+                    b.set_ffz(list);
                 }
-                Loaded::FfzBadges(list) => {
-                    if let Ok(mut b) = state.badges.write() {
-                        b.set_ffz(list);
-                    }
+            }
+            Loaded::FfzRoom { channel, room } => {
+                if let Some(c) = state.channel_mut(&channel) {
+                    set(&mut c.emotes, Provider::Ffz, room.emotes);
+                    c.ffz_badges = room.badges;
                 }
-                Loaded::FfzRoom { channel, room } => {
-                    if let Some(c) = state.channel_mut(&channel) {
-                        set(&mut c.emotes, Provider::Ffz, room.emotes);
-                        c.ffz_badges = room.badges;
-                    }
+            }
+            Loaded::GlobalBadges(badges) => {
+                self.badges.global = badges;
+                self.badge_generation += 1;
+            }
+            Loaded::ChannelBadges { channel, badges } => {
+                self.badges.channels.insert(channel, badges);
+                self.badge_generation += 1;
+            }
+            Loaded::Notice { channel, text } => {
+                if let Some(c) = state.channel_mut(&channel) {
+                    c.push(chatterino_core::Message::system(&text));
                 }
-                Loaded::GlobalBadges(badges) => {
-                    self.badges.global = badges;
-                    self.badge_generation += 1;
-                }
-                Loaded::ChannelBadges { channel, badges } => {
-                    self.badges.channels.insert(channel, badges);
-                    self.badge_generation += 1;
-                }
-                Loaded::Notice { channel, text } => {
-                    if let Some(c) = state.channel_mut(&channel) {
-                        c.push(chatterino_core::Message::system(&text));
-                    }
-                }
-                Loaded::Many(all) => {
-                    for loaded in all {
-                        self.apply(state, loaded);
-                    }
+            }
+            Loaded::Many(all) => {
+                for loaded in all {
+                    self.apply(state, loaded);
                 }
             }
         }

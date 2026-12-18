@@ -1833,8 +1833,6 @@ impl ChatterinoApp {
         }
     }
 
-    /// `changeMultichannelContext` and "Set Context": picks the channel a
-    /// multi-channel split sends to.
     /// The `reloadEmotes` split action (`Split::actions`): the channel's
     /// third-party emotes unless the argument is `subscriber`, and the
     /// global Twitch badges unless it is `channel` or `subscriber`. Twitch
@@ -1852,6 +1850,8 @@ impl ChatterinoApp {
         }
     }
 
+    /// `changeMultichannelContext` and "Set Context": picks the channel a
+    /// multi-channel split sends to.
     fn change_multichannel_context(&mut self, split: SplitId, arg: Option<&str>) {
         let Some(spec) = self.split_mut(split).and_then(|s| s.multi.as_mut()) else {
             return;
