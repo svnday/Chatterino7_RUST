@@ -325,10 +325,20 @@ impl UserCards {
                 }
             }
 
-            // Technorino: the roles line, from IVR.
-            match ivr::get_user_roles(&http, &user.login).await {
-                Ok(roles) => send(Loaded::Roles(roles.label())),
-                Err(err) => tracing::warn!("Error getting roles: {err:?}"),
+            // Technorino: the roles line, from IVR. In parallel, so a slow IVR
+            // doesn't hold up the rest of the card.
+            {
+                let (http, tx, ctx, login) =
+                    (http.clone(), tx.clone(), ctx.clone(), user.login.clone());
+                tokio::spawn(async move {
+                    match ivr::get_user_roles(&http, &login).await {
+                        Ok(roles) => {
+                            let _ = tx.send((card, Loaded::Roles(roles.label())));
+                            ctx.request_repaint();
+                        }
+                        Err(err) => tracing::warn!("Error getting roles: {err:?}"),
+                    }
+                });
             }
 
             if let Some(pronouns) = pronouns {
@@ -857,7 +867,11 @@ fn card_ui(
             ));
         }
         // Technorino's Logs and "7TV User" buttons.
-        if !card.channel.starts_with('/') && ui.button("Logs").clicked() {
+        if !card.channel.starts_with('/')
+            && ui
+                .add_enabled(!card.user_name.is_empty(), egui::Button::new("Logs"))
+                .clicked()
+        {
             open_url(&logs_url(env.logs_url, &card.channel, &card.user_name));
         }
         if env.seventv_button

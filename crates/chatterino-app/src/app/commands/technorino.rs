@@ -132,7 +132,9 @@ pub fn get_founders(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         return String::new();
     }
     let target = match ctx.words.get(1) {
-        Some(word) if !word.is_empty() => word.to_lowercase(),
+        Some(word) if !strip_channel_name(word).is_empty() => {
+            strip_channel_name(word).to_lowercase()
+        }
         _ => ctx.channel.clone(),
     };
     let http = app.services.http().clone();
@@ -154,15 +156,21 @@ pub fn get_founders(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
 
 /// `/logs <user> [channel]`: opens the user's logs in the browser.
 pub fn open_logs(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
-    let Some(user) = ctx.words.get(1) else {
-        app.add_system_message(&ctx.channel, "Usage: /logs <user> [channel]");
-        return String::new();
-    };
-    let user = strip_user_name(user).to_owned();
+    let user = ctx
+        .words
+        .get(1)
+        .map(|user| strip_user_name(user).to_owned())
+        .unwrap_or_default();
     let channel = match ctx.words.get(2) {
         Some(channel) => strip_channel_name(channel).to_owned(),
+        // Special splits (/mentions, /whispers) have no channel to look in.
+        None if ctx.channel.starts_with('/') => String::new(),
         None => ctx.channel.clone(),
     };
+    if user.is_empty() || channel.is_empty() {
+        app.add_system_message(&ctx.channel, "Usage: /logs <user> [channel]");
+        return String::new();
+    }
     let url = crate::user_card::logs_url(&app.settings.get(&keys::LOGS_URL), &channel, &user);
     if webbrowser::open(&url).is_err() {
         app.add_system_message(&ctx.channel, "Could not open URL.");
