@@ -121,6 +121,15 @@ pub struct HighlightAlert {
 }
 
 /// `MessageBuilder::parseMessageTags`: message flags from the `msg-id` tag.
+/// A notice's system line: its text, the users named in it, and what
+/// the highlight checks see.
+struct NoticeLine<'a> {
+    text: &'a str,
+    users: &'a [usernotice::User<'a>],
+    highlight_text: &'a str,
+    sender: Option<&'a str>,
+}
+
 pub fn traits_from_msg_id(msg_id: &str, announcement_color: Option<&str>) -> MessageTraits {
     let mut t = MessageTraits::default();
     match msg_id {
@@ -659,7 +668,14 @@ impl Channel {
                     bang: true,
                 },
             ];
-            self.push_notice_line(&text, &users, traits, highlighter, alerts, n);
+            // makeSubgiftMessage: highlights see no text and no sender.
+            let line = NoticeLine {
+                text: &text,
+                users: &users,
+                highlight_text: "",
+                sender: None,
+            };
+            self.push_notice_line(&line, traits, highlighter, alerts, n);
             return true;
         }
 
@@ -693,12 +709,35 @@ impl Channel {
             } else {
                 usernotice::sub_text(raw, msg_type)
             };
-            let Some(text) = text else { return false };
-            if let (true, Some(m), Some(kind)) = (has_content, &n.message, header_kind) {
-                let words = usernotice::words_with_users(&text, &sender);
-                self.push_notice_chat(m, Some(Header { kind, words }), traits, highlighter, alerts);
-            } else {
-                self.push_notice_line(&text, &sender, traits, highlighter, alerts, n);
+            match (has_content, &n.message, header_kind, text) {
+                (true, Some(m), Some(kind), text) => {
+                    // Without `system-msg`, a sub has no header and a watch
+                    // streak an empty one (`getOrEmpty`).
+                    let header = match (kind, text) {
+                        (_, Some(text)) => Some(Header {
+                            kind,
+                            words: usernotice::words_with_users(&text, &sender),
+                        }),
+                        (HeaderKind::WatchStreak, None) => Some(Header {
+                            kind,
+                            words: Vec::new(),
+                        }),
+                        _ => None,
+                    };
+                    self.push_notice_chat(m, header, traits, highlighter, alerts);
+                }
+                (false, _, _, Some(text)) => {
+                    // makeIrcMessage with no content: the sender is kept
+                    // and highlights see empty text.
+                    let line = NoticeLine {
+                        text: &text,
+                        users: &sender,
+                        highlight_text: "",
+                        sender: Some(login),
+                    };
+                    self.push_notice_line(&line, traits, highlighter, alerts, n);
+                }
+                _ => return false,
             }
             return true;
         }
@@ -721,7 +760,14 @@ impl Channel {
                 color: user_color,
                 bang: false,
             }];
-            self.push_notice_line(&text, &users, traits, highlighter, alerts, n);
+            // makeSystemMessageWithUser: no sender for highlights.
+            let line = NoticeLine {
+                text: &text,
+                users: &users,
+                highlight_text: &text,
+                sender: None,
+            };
+            self.push_notice_line(&line, traits, highlighter, alerts, n);
         }
         true
     }
@@ -729,27 +775,27 @@ impl Channel {
     /// A system line for a notice (`makeSystemMessageWithUser`).
     fn push_notice_line(
         &mut self,
-        text: &str,
-        users: &[usernotice::User<'_>],
+        line: &NoticeLine<'_>,
         traits: MessageTraits,
         highlighter: &Highlighter<'_>,
         alerts: &mut Vec<HighlightAlert>,
         n: &chatterino_twitch::UserNotice,
     ) {
-        let mut msg = Message::system(text);
-        msg.words = usernotice::words_with_users(text, users);
+        let mut msg = Message::system(line.text);
+        msg.words = usernotice::words_with_users(line.text, line.users);
         msg.channel = self.name.clone().into();
-        // Highlights run on the system text.
-        msg.sender_login = n.raw.tags.get("login").map(intern::str);
+        msg.sender_login = line.sender.filter(|s| !s.is_empty()).map(intern::str);
+        if msg.sender_login.is_some() {
+            msg.user_id = n.raw.tags.get("user-id").map(intern::str);
+        }
         let mut sys_alerts = Vec::new();
         highlighter.apply(
             &mut msg,
-            text,
+            line.highlight_text,
             traits,
             self.live.status.live,
             &mut sys_alerts,
         );
-        msg.sender_login = None;
         // `historical` messages don't play sounds.
         if !n.raw.tags.contains("historical") {
             alerts.extend(sys_alerts);
@@ -1467,6 +1513,16 @@ mod tests {
         assert_eq!(channel.messages.len(), 1);
         assert_eq!(channel.messages[0].kind, MessageKind::System);
         assert!(channel.messages[0].header.is_none());
+    }
+
+    #[test]
+    fn sub_without_system_text_keeps_the_message() {
+        let state = notice_channel(&[
+            "@msg-id=resub;display-name=bob;login=bob :tmi.twitch.tv USERNOTICE #chan :hype",
+        ]);
+        let m = &state.channel("chan").unwrap().messages[0];
+        assert_eq!(m.text, "hype".into());
+        assert!(m.header.is_none());
     }
 
     #[test]

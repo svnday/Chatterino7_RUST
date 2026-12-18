@@ -63,7 +63,10 @@ fn int(raw: &IrcMessage, key: &str) -> i64 {
 /// for subs bought months ahead.
 pub fn sub_text(raw: &IrcMessage, msg_type: &str) -> Option<String> {
     let mut text = raw.tags.get("system-msg")?.to_owned();
-    if raw.tags.get("msg-param-multimonth-tenure") == Some("0") {
+    // `tenure->toInt() == 0`: an empty or bad number counts too.
+    if raw.tags.contains("msg-param-multimonth-tenure")
+        && int(raw, "msg-param-multimonth-tenure") == 0
+    {
         let months = int(raw, "msg-param-multimonth-duration");
         if months > 1 {
             let tier = int(raw, "msg-param-sub-plan") / 1000;
@@ -185,7 +188,8 @@ pub fn words_with_users(text: &str, users: &[User<'_>]) -> Vec<Word> {
                 trailing_space,
             }))
         };
-        if let Some(u) = users.iter().find(|u| u.display_name == word) {
+        // A gift's recipient is only linked as `Name!`.
+        if let Some(u) = users.iter().find(|u| !u.bang && u.display_name == word) {
             out.push(mention(u, true));
         } else if let Some(u) = users.iter().find(|u| {
             u.bang

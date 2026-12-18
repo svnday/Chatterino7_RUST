@@ -133,6 +133,12 @@ impl ReplyThreadPopups {
         }
     }
 
+    pub fn set_header_options(&mut self, options: crate::chat_view::HeaderOptions) {
+        for p in &mut self.popups {
+            p.view.set_header_options(options);
+        }
+    }
+
     pub fn set_fade_history(&mut self, fade: bool) {
         for p in &mut self.popups {
             p.view.fade_history = fade;
