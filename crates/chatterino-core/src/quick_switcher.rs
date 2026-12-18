@@ -1,0 +1,141 @@
+//! The quick switcher's suggestions (Ctrl+K).
+//!
+//! Ported from `QuickSwitcherPopup::updateSuggestions` in
+//! `widgets/dialogs/switcher/QuickSwitcherPopup.cpp`. The popup itself is
+//! in the app.
+
+use crate::layout::SplitId;
+
+/// A tab and its splits, as the switcher sees them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabEntry {
+    pub uid: u64,
+    pub title: String,
+    /// Each split with its channel name (`Channel::getName`).
+    pub splits: Vec<(SplitId, String)>,
+}
+
+/// What a suggestion does when chosen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Item {
+    /// `SwitchSplitItem`: select a tab, and a split in it if given.
+    Switch { tab: u64, split: Option<SplitId> },
+    /// `NewTabItem`: open the channel in a new tab.
+    NewTab(String),
+}
+
+impl Item {
+    /// The label (`NewTabItem::TEXT_FORMAT`) of a "new" item.
+    pub fn new_tab_text(channel: &str) -> String {
+        format!("Open channel \"{channel}\" in new tab")
+    }
+}
+
+fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
+    haystack.to_lowercase().contains(&needle.to_lowercase())
+}
+
+/// The suggestions for the text typed so far. `history` is the tab visit
+/// history, most recent first (`getVisitHistoryPages`).
+///
+/// Empty text lists the visited tabs. Otherwise a page is listed once: by
+/// its first split whose channel matches, else by its tab title. Then the
+/// "open in new tab" item. (The "new popup" item is left out: the app has
+/// no popup windows yet.)
+pub fn suggestions(tabs: &[TabEntry], history: &[u64], text: &str) -> Vec<Item> {
+    if text.is_empty() {
+        return history
+            .iter()
+            .filter(|uid| tabs.iter().any(|t| t.uid == **uid))
+            .map(|&tab| Item::Switch { tab, split: None })
+            .collect();
+    }
+    let mut items = Vec::new();
+    for tab in tabs {
+        if let Some((split, _)) = tab
+            .splits
+            .iter()
+            .find(|(_, name)| contains_ignore_case(name, text))
+        {
+            items.push(Item::Switch {
+                tab: tab.uid,
+                split: Some(*split),
+            });
+        } else if contains_ignore_case(&tab.title, text) {
+            items.push(Item::Switch {
+                tab: tab.uid,
+                split: None,
+            });
+        }
+    }
+    items.push(Item::NewTab(text.to_owned()));
+    items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tabs() -> Vec<TabEntry> {
+        vec![
+            TabEntry {
+                uid: 1,
+                title: "forsen, pajlada".into(),
+                splits: vec![(10, "forsen".into()), (11, "pajlada".into())],
+            },
+            TabEntry {
+                uid: 2,
+                title: "Mine".into(),
+                splits: vec![(12, "xqc".into())],
+            },
+        ]
+    }
+
+    #[test]
+    fn empty_text_lists_history() {
+        let items = suggestions(&tabs(), &[2, 7, 1], "");
+        assert_eq!(
+            items,
+            vec![
+                Item::Switch {
+                    tab: 2,
+                    split: None
+                },
+                Item::Switch {
+                    tab: 1,
+                    split: None
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn matches_split_then_title_then_offers_new_tab() {
+        let items = suggestions(&tabs(), &[], "PAJ");
+        assert_eq!(
+            items,
+            vec![
+                Item::Switch {
+                    tab: 1,
+                    split: Some(11)
+                },
+                Item::NewTab("PAJ".into())
+            ]
+        );
+        let items = suggestions(&tabs(), &[], "mine");
+        assert_eq!(
+            items[0],
+            Item::Switch {
+                tab: 2,
+                split: None
+            }
+        );
+    }
+
+    #[test]
+    fn page_listed_once() {
+        let items = suggestions(&tabs(), &[], "e");
+        // tab 1 (forsen), tab 2 (xqc), new tab
+        assert_eq!(items.len(), 3);
+    }
+}

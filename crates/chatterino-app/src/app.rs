@@ -31,6 +31,7 @@ use crate::crash::LastRunCrashDialog;
 use crate::emotes::EmoteLoader;
 use crate::fonts::{self, FontSettings};
 use crate::images::ImageStore;
+use crate::quick_switcher::{self, QuickSwitcher};
 use crate::reply_thread_popup::{PopupContext, PopupEvent, ReplyThreadPopups};
 use crate::search_popup::{SearchPopups, Source};
 use crate::settings_dialog::view::PageContext;
@@ -38,6 +39,7 @@ use crate::settings_dialog::{Preference, SettingsDialog};
 use crate::split_input::{CompletionInput, InputAction, ReplyTarget, SplitInput};
 use crate::twitch_services::TwitchServices;
 use crate::user_card::{CardAction, CardEnv, UserCards};
+use crate::window_hotkeys::{self, WindowAction};
 use chatterino_core::highlights::HighlightSettings;
 use chatterino_core::ignores::{IgnoreSettings, ShowBlockedUsersMessages};
 use chatterino_core::split_header::{self, HeaderSettings};
@@ -355,6 +357,13 @@ pub struct ChatterinoApp {
     pub crash_dialog: Option<LastRunCrashDialog>,
     /// The window title last sent to the OS.
     title: String,
+    /// `Notebook::tabHistory_` of the main window.
+    tab_history: chatterino_core::tab_history::TabHistory,
+    quick_switcher: QuickSwitcher,
+    /// The single-key window hotkeys that switch tabs, and the settings
+    /// generation they were read at.
+    window_hotkeys: Vec<chatterino_settings::hotkeys::Hotkey>,
+    applied_hotkeys_generation: Option<u64>,
 }
 
 impl ChatterinoApp {
@@ -497,6 +506,10 @@ impl ChatterinoApp {
             theme_reload: None,
             crash_dialog: None,
             title: String::new(),
+            tab_history: Default::default(),
+            quick_switcher: QuickSwitcher::default(),
+            window_hotkeys: Vec::new(),
+            applied_hotkeys_generation: None,
         };
         app.command_items = commands::completion_items(&app.commands);
         app.load_theme();
@@ -897,10 +910,155 @@ impl ChatterinoApp {
             .unwrap_or(0)
     }
 
+    /// `Notebook::select`: selects a tab and records the visit in the tab
+    /// history.
     fn select_tab(&mut self, index: usize) {
+        self.select_tab_recording(index, true);
+    }
+
+    fn select_tab_recording(&mut self, index: usize, record: bool) {
+        let tabs = &self.main_window().tabs;
+        let (Some(new), Some(old)) = (tabs.get(index), tabs.get(self.selected_tab_index())) else {
+            return;
+        };
+        let (new, old) = (new.uid.0, old.uid.0);
+        if record && new != old {
+            self.tab_history.record_navigation(Some(old), new);
+        }
         for (i, tab) in self.layout.main_window_mut().tabs.iter_mut().enumerate() {
             tab.selected = i == index;
         }
+    }
+
+    fn tab_index_of(&self, uid: u64) -> Option<usize> {
+        self.main_window().tabs.iter().position(|t| t.uid.0 == uid)
+    }
+
+    /// `WindowManager::select`: a tab, and a split in it.
+    fn select_tab_uid(&mut self, uid: u64, split: Option<SplitId>) {
+        let Some(index) = self.tab_index_of(uid) else {
+            return;
+        };
+        self.select_tab(index);
+        if let Some(split) = split {
+            self.focused = Some(split);
+        }
+    }
+
+    /// `Notebook::selectHistoryBack` / `selectHistoryForward`.
+    fn select_history(&mut self, forward: bool) {
+        // Skip entries of tabs that are gone.
+        for _ in 0..chatterino_core::tab_history::MAX_TAB_HISTORY_SIZE {
+            let target = if forward {
+                self.tab_history.go_forward()
+            } else {
+                self.tab_history.go_back()
+            };
+            let Some(uid) = target else {
+                return;
+            };
+            if let Some(index) = self.tab_index_of(uid) {
+                self.select_tab_recording(index, false);
+                return;
+            }
+        }
+    }
+
+    /// The `openTab` hotkey action.
+    fn open_tab_by(&mut self, target: &str) {
+        let count = self.main_window().tabs.len();
+        let current = self.selected_tab_index();
+        let index = match target {
+            "last" => count - 1,
+            "next" => (current + 1) % count,
+            "previous" => (current + count - 1) % count,
+            n => match n.parse::<usize>() {
+                Ok(i) if i < count => i,
+                _ => return,
+            },
+        };
+        if count > 1 || target.parse::<usize>().is_ok() {
+            self.select_tab(index);
+        }
+    }
+
+    /// `QuickSwitcherPopup`'s view of the main window.
+    fn switcher_tabs(&self) -> Vec<chatterino_core::quick_switcher::TabEntry> {
+        self.main_window()
+            .tabs
+            .iter()
+            .map(|tab| chatterino_core::quick_switcher::TabEntry {
+                uid: tab.uid.0,
+                title: tab.title(),
+                splits: tab
+                    .splits
+                    .splits()
+                    .iter()
+                    .map(|s| {
+                        let name = match s.kind.as_str() {
+                            "twitch" => s.channel.clone(),
+                            "" => String::new(),
+                            kind => format!("/{kind}"),
+                        };
+                        (s.id, name)
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// Window hotkeys, then the quick switcher popup.
+    fn tab_switching_ui(&mut self, ctx: &egui::Context) {
+        let generation = self.settings.generation();
+        if self.applied_hotkeys_generation != Some(generation) {
+            self.applied_hotkeys_generation = Some(generation);
+            self.window_hotkeys = window_hotkeys::load(
+                &chatterino_settings::hotkeys::Hotkeys::load(&mut self.settings),
+            );
+        }
+        let typing_in_dialog = self.quick_switcher.is_open() || self.channel_dialog.is_some();
+        if !typing_in_dialog {
+            for action in window_hotkeys::pressed(ctx, &self.window_hotkeys) {
+                match action {
+                    WindowAction::OpenQuickSwitcher => self.quick_switcher.open(),
+                    WindowAction::OpenTab(target) => self.open_tab_by(&target),
+                    WindowAction::HistoryBack => self.select_history(false),
+                    WindowAction::HistoryForward => self.select_history(true),
+                }
+            }
+        }
+        if !self.quick_switcher.is_open() {
+            return;
+        }
+        let tabs = self.switcher_tabs();
+        let history: Vec<u64> = self.tab_history.back_stack_most_recent_first();
+        match self.quick_switcher.show(ctx, &tabs, &history) {
+            Some(quick_switcher::Choice::Switch { tab, split }) => {
+                self.select_tab_uid(tab, split);
+            }
+            Some(quick_switcher::Choice::NewTab(name)) => {
+                let name = name.trim().trim_start_matches('#').to_lowercase();
+                if !name.is_empty() && !name.contains(char::is_whitespace) {
+                    self.new_tab_with_channel(&name);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// `NewTabItem::action`: a new tab with one split showing a channel.
+    fn new_tab_with_channel(&mut self, channel: &str) {
+        let mut tree = SplitTree::default();
+        tree.insert(
+            Split::twitch(self.ids.next_id(), channel),
+            None,
+            Direction::Right,
+        );
+        let window = self.layout.main_window_mut();
+        window.tabs.push(Tab::new(tree));
+        let index = window.tabs.len() - 1;
+        self.select_tab(index);
+        self.sync_channels();
     }
 
     fn selected_tree(&mut self) -> &mut SplitTree {
@@ -1028,13 +1186,17 @@ impl ChatterinoApp {
             return;
         }
         let was_selected = window.tabs[index].selected;
+        let uid = window.tabs[index].uid.0;
         window.tabs.remove(index);
+        self.tab_history.remove_page(uid);
         if window.tabs.is_empty() {
             window.tabs.push(Tab::new(SplitTree::default()));
         }
         if was_selected {
             let next = index.min(window.tabs.len() - 1);
-            self.select_tab(next);
+            for (i, tab) in window.tabs.iter_mut().enumerate() {
+                tab.selected = i == next;
+            }
         }
         self.sync_channels();
     }
@@ -2674,6 +2836,7 @@ impl eframe::App for ChatterinoApp {
         self.search_popups_ui(&ctx);
         self.chatter_lists_ui(&ctx);
         self.thread_popups_ui(&ctx);
+        self.tab_switching_ui(&ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
