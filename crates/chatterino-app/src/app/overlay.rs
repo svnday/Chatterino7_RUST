@@ -94,15 +94,15 @@ impl ChatterinoApp {
 
     /// `OverlayWindow::triggerFirstActivation`.
     fn trigger_first_overlay_activation(&mut self) {
-        let level = self.settings.get(&keys::OVERLAY_KNOWLEDGE_LEVEL);
+        let level = self.session.settings.get(&keys::OVERLAY_KNOWLEDGE_LEVEL);
         if rules::knows_activation(level) {
             return;
         }
-        self.settings.set(
+        self.session.settings.set(
             &keys::OVERLAY_KNOWLEDGE_LEVEL,
             rules::acquire_activation(level),
         );
-        self.settings.save();
+        self.session.settings.save();
         let hotkeys = &self.hotkeys;
         let (shortcut, _) = rules::inertia_shortcut(&|args| {
             hotkeys
@@ -208,12 +208,14 @@ impl ChatterinoApp {
         overlay.view.set_overlay_theme(&self.theme);
         overlay.view.follow(&self.chat_view);
 
-        let scale = chatterino_settings::clamped_overlay_scale(&self.settings);
+        let scale = chatterino_settings::clamped_overlay_scale(&self.session.settings);
         let opacity = self
+            .session
             .settings
             .get(&keys::OVERLAY_BACKGROUND_OPACITY)
             .clamp(0, 255) as u8;
         let shadow = self
+            .session
             .settings
             .get(&keys::ENABLE_OVERLAY_SHADOW)
             .then(|| self.overlay_shadow());
@@ -238,16 +240,20 @@ impl ChatterinoApp {
         let multi = self.multi.get(&overlay.split);
         let merged = multi.map(|m| &m.channel);
         let records = &self.filter_records;
-        let exclude_self = self.settings.get(&keys::EXCLUDE_USER_MESSAGES_FROM_FILTER);
-        let me = self.account.as_ref().map(|a| a.login.clone());
-        let hide_similar = self.settings.get(&keys::HIDE_SIMILAR);
+        let exclude_self = self
+            .session
+            .settings
+            .get(&keys::EXCLUDE_USER_MESSAGES_FROM_FILTER);
+        let me = self.session.account.as_ref().map(|a| a.login.clone());
+        let hide_similar = self.session.settings.get(&keys::HIDE_SIMILAR);
         let generation = self.applied_settings_generation;
         let window_hotkeys = &self.window_hotkeys;
         let images = &mut self.images;
-        let badges = &self.emotes.badges;
-        let badge_generation = self.emotes.badge_generation;
-        let channel = merged.or_else(|| self.state.channel(&overlay.channel));
+        let badges = &self.session.emotes.badges;
+        let badge_generation = self.session.emotes.badge_generation;
+        let channel = merged.or_else(|| self.session.state.channel(&overlay.channel));
         let live = self
+            .session
             .state
             .channel(&overlay.channel)
             .or(channel)
@@ -467,14 +473,14 @@ impl ChatterinoApp {
             }
         });
         if let Some(scale) = new_scale {
-            chatterino_settings::set_clamped_overlay_scale(&mut self.settings, scale);
+            chatterino_settings::set_clamped_overlay_scale(&mut self.session.settings, scale);
         }
         (open, toggle_all)
     }
 
     /// The drop shadow from the `/appearance/overlay/shadow*` settings.
     fn overlay_shadow(&self) -> Shadow {
-        let s = &self.settings;
+        let s = &self.session.settings;
         let color = chatterino_core::theme::parse_color(&s.get(&keys::OVERLAY_SHADOW_COLOR))
             .map_or([0, 0, 0], |[r, g, b, _]| [r, g, b]);
         Shadow {

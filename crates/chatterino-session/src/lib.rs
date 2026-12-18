@@ -7,7 +7,13 @@
 pub mod accounts;
 pub mod emotes;
 mod repaint;
+mod session;
 pub mod sound;
+pub mod streamer_mode;
 pub mod twitch_services;
 
 pub use repaint::Repaint;
+pub use session::{
+    Legacy, Pumped, Session, TokenNotice, WINDOW_LAYOUT_FILENAME, helix_auth, moderation_options,
+    settings_dir,
+};

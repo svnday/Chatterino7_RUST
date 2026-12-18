@@ -69,7 +69,12 @@ fn pin_key(pin: &PinnedChatMessage) -> String {
 
 impl ChatterinoApp {
     fn name_mode(&self) -> NameMode {
-        match self.settings.get(&keys::USERNAME_DISPLAY_MODE).to_int() {
+        match self
+            .session
+            .settings
+            .get(&keys::USERNAME_DISPLAY_MODE)
+            .to_int()
+        {
             1 => NameMode::Username,
             2 => NameMode::LocalizedName,
             _ => NameMode::UsernameAndLocalizedName,
@@ -84,6 +89,7 @@ impl ChatterinoApp {
         // `tickProgress`: the pin ran out. Wake up for it even while the
         // banner is hidden, so the header button goes away.
         if let Some(end) = self
+            .session
             .services
             .pinned(channel)
             .and_then(|p| p.ends_at.as_deref())
@@ -91,11 +97,11 @@ impl ChatterinoApp {
         {
             match (end - Utc::now()).to_std() {
                 Ok(left) => self.ctx.request_repaint_after(left),
-                Err(_) => self.services.clear_pinned(channel),
+                Err(_) => self.session.services.clear_pinned(channel),
             }
         }
-        let key = self.services.pinned(channel).map(pin_key);
-        let always = self.settings.get(&keys::ALWAYS_SHOW_PINNED_MESSAGE);
+        let key = self.session.services.pinned(channel).map(pin_key);
+        let always = self.session.settings.get(&keys::ALWAYS_SHOW_PINNED_MESSAGE);
         let banner = self.pinned_banners.entry(split).or_default();
         let visible = banner.update(key.as_deref(), always, now);
         if let Some(at) = banner.next_change() {
@@ -109,7 +115,7 @@ impl ChatterinoApp {
     /// accented while the banner shows. Returns whether it was clicked,
     /// which toggles the banner.
     pub(super) fn pin_button_ui(&self, ui: &mut egui::Ui, channel: &str, shown: bool) -> bool {
-        if self.services.pinned(channel).is_none() {
+        if self.session.services.pinned(channel).is_none() {
             return false;
         }
         let tint = if shown {
@@ -139,10 +145,11 @@ impl ChatterinoApp {
         if !self.pinned_banners.get(&split).is_some_and(|b| b.visible()) {
             return 0.0;
         }
-        let Some(pin) = self.services.pinned(channel).cloned() else {
+        let Some(pin) = self.session.services.pinned(channel).cloned() else {
             return 0.0;
         };
         let is_mod = self
+            .session
             .state
             .channel(channel)
             .is_some_and(|c| self.has_mod_rights(c));
@@ -153,13 +160,13 @@ impl ChatterinoApp {
             "Sent by {}",
             formatted_user(&pin.sender_user_login, &pin.sender_user_name, mode)
         );
-        if self.settings.get(&keys::SHOW_TIMESTAMPS)
+        if self.session.settings.get(&keys::SHOW_TIMESTAMPS)
             && let Some(start) = parse_time(&pin.starts_at)
         {
             footer.push_str(" \u{00B7} ");
             footer.push_str(&format_qt_time(
                 start.with_timezone(&Local),
-                &self.settings.get(&keys::TIMESTAMP_FORMAT),
+                &self.session.settings.get(&keys::TIMESTAMP_FORMAT),
             ));
         }
         // `tickProgress`.

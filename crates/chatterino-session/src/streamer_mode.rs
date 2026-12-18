@@ -12,7 +12,6 @@ use std::sync::{OnceLock, mpsc};
 use chatterino_core::streamer_mode::{self as model, CheckSchedule, Mode};
 use chatterino_settings::enums::StreamerModeSetting;
 use chatterino_settings::{Setting, Settings, keys};
-use eframe::egui;
 
 /// What the last check found (`enabled_` while detecting).
 static DETECTED: AtomicBool = AtomicBool::new(false);
@@ -75,7 +74,7 @@ pub fn apply_hotkey(settings: &mut Settings, argument: Option<&str>) {
 
 /// `StreamerMode::start`: starts looking for streaming software on
 /// Windows. `ctx` is asked to repaint when what was found changes.
-pub fn start(ctx: &egui::Context) {
+pub fn start(ctx: &crate::Repaint) {
     if !cfg!(windows) || WAKE.get().is_some() {
         return;
     }
@@ -95,7 +94,7 @@ pub fn start(ctx: &egui::Context) {
 }
 
 /// The thread: a 20 second timer while detecting, stopped otherwise.
-fn run(rx: &mpsc::Receiver<Mode>, ctx: &egui::Context) {
+fn run(rx: &mpsc::Receiver<Mode>, ctx: &crate::Repaint) {
     // `setEnabled`: wakes the UI when the state changes.
     let set_enabled = |enabled: bool| {
         if DETECTED.swap(enabled, Ordering::Relaxed) != enabled {

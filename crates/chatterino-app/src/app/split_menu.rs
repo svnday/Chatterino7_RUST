@@ -175,7 +175,9 @@ impl ChatterinoApp {
             "twitch" | "multi" => selected.clone(),
             _ => None,
         };
-        let channel = twitch_name.as_deref().and_then(|c| self.state.channel(c));
+        let channel = twitch_name
+            .as_deref()
+            .and_then(|c| self.session.state.channel(c));
         let (children, active): (&[String], usize) = match &split.multi {
             Some(m) if split.kind == "multi" => (&m.children, m.active),
             _ => (&[], 0),
@@ -185,18 +187,25 @@ impl ChatterinoApp {
             is_twitch: twitch_name.is_some(),
             has_mod_rights: channel.is_some_and(|c| self.has_mod_rights(c)),
             live: channel.is_some_and(|c| c.live.status.live),
-            has_custom_player: !self.settings.get(&keys::CUSTOM_URI_SCHEME).is_empty(),
+            has_custom_player: !self
+                .session
+                .settings
+                .get(&keys::CUSTOM_URI_SCHEME)
+                .is_empty(),
             notified: twitch_name.as_deref().is_some_and(|name| {
                 split_menu::is_notified(
-                    &self.settings.get_serde::<Vec<String>>(TWITCH_CHANNELS),
+                    &self
+                        .session
+                        .settings
+                        .get_serde::<Vec<String>>(TWITCH_CHANNELS),
                     name,
                 )
             }),
             muted: twitch_name.as_deref().is_some_and(|name| {
-                super::is_muted_channel(&self.settings.get(&keys::MUTED_CHANNELS), name)
+                super::is_muted_channel(&self.session.settings.get(&keys::MUTED_CHANNELS), name)
             }),
-            mention_tab_highlights: self.settings.get(&keys::HIGHLIGHT_MENTIONS),
-            logged_in: self.account.is_some(),
+            mention_tab_highlights: self.session.settings.get(&keys::HIGHLIGHT_MENTIONS),
+            logged_in: self.session.account.is_some(),
             can_reload_emotes: true,
             multi_children: children,
             multi_active: active,
@@ -244,7 +253,7 @@ impl ChatterinoApp {
                 }
             }
             MenuAction::OpenInCustomPlayer => {
-                let scheme = self.settings.get(&keys::CUSTOM_URI_SCHEME);
+                let scheme = self.session.settings.get(&keys::CUSTOM_URI_SCHEME);
                 if let Some(url) = twitch_name
                     .as_deref()
                     .and_then(|name| split_menu::custom_player_url(&scheme, name))
@@ -267,7 +276,7 @@ impl ChatterinoApp {
                 self.set_moderation_mode(id, !split.moderation_mode);
             }
             MenuAction::OpenWhispersInBrowser => {
-                if let Some(account) = &self.account {
+                if let Some(account) = &self.session.account {
                     open_url(&split_menu::whispers_url(&account.login));
                 }
             }
@@ -281,7 +290,8 @@ impl ChatterinoApp {
             // SplitHeader::reloadChannelEmotes
             MenuAction::ReloadChannelEmotes => {
                 if let Some(name) = &twitch_name {
-                    self.emotes
+                    self.session
+                        .emotes
                         .reload_channel_emotes(name, std::time::Instant::now());
                 }
             }
@@ -300,25 +310,28 @@ impl ChatterinoApp {
                 ));
             }
             MenuAction::ToggleMentionTabHighlights => {
-                let on = self.settings.get(&keys::HIGHLIGHT_MENTIONS);
-                self.settings.set(&keys::HIGHLIGHT_MENTIONS, !on);
-                self.settings.save();
+                let on = self.session.settings.get(&keys::HIGHLIGHT_MENTIONS);
+                self.session.settings.set(&keys::HIGHLIGHT_MENTIONS, !on);
+                self.session.settings.save();
             }
             MenuAction::ChatterList => self.open_chatter_list(id),
             MenuAction::ToggleNotify => {
                 if let Some(name) = &twitch_name {
-                    let mut list = self.settings.get_serde::<Vec<String>>(TWITCH_CHANNELS);
+                    let mut list = self
+                        .session
+                        .settings
+                        .get_serde::<Vec<String>>(TWITCH_CHANNELS);
                     split_menu::toggle_notification(&mut list, name);
-                    self.settings.set_serde(TWITCH_CHANNELS, &list);
-                    self.settings.save();
+                    self.session.settings.set_serde(TWITCH_CHANNELS, &list);
+                    self.session.settings.save();
                 }
             }
             MenuAction::ToggleMuted => {
                 if let Some(name) = &twitch_name {
-                    let mut muted = self.settings.get(&keys::MUTED_CHANNELS);
+                    let mut muted = self.session.settings.get(&keys::MUTED_CHANNELS);
                     super::toggle_muted_channel(&mut muted, &Channel::new(name).name);
-                    self.settings.set(&keys::MUTED_CHANNELS, muted);
-                    self.settings.save();
+                    self.session.settings.set(&keys::MUTED_CHANNELS, muted);
+                    self.session.settings.save();
                 }
             }
             MenuAction::ClearMessages => {
@@ -326,8 +339,11 @@ impl ChatterinoApp {
                     .then(|| self.multi.get(&id))
                     .flatten()
                     .map(|m| &m.channel);
-                let shown =
-                    merged.or_else(|| selected.as_deref().and_then(|n| self.state.channel(n)));
+                let shown = merged.or_else(|| {
+                    selected
+                        .as_deref()
+                        .and_then(|n| self.session.state.channel(n))
+                });
                 if let Some(channel) = shown {
                     self.chat_view.clear_messages(id, channel);
                 }
@@ -409,19 +425,22 @@ impl ChatterinoApp {
             "openSubscriptionPage" => MenuAction::Subscribe,
             "setChannelNotification" => {
                 if let Some(name) = twitch_name {
-                    let mut list = self.settings.get_serde::<Vec<String>>(TWITCH_CHANNELS);
+                    let mut list = self
+                        .session
+                        .settings
+                        .get_serde::<Vec<String>>(TWITCH_CHANNELS);
                     split_menu::set_notification(&mut list, &name, mode);
-                    self.settings.set_serde(TWITCH_CHANNELS, &list);
-                    self.settings.save();
+                    self.session.settings.set_serde(TWITCH_CHANNELS, &list);
+                    self.session.settings.save();
                 }
                 return;
             }
             "setHighlightSounds" => {
                 if let Some(name) = twitch_name {
-                    let mut muted = self.settings.get(&keys::MUTED_CHANNELS);
+                    let mut muted = self.session.settings.get(&keys::MUTED_CHANNELS);
                     split_menu::set_muted(&mut muted, &name, mode);
-                    self.settings.set(&keys::MUTED_CHANNELS, muted);
-                    self.settings.save();
+                    self.session.settings.set(&keys::MUTED_CHANNELS, muted);
+                    self.session.settings.save();
                 }
                 return;
             }
@@ -441,17 +460,7 @@ impl ChatterinoApp {
     /// `TwitchChannel::reconnect` → `TwitchIrcServer::connect`: a fresh
     /// connection that joins every channel again.
     fn reconnect(&mut self) {
-        self.client.shutdown();
-        let read_mode = super::read_mode(&self.settings);
-        let (client, events) =
-            super::start_client(&self.runtime, &self.ctx, self.account.as_ref(), read_mode);
-        self.client = client;
-        self.events = events;
-        self.state.connected = false;
-        self.state.status = "Connecting...".to_owned();
-        for channel in &self.state.channels {
-            let _ = self.client.join(&channel.name);
-        }
+        self.session.reconnect();
     }
 
     /// The open "How to..." window.

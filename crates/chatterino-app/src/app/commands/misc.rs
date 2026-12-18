@@ -48,7 +48,12 @@ fn open_link(app: &mut ChatterinoApp, channel: &str, url: &str) {
 
 /// `/uptime`.
 pub fn uptime(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
-    let Some(channel) = app.state.channel(&ctx.channel).filter(|c| !c.is_special()) else {
+    let Some(channel) = app
+        .session
+        .state
+        .channel(&ctx.channel)
+        .filter(|c| !c.is_special())
+    else {
         app.add_system_message(
             &ctx.channel,
             "The /uptime command only works in Twitch Channels.",
@@ -98,7 +103,7 @@ pub fn open_usercard(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
     let mut split = ctx.split;
     if let Some(other) = ctx.words.get(2) {
         let other = strip_channel_name(other).to_lowercase();
-        if app.state.channel(&other).is_none() {
+        if app.session.state.channel(&other).is_none() {
             app.add_system_message(
                 &ctx.channel,
                 "A usercard can only be displayed for a channel that is currently opened in \
@@ -165,6 +170,7 @@ streamlink. If no argument is specified, open the current Twitch channel instead
     let target = match ctx.words.get(1).filter(|t| !t.is_empty()) {
         Some(target) => target.clone(),
         None => match app
+            .session
             .state
             .channel(&ctx.channel)
             .filter(|c| !c.is_special() && !ctx.channel.is_empty())
@@ -201,7 +207,7 @@ window. If no channel argument is specified, open the currently selected split i
 
 /// Clears the split's view, leaving the channel and other splits alone.
 pub fn clearmessages(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
-    if let Some(channel) = app.state.channel(&ctx.channel) {
+    if let Some(channel) = app.session.state.channel(&ctx.channel) {
         app.chat_view.clear_messages(ctx.split, channel);
     }
     String::new()
@@ -298,7 +304,7 @@ pub fn send_raw_message(app: &mut ChatterinoApp, ctx: &CommandContext) -> String
     let line = ctx.words[1..].join(" ");
     match IrcMessage::parse(&line) {
         Ok(msg) => {
-            if let Err(err) = app.client.send_raw(msg) {
+            if let Err(err) = app.session.client.send_raw(msg) {
                 app.add_system_message(&ctx.channel, &format!("Could not send: {err}"));
             }
         }
@@ -321,6 +327,7 @@ pub fn inject_fake_message(app: &mut ChatterinoApp, ctx: &CommandContext) -> Str
     let line = ctx.words[1..].join(" ");
     match IrcMessage::parse(&line) {
         Ok(msg) => app
+            .session
             .state
             .apply(&ClientEvent::Event(TwitchEvent::from_irc(msg))),
         Err(err) => app.add_system_message(&ctx.channel, &format!("Invalid IRC message: {err}")),

@@ -66,14 +66,16 @@ fn announce_color(app: &mut ChatterinoApp, ctx: &CommandContext, color: &str) ->
     };
     let text = ctx.words[1..].join(" ");
     let color = color.to_owned();
-    let helix = app.helix.clone();
-    app.services.spawn_command(ctx.channel.clone(), async move {
-        helix
-            .send_chat_announcement(&room_id, &moderator, &text, &color)
-            .await
-            .err()
-            .map(|e| format_announcement_error(&e))
-    });
+    let helix = app.session.helix.clone();
+    app.session
+        .services
+        .spawn_command(ctx.channel.clone(), async move {
+            helix
+                .send_chat_announcement(&room_id, &moderator, &text, &color)
+                .await
+                .err()
+                .map(|e| format_announcement_error(&e))
+        });
     String::new()
 }
 
@@ -145,23 +147,25 @@ pub fn start_raid(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         );
         return String::new();
     }
-    if app.account.is_none() {
+    if app.session.account.is_none() {
         app.add_system_message(&ctx.channel, "You must be logged in to start a raid!");
         return String::new();
     }
     let target = strip_channel_name(&ctx.words[1]).to_owned();
-    let helix = app.helix.clone();
-    app.services.spawn_command(ctx.channel.clone(), async move {
-        let Ok(user) = helix.get_user_by_name(&target).await else {
-            // Equivalent error from IRC.
-            return Some(format!("Invalid username: {target}"));
-        };
-        helix
-            .start_raid(&room_id, &user.id)
-            .await
-            .err()
-            .map(|e| format_start_raid_error(&e))
-    });
+    let helix = app.session.helix.clone();
+    app.session
+        .services
+        .spawn_command(ctx.channel.clone(), async move {
+            let Ok(user) = helix.get_user_by_name(&target).await else {
+                // Equivalent error from IRC.
+                return Some(format!("Invalid username: {target}"));
+            };
+            helix
+                .start_raid(&room_id, &user.id)
+                .await
+                .err()
+                .map(|e| format_start_raid_error(&e))
+        });
     String::new()
 }
 
@@ -177,18 +181,20 @@ raid.",
         );
         return String::new();
     }
-    if app.account.is_none() {
+    if app.session.account.is_none() {
         app.add_system_message(&ctx.channel, "You must be logged in to cancel the raid!");
         return String::new();
     }
-    let helix = app.helix.clone();
-    app.services.spawn_command(ctx.channel.clone(), async move {
-        helix
-            .cancel_raid(&room_id)
-            .await
-            .err()
-            .map(|e| format_cancel_raid_error(&e))
-    });
+    let helix = app.session.helix.clone();
+    app.session
+        .services
+        .spawn_command(ctx.channel.clone(), async move {
+            helix
+                .cancel_raid(&room_id)
+                .await
+                .err()
+                .map(|e| format_cancel_raid_error(&e))
+        });
     String::new()
 }
 
@@ -226,18 +232,20 @@ pub fn send_shoutout(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         return String::new();
     }
     let target = strip_channel_name(&ctx.words[1]).to_owned();
-    let helix = app.helix.clone();
-    app.services.spawn_command(ctx.channel.clone(), async move {
-        let Ok(user) = helix.get_user_by_name(&target).await else {
-            return Some(format!("Invalid username: {target}"));
-        };
-        Some(
-            match helix.send_shoutout(&room_id, &user.id, &moderator).await {
-                Ok(()) => format!("Sent shoutout to {}", user.login),
-                Err(e) => format_shoutout_error(&e),
-            },
-        )
-    });
+    let helix = app.session.helix.clone();
+    app.session
+        .services
+        .spawn_command(ctx.channel.clone(), async move {
+            let Ok(user) = helix.get_user_by_name(&target).await else {
+                return Some(format!("Invalid username: {target}"));
+            };
+            Some(
+                match helix.send_shoutout(&room_id, &user.id, &moderator).await {
+                    Ok(()) => format!("Sent shoutout to {}", user.login),
+                    Err(e) => format_shoutout_error(&e),
+                },
+            )
+        });
     String::new()
 }
 
@@ -281,7 +289,7 @@ for the current channel. Valid length options are 30, 60, 90, 120, 150, and 180 
         );
         return String::new();
     }
-    if app.account.is_none() {
+    if app.session.account.is_none() {
         app.add_system_message(
             &ctx.channel,
             "You must be logged in to use the /commercial command.",
@@ -289,17 +297,19 @@ for the current channel. Valid length options are 30, 60, 90, 120, 150, and 180 
         return String::new();
     }
     let length = to_int(&ctx.words[1]).unwrap_or(0);
-    let helix = app.helix.clone();
-    app.services.spawn_command(ctx.channel.clone(), async move {
-        Some(match helix.start_commercial(&room_id, length).await {
-            Ok(ad) => format!(
-                "Starting {} second long commercial break. Keep in mind you are still live and \
+    let helix = app.session.helix.clone();
+    app.session
+        .services
+        .spawn_command(ctx.channel.clone(), async move {
+            Some(match helix.start_commercial(&room_id, length).await {
+                Ok(ad) => format!(
+                    "Starting {} second long commercial break. Keep in mind you are still live and \
 not all viewers will receive a commercial. You may run another commercial in {} seconds.",
-                ad.length, ad.retry_after
-            ),
-            Err(e) => format_commercial_error(&e),
-        })
-    });
+                    ad.length, ad.retry_after
+                ),
+                Err(e) => format_commercial_error(&e),
+            })
+        });
     String::new()
 }
 
@@ -400,6 +410,7 @@ pub fn clip(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
 
     // TwitchChannel::createClip
     let live = app
+        .session
         .state
         .channel(&ctx.channel)
         .is_some_and(|c| c.live.status.live);
@@ -423,9 +434,10 @@ pub fn clip(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         timers.insert(ctx.channel.clone(), now);
     }
     app.add_system_message(&ctx.channel, "Creating clip...");
-    let helix = app.helix.clone();
+    let helix = app.session.helix.clone();
     let channel = ctx.channel.clone();
-    app.services
+    app.session
+        .services
         .spawn_command_message(ctx.channel.clone(), async move {
             let msg = match helix.create_clip(&room_id, &title, duration).await {
                 Ok(clip) => clip_created_message(&clip),
@@ -448,7 +460,7 @@ pub fn marker(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
     let Some(room_id) = twitch_room_id(app, ctx, "/marker") else {
         return String::new();
     };
-    if app.account.is_none() {
+    if app.session.account.is_none() {
         app.add_system_message(
             &ctx.channel,
             "You need to be logged in to create stream markers!",
@@ -456,6 +468,7 @@ pub fn marker(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         return String::new();
     }
     let live = app
+        .session
         .state
         .channel(&ctx.channel)
         .is_some_and(|c| c.live.status.live);
@@ -470,31 +483,33 @@ live streaming.",
     }
     // Webchat cuts descriptions to 140 characters.
     let description: String = ctx.words[1..].join(" ").chars().take(140).collect();
-    let helix = app.helix.clone();
-    app.services.spawn_command(ctx.channel.clone(), async move {
-        Some(
-            match helix.create_stream_marker(&room_id, &description).await {
-                Ok(marker) => format!(
-                    "Successfully added a stream marker at {}{}",
-                    format_time(marker.position_seconds),
-                    if marker.description.is_empty() {
-                        String::new()
-                    } else {
-                        format!(": \"{}\"", marker.description)
-                    }
-                ),
-                Err(e) => format!(
-                    "Failed to create stream marker - {}",
-                    match e.kind {
-                        ErrorKind::UserNotAuthorized =>
-                            "you don't have permission to perform that action.",
-                        ErrorKind::UserNotAuthenticated => "you need to re-authenticate.",
-                        _ => "an unknown error occurred.",
-                    }
-                ),
-            },
-        )
-    });
+    let helix = app.session.helix.clone();
+    app.session
+        .services
+        .spawn_command(ctx.channel.clone(), async move {
+            Some(
+                match helix.create_stream_marker(&room_id, &description).await {
+                    Ok(marker) => format!(
+                        "Successfully added a stream marker at {}{}",
+                        format_time(marker.position_seconds),
+                        if marker.description.is_empty() {
+                            String::new()
+                        } else {
+                            format!(": \"{}\"", marker.description)
+                        }
+                    ),
+                    Err(e) => format!(
+                        "Failed to create stream marker - {}",
+                        match e.kind {
+                            ErrorKind::UserNotAuthorized =>
+                                "you don't have permission to perform that action.",
+                            ErrorKind::UserNotAuthenticated => "you need to re-authenticate.",
+                            _ => "an unknown error occurred.",
+                        }
+                    ),
+                },
+            )
+        });
     String::new()
 }
 
@@ -514,7 +529,7 @@ pub fn format_update_channel_error(update: &str, error: &Error) -> String {
 /// The room ID for `/settitle` and `/setgame`, which check the usage
 /// before the channel.
 fn editable_room_id(app: &mut ChatterinoApp, ctx: &CommandContext, what: &str) -> Option<String> {
-    let channel = app.state.channel(&ctx.channel)?;
+    let channel = app.session.state.channel(&ctx.channel)?;
     if ctx.words.len() < 2 {
         let usage = if what == "title" {
             "Usage: /settitle <stream title>"
@@ -543,13 +558,15 @@ pub fn set_title(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         // `updateChannel` sends nothing and calls back nothing.
         return String::new();
     }
-    let helix = app.helix.clone();
-    app.services.spawn_command(ctx.channel.clone(), async move {
-        Some(match helix.update_channel(&room_id, "", "", &title).await {
-            Ok(()) => format!("Updated title to {title}"),
-            Err(e) => format_update_channel_error("title", &e),
-        })
-    });
+    let helix = app.session.helix.clone();
+    app.session
+        .services
+        .spawn_command(ctx.channel.clone(), async move {
+            Some(match helix.update_channel(&room_id, "", "", &title).await {
+                Ok(()) => format!("Updated title to {title}"),
+                Err(e) => format_update_channel_error("title", &e),
+            })
+        });
     String::new()
 }
 
@@ -558,27 +575,29 @@ pub fn set_game(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         return String::new();
     };
     let name = ctx.words[1..].join(" ");
-    let helix = app.helix.clone();
-    app.services.spawn_command(ctx.channel.clone(), async move {
-        let Ok(games) = helix.search_games(&name).await else {
-            return Some("Failed to look up game.".to_owned());
-        };
-        // The first exact (case-insensitive) match, else the first result.
-        let lower = name.to_lowercase();
-        let Some(game) = games
-            .iter()
-            .find(|g| g.name.to_lowercase() == lower)
-            .or_else(|| games.first())
-        else {
-            return Some("Game not found.".to_owned());
-        };
-        Some(
-            match helix.update_channel(&room_id, &game.id, "", "").await {
-                Ok(()) => format!("Updated game to {}", game.name),
-                Err(e) => format_update_channel_error("game", &e),
-            },
-        )
-    });
+    let helix = app.session.helix.clone();
+    app.session
+        .services
+        .spawn_command(ctx.channel.clone(), async move {
+            let Ok(games) = helix.search_games(&name).await else {
+                return Some("Failed to look up game.".to_owned());
+            };
+            // The first exact (case-insensitive) match, else the first result.
+            let lower = name.to_lowercase();
+            let Some(game) = games
+                .iter()
+                .find(|g| g.name.to_lowercase() == lower)
+                .or_else(|| games.first())
+            else {
+                return Some("Game not found.".to_owned());
+            };
+            Some(
+                match helix.update_channel(&room_id, &game.id, "", "").await {
+                    Ok(()) => format!("Updated game to {}", game.name),
+                    Err(e) => format_update_channel_error("game", &e),
+                },
+            )
+        });
     String::new()
 }
 

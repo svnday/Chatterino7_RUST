@@ -32,7 +32,6 @@ mod search_popup;
 mod selection;
 mod settings_dialog;
 mod split_input;
-mod streamer_mode;
 mod streamlink;
 mod toasts;
 mod user_card;
@@ -40,7 +39,7 @@ mod user_notes;
 mod window_hotkeys;
 
 // The session modules shared with the GPUI renderer keep their old paths.
-use chatterino_session::{accounts, emotes, sound, twitch_services};
+use chatterino_session::{accounts, emotes, sound, streamer_mode, twitch_services};
 
 /// `FileLogger`: the file named by `CHATTERINO_LOG_TO_FILE`
 /// (`env::LOG_TO_FILE`), truncated at start.

@@ -96,11 +96,15 @@ fn format_chatters_error(error: &Error) -> String {
 /// Whether the channel is a Twitch channel with a room (not `/mentions`
 /// and the like): `ctx.twitchChannel != nullptr`.
 fn is_real_channel(app: &ChatterinoApp, name: &str) -> bool {
-    app.state.channel(name).is_some_and(|c| !c.is_special())
+    app.session
+        .state
+        .channel(name)
+        .is_some_and(|c| !c.is_special())
 }
 
 fn room_id(app: &ChatterinoApp, name: &str) -> String {
-    app.state
+    app.session
+        .state
         .channel(name)
         .and_then(|c| c.room_state.room_id.clone())
         .unwrap_or_default()
@@ -113,6 +117,7 @@ pub fn send_whisper(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         return String::new();
     }
     let Some((me, my_login)) = app
+        .session
         .account
         .as_ref()
         .map(|a| (a.user_id.clone(), a.login.clone()))
@@ -123,8 +128,9 @@ pub fn send_whisper(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
     let shown_target = ctx.words[1].clone();
     let target = strip_channel_name(&ctx.words[1]).to_owned();
     let text = ctx.words[2..].join(" ");
-    let helix = app.helix.clone();
-    app.services
+    let helix = app.session.helix.clone();
+    app.session
+        .services
         .spawn_command_outputs(ctx.channel.clone(), async move {
             let Ok(user) = helix.get_user_by_name(&target).await else {
                 return vec![CommandOutput::System(
@@ -162,7 +168,7 @@ fn block_command(app: &mut ChatterinoApp, ctx: &CommandContext, block: bool) -> 
         app.add_system_message(&ctx.channel, &format!("Usage: {name} <user>"));
         return String::new();
     }
-    if app.account.is_none() {
+    if app.session.account.is_none() {
         app.add_system_message(
             &ctx.channel,
             &format!("You must be logged in to {verb} someone!"),
@@ -170,8 +176,9 @@ fn block_command(app: &mut ChatterinoApp, ctx: &CommandContext, block: bool) -> 
         return String::new();
     }
     let target = strip_channel_name(&ctx.words[1]).to_owned();
-    let helix = app.helix.clone();
-    app.services
+    let helix = app.session.helix.clone();
+    app.session
+        .services
         .spawn_command_outputs(ctx.channel.clone(), async move {
             let Ok(user) = helix.get_user_by_name(&target).await else {
                 return vec![CommandOutput::System(format!(
@@ -229,7 +236,7 @@ going to be removed soon.",
 /// `/color <color>`.
 pub fn update_user_color(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
     // `isTwitchChannel()`: true for /whispers, /mentions and the like too.
-    if app.state.channel(&ctx.channel).is_none() {
+    if app.session.state.channel(&ctx.channel).is_none() {
         app.add_system_message(
             &ctx.channel,
             "The /color command only works in Twitch channels.",
@@ -237,7 +244,7 @@ pub fn update_user_color(app: &mut ChatterinoApp, ctx: &CommandContext) -> Strin
         return String::new();
     }
     let valid = VALID_HELIX_COLORS.join(", ");
-    let Some(user_id) = app.account.as_ref().map(|a| a.user_id.clone()) else {
+    let Some(user_id) = app.session.account.as_ref().map(|a| a.user_id.clone()) else {
         app.add_system_message(
             &ctx.channel,
             "You must be logged in to use the /color command.",
@@ -255,8 +262,8 @@ pub fn update_user_color(app: &mut ChatterinoApp, ctx: &CommandContext) -> Strin
         return String::new();
     };
     let color = clean_helix_color_name(color);
-    let helix = app.helix.clone();
-    app.services.spawn_command(ctx.channel.clone(), async move {
+    let helix = app.session.helix.clone();
+    app.session.services.spawn_command(ctx.channel.clone(), async move {
         Some(match helix.update_user_chat_color(&user_id, &color).await {
             Ok(()) => format!("Your color has been changed to {color}."),
             Err(error) => {
@@ -287,20 +294,23 @@ pub fn chatters(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
     }
     let room = room_id(app, &ctx.channel);
     let me = app
+        .session
         .account
         .as_ref()
         .map(|a| a.user_id.clone())
         .unwrap_or_default();
-    let helix = app.helix.clone();
-    app.services.spawn_command(ctx.channel.clone(), async move {
-        Some(match helix.get_chatters(&room, &me, 1).await {
-            Ok(result) => format!(
-                "Chatter count: {}.",
-                chatterino_core::split_header::localize_number(result.total)
-            ),
-            Err(error) => format_chatters_error(&error),
-        })
-    });
+    let helix = app.session.helix.clone();
+    app.session
+        .services
+        .spawn_command(ctx.channel.clone(), async move {
+            Some(match helix.get_chatters(&room, &me, 1).await {
+                Ok(result) => format!(
+                    "Chatter count: {}.",
+                    chatterino_core::split_header::localize_number(result.total)
+                ),
+                Err(error) => format_chatters_error(&error),
+            })
+        });
     String::new()
 }
 

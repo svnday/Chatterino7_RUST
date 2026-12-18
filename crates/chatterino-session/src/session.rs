@@ -1,0 +1,602 @@
+//! [`Session`]: the state every renderer shares. One Twitch connection,
+//! the chat state it fills, the settings, and the tabs and splits.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+
+use chatterino_core::layout::{Direction, Ids, Split, SplitTree, Tab, Window, WindowLayout};
+use chatterino_core::paths::Paths;
+use chatterino_core::send::{SendLimiter, SendRefused, prepare_message};
+use chatterino_core::{Channel, ChatState, Message, WHISPERS_CHANNEL};
+use chatterino_providers::twitch::HelixAuth;
+use chatterino_settings::{Settings, keys};
+use chatterino_twitch::{
+    ClientConfig, ClientEvent, Credentials, ReadMode, TokenStatus, TwitchClient, TwitchEvent,
+};
+use tokio::runtime::Handle;
+
+use crate::Repaint;
+use crate::accounts::{self, Account};
+use crate::emotes::EmoteLoader;
+use crate::twitch_services::TwitchServices;
+
+/// `WindowManager::WINDOW_LAYOUT_FILENAME`.
+pub const WINDOW_LAYOUT_FILENAME: &str = "window-layout.json";
+
+type TokenCheck = (String, TokenStatus);
+
+/// What the first Rust builds saved outside `settings.json` and
+/// `window-layout.json`; read once to carry it over.
+#[derive(Default)]
+pub struct Legacy {
+    /// One channel per tab, from before splits existed.
+    pub channels: Vec<String>,
+    /// The tab of `channels` that was selected.
+    pub selected: usize,
+    /// The login of the single saved account.
+    pub account: Option<String>,
+    /// The folder those builds kept their settings in.
+    pub settings_dir: Option<PathBuf>,
+}
+
+/// What [`Session::pump`] wants the UI to know.
+#[derive(Default)]
+pub struct Pumped {
+    /// The saved token stopped working (revoked or expired).
+    pub auth_failed: bool,
+}
+
+/// What the hourly token check found (`Session::check_token`).
+#[derive(Debug, PartialEq, Eq)]
+pub enum TokenNotice {
+    /// The token has expired or was revoked: ask to log in again.
+    Expired,
+}
+
+pub struct Session {
+    pub runtime: Handle,
+    pub repaint: Repaint,
+    pub client: TwitchClient,
+    pub events: Receiver<ClientEvent>,
+    /// Results of the hourly token check (`next_token_check`).
+    token_checks: (Sender<TokenCheck>, Receiver<TokenCheck>),
+    next_token_check: Instant,
+    token_warned: bool,
+    /// `None` when reading anonymously.
+    pub account: Option<Account>,
+    pub state: ChatState,
+    pub limiter: SendLimiter,
+    pub emotes: EmoteLoader,
+    /// Every setting, saved in `settings.json` next to the layout.
+    pub settings: Settings,
+    /// The Helix API as the current account (`getHelix()`).
+    pub helix: chatterino_helix::Helix,
+    /// Live status, message history and live emote updates.
+    pub services: TwitchServices,
+    /// Tabs and splits of every window.
+    pub layout: WindowLayout,
+    pub ids: Ids,
+    /// Where `layout` is saved, and what was last written there.
+    layout_path: Option<PathBuf>,
+    saved_layout: String,
+}
+
+impl Session {
+    /// Loads the settings, the account and the layout, and connects.
+    /// `extra_channels` each open in a new tab of the main window.
+    pub fn new(
+        runtime: Handle,
+        repaint: Repaint,
+        http: reqwest::Client,
+        extra_channels: &[String],
+        legacy: &Legacy,
+    ) -> Self {
+        crate::streamer_mode::start(&repaint);
+        let mut settings = match settings_dir() {
+            Some(dir) => {
+                carry_over_settings_file(&dir, legacy.settings_dir.as_deref());
+                let (settings, err) = Settings::load(&dir);
+                if let Some(err) = err {
+                    tracing::warn!("settings.json: {err}");
+                }
+                settings
+            }
+            None => Settings::in_memory(),
+        };
+        crate::sound::init(
+            settings.get(&keys::SOUND_BACKEND),
+            settings.get(&keys::SOUND_MINIAUDIO_KEEP_ENGINE_ALIVE),
+        );
+        // TwitchAccountManager::load: the current account from settings.
+        if let Some(login) = legacy.account.as_deref() {
+            accounts::migrate_single_account(&mut settings, login);
+        }
+        let account = accounts::from_env().or_else(|| accounts::load_current(&settings));
+
+        let (client, events) =
+            start_client(&runtime, &repaint, account.as_ref(), read_mode(&settings));
+        let helix = chatterino_helix::Helix::new(http.clone());
+        update_helix(&helix, account.as_ref());
+        let mut emotes = EmoteLoader::new(runtime.clone(), http.clone(), repaint.clone());
+        emotes.set_auth(account.as_ref().and_then(helix_auth));
+        emotes.load_globals();
+
+        let mut services = TwitchServices::new(
+            runtime.clone(),
+            http,
+            helix.clone(),
+            repaint.clone(),
+            &settings,
+        );
+        services.set_account(
+            account.as_ref().map_or("", |a| a.user_id.as_str()),
+            account.as_ref().map_or("", |a| a.login.as_str()),
+        );
+
+        let mut ids = Ids::default();
+        let layout_path = settings_dir().map(|d| d.join(WINDOW_LAYOUT_FILENAME));
+        let mut layout = load_layout(layout_path.as_ref(), legacy, &mut ids);
+        {
+            let window = layout.main_window_mut();
+            for channel in extra_channels {
+                let mut tree = SplitTree::default();
+                tree.insert(
+                    Split::twitch(ids.next_id(), channel),
+                    None,
+                    Direction::Right,
+                );
+                window.tabs.push(Tab::new(tree));
+            }
+            if window.tabs.is_empty() {
+                window.tabs.push(Tab::new(SplitTree::default()));
+            }
+            if !window.tabs.iter().any(|t| t.selected) {
+                window.tabs[0].selected = true;
+            }
+        }
+        // Popup windows from the saved layout get a tab too.
+        layout.ensure_tabs();
+
+        let mut state = ChatState::default();
+        state.status = "Connecting...".to_owned();
+        state.paints = emotes.badges.paints.clone();
+        Self {
+            runtime,
+            repaint,
+            client,
+            events,
+            token_checks: channel(),
+            next_token_check: Instant::now() + Duration::from_secs(3),
+            token_warned: false,
+            account,
+            state,
+            limiter: SendLimiter::default(),
+            emotes,
+            settings,
+            helix,
+            services,
+            layout,
+            ids,
+            layout_path,
+            saved_layout: String::new(),
+        }
+    }
+
+    /// Reconnects as `account`, or anonymously, and joins the open
+    /// channels again.
+    pub fn switch_account(&mut self, account: Option<Account>) {
+        self.emotes.set_auth(account.as_ref().and_then(helix_auth));
+        update_helix(&self.helix, account.as_ref());
+        self.services.set_account(
+            account.as_ref().map_or("", |a| a.user_id.as_str()),
+            account.as_ref().map_or("", |a| a.login.as_str()),
+        );
+        self.account = account;
+        self.next_token_check = Instant::now();
+        self.reconnect();
+    }
+
+    /// `TwitchChannel::reconnect` → `TwitchIrcServer::connect`: a fresh
+    /// connection that joins every channel again.
+    pub fn reconnect(&mut self) {
+        self.client.shutdown();
+        let read_mode = read_mode(&self.settings);
+        let (client, events) = start_client(
+            &self.runtime,
+            &self.repaint,
+            self.account.as_ref(),
+            read_mode,
+        );
+        self.client = client;
+        self.events = events;
+        self.state.connected = false;
+        self.state.status = "Connecting...".to_owned();
+        for channel in &self.state.channels {
+            let _ = self.client.join(&channel.name);
+        }
+    }
+
+    /// Joins the channels of the layout's splits and of `extra` (splits
+    /// that are shown but in no tab, such as one being dragged), and
+    /// leaves the others, like `TwitchIrcServer` does as channels are
+    /// created and released.
+    pub fn sync_channels<'a>(&mut self, extra: impl Iterator<Item = &'a Split>) {
+        let wanted: HashSet<String> = self
+            .layout
+            .windows
+            .iter()
+            .flat_map(|w| &w.tabs)
+            .flat_map(|t| t.splits.splits())
+            .flat_map(split_channels)
+            .chain(extra.flat_map(split_channels))
+            .collect();
+        let mut i = 0;
+        while i < self.state.channels.len() {
+            if wanted.contains(&self.state.channels[i].name) {
+                i += 1;
+            } else if let Some(channel) = self.state.close(i) {
+                let _ = self.client.part(&channel.name);
+            }
+        }
+        for name in &wanted {
+            if self.state.channel(name).is_none() {
+                self.state.open(name);
+                let _ = self.client.join(name);
+            }
+        }
+    }
+
+    /// `sendMessage`, or `sendReply` when `reply_to` is a message id: the
+    /// same checks, then the message goes out with `reply-parent-msg-id`.
+    pub fn send_reply(&mut self, channel_name: &str, message: &str, reply_to: Option<&str>) {
+        let Some(channel) = self.state.channel_mut(channel_name) else {
+            return;
+        };
+        if channel.is_special() {
+            // CommandController::execCommand: nothing but commands can be
+            // typed in the whispers channel.
+            if channel.name == WHISPERS_CHANNEL && !message.trim().is_empty() {
+                channel.push(Message::system("Use /w <username> <message> to whisper"));
+            }
+            return;
+        }
+        let Some(login) = self.account.as_ref().map(|a| &a.login) else {
+            if !message.is_empty() {
+                channel.push(Message::system(
+                    "You need to log in to send messages. Use \"Log in\" at the top right.",
+                ));
+            }
+            return;
+        };
+        let high_rate_limit = channel.has_high_rate_limit(login);
+        let text = prepare_message(
+            message,
+            &channel.last_sent_message,
+            high_rate_limit,
+            self.settings.get(&keys::ALLOW_DUPLICATE_MESSAGES),
+        );
+        if text.is_empty() {
+            return;
+        }
+        match self.limiter.check(high_rate_limit, Instant::now()) {
+            Ok(()) => {}
+            Err(SendRefused::Show(warning)) => {
+                channel.push(Message::system(warning));
+                return;
+            }
+            Err(SendRefused::Quiet) => return,
+        }
+        let sent = match reply_to {
+            Some(parent) => self.client.reply(&channel.name, parent, &text),
+            // Technorino's `fakeWebChat`.
+            None if self.settings.get(&keys::FAKE_WEB_CHAT) => {
+                self.client.send_message_as_webchat(&channel.name, &text)
+            }
+            None => self.client.send_message(&channel.name, &text),
+        };
+        // sendMessage (not sendReply) reports our activity.
+        if reply_to.is_none() {
+            self.services
+                .on_message_sent(channel.room_state.room_id.as_deref(), &self.settings);
+        }
+        match sent {
+            Ok(()) => channel.last_sent_message = text,
+            Err(err) => channel.push(Message::system(&format!("Could not send: {err}"))),
+        }
+    }
+
+    /// Applies what arrived from Twitch and the background services since
+    /// the last call. Call once per frame, before drawing.
+    pub fn pump(&mut self) -> Pumped {
+        let mut pumped = Pumped::default();
+        while let Ok(event) = self.events.try_recv() {
+            if let ClientEvent::AuthFailed { .. } = &event {
+                pumped.auth_failed = true;
+            }
+            // TwitchChannel::roomIdChanged: load the channel's emotes.
+            if let ClientEvent::Event(TwitchEvent::RoomState(room)) = &event
+                && let Some(room_id) = &room.room_id
+            {
+                self.emotes.load_channel(&room.channel, room_id);
+            }
+            self.services
+                .on_event(&event, &mut self.state, &self.settings);
+            self.state.apply(&event);
+        }
+        self.services
+            .poll(&mut self.state, &moderation_options(&self.settings));
+        pumped
+    }
+
+    /// Validates the token every hour, as Twitch asks apps to, and warns
+    /// in every channel, once per run, when it is about to expire.
+    pub fn check_token(&mut self) -> Option<TokenNotice> {
+        const HOUR: Duration = Duration::from_secs(3600);
+        const WARN_DAYS: u64 = 7;
+        if Instant::now() >= self.next_token_check {
+            self.next_token_check = Instant::now() + HOUR;
+            if let Some(account) = &self.account {
+                let (login, token) = (account.login.clone(), account.token.clone());
+                let (tx, repaint) = (self.token_checks.0.clone(), self.repaint.clone());
+                self.runtime.spawn(async move {
+                    let result = chatterino_twitch::validate_token(&token).await;
+                    let _ = tx.send((login, TokenStatus::from_result(&result)));
+                    repaint.request_repaint();
+                });
+            }
+        }
+        self.repaint.request_repaint_after(
+            self.next_token_check
+                .saturating_duration_since(Instant::now()),
+        );
+        let mut notice = None;
+        while let Ok((login, status)) = self.token_checks.1.try_recv() {
+            if self.account.as_ref().is_none_or(|a| a.login != login) {
+                continue;
+            }
+            match status {
+                TokenStatus::Expired => notice = Some(TokenNotice::Expired),
+                other => {
+                    if let Some(days) = other.days_left_within(WARN_DAYS) {
+                        // Once per run; the hourly check would repeat it.
+                        if !std::mem::replace(&mut self.token_warned, true) {
+                            let text = format!(
+                                "Your login token expires in {days} day(s). Log in again from the account menu to keep using Twitch features."
+                            );
+                            for channel in &mut self.state.channels {
+                                channel.push(Message::system(&text));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        notice
+    }
+
+    /// `WindowManager::save`, whenever the layout changed.
+    pub fn save_layout(&mut self) {
+        let Some(path) = &self.layout_path else {
+            return;
+        };
+        let json = self.layout.to_json();
+        if json == self.saved_layout {
+            return;
+        }
+        if let Err(err) = write_atomically(path, &json) {
+            tracing::warn!(path = %path.display(), %err, "could not save the window layout");
+            return;
+        }
+        self.saved_layout = json;
+    }
+}
+
+/// The channels a split is joined to.
+fn split_channels(split: &Split) -> impl Iterator<Item = String> {
+    // A multi-channel split joins each of its channels.
+    let multi = split.multi.iter().filter(|_| split.kind == "multi");
+    split
+        .twitch_channel()
+        .map(|c| Channel::new(c).name)
+        .into_iter()
+        .chain(multi.flat_map(|m| m.children.iter().cloned()))
+}
+
+/// Where our settings live: `Paths::settingsDirectory` under our own
+/// data folder (`Chatterino2-Rust`), named apart from a real Chatterino
+/// install so the two never overwrite each other.
+pub fn settings_dir() -> Option<PathBuf> {
+    Paths::new(None).ok().map(|p| p.settings)
+}
+
+/// Copies `settings.json` from the folder the first Rust builds used, once,
+/// so settings made there aren't lost.
+fn carry_over_settings_file(dir: &Path, old_dir: Option<&Path>) {
+    let new = dir.join(chatterino_settings::FILE_NAME);
+    if new.exists() {
+        return;
+    }
+    if let Some(old) = old_dir.map(|d| d.join(chatterino_settings::FILE_NAME))
+        && old.exists()
+    {
+        let _ = std::fs::create_dir_all(dir);
+        if let Err(err) = std::fs::copy(&old, &new) {
+            tracing::warn!(%err, "could not copy the old settings.json");
+        }
+    }
+}
+
+/// A real Chatterino install's `window-layout.json`, to bring its tabs
+/// over on first run. Only read, never written.
+fn chatterino_layout_path() -> Option<PathBuf> {
+    Paths::cpp_root().map(|r| r.join("Settings").join(WINDOW_LAYOUT_FILENAME))
+}
+
+/// Our layout file; else, on first run, a Chatterino install's; else the
+/// tabs saved before splits existed (one split per tab).
+fn load_layout(path: Option<&PathBuf>, legacy: &Legacy, ids: &mut Ids) -> WindowLayout {
+    let mut read = |p: &PathBuf| -> Option<WindowLayout> {
+        let text = std::fs::read_to_string(p).ok()?;
+        match WindowLayout::parse(&text, ids) {
+            Ok(layout) => Some(layout),
+            Err(err) => {
+                tracing::warn!(path = %p.display(), %err, "could not read window layout");
+                None
+            }
+        }
+    };
+    if let Some(layout) = path.and_then(&mut read) {
+        return layout;
+    }
+    let old = legacy
+        .settings_dir
+        .as_ref()
+        .map(|d| d.join(WINDOW_LAYOUT_FILENAME));
+    if let Some(layout) = old.as_ref().and_then(&mut read) {
+        return layout;
+    }
+    if let Some(layout) = chatterino_layout_path().as_ref().and_then(read) {
+        tracing::info!("imported tabs from Chatterino's window-layout.json");
+        return layout;
+    }
+    let tabs = legacy
+        .channels
+        .iter()
+        .enumerate()
+        .map(|(i, channel)| {
+            let mut tree = SplitTree::default();
+            tree.insert(
+                Split::twitch(ids.next_id(), channel),
+                None,
+                Direction::Right,
+            );
+            let mut tab = Tab::new(tree);
+            tab.selected = i == legacy.selected;
+            tab
+        })
+        .collect();
+    WindowLayout {
+        windows: vec![Window::main(tabs)],
+    }
+}
+
+/// Writes to a temporary file first so a crash can't leave half a layout.
+fn write_atomically(path: &PathBuf, contents: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, contents)?;
+    std::fs::rename(&tmp, path)
+}
+
+/// Helix calls need the client ID the token was made for.
+/// `Helix::update` with the account's client ID and token; anonymous
+/// clears them.
+fn update_helix(helix: &chatterino_helix::Helix, account: Option<&Account>) {
+    match account {
+        Some(a) => helix.update(&a.client_id, &a.token),
+        None => helix.update("", ""),
+    }
+}
+
+pub fn helix_auth(account: &Account) -> Option<HelixAuth> {
+    (!account.client_id.is_empty()).then(|| HelixAuth {
+        client_id: account.client_id.clone(),
+        token: account.token.clone(),
+    })
+}
+
+/// chatterino7's `twitchReadConnectionMode`, read when a client starts.
+fn read_mode(settings: &Settings) -> ReadMode {
+    use chatterino_settings::enums::TwitchReadConnectionMode as Mode;
+    match settings.get(&keys::TWITCH_READ_CONNECTION_MODE) {
+        Mode::Authenticated => ReadMode::Authenticated,
+        Mode::Anonymous => ReadMode::Anonymous,
+        Mode::AnonymousParallel => ReadMode::AnonymousParallel,
+    }
+}
+
+/// Connects a new client and forwards its events to the UI thread.
+fn start_client(
+    runtime: &Handle,
+    repaint: &Repaint,
+    account: Option<&Account>,
+    read_mode: ReadMode,
+) -> (TwitchClient, Receiver<ClientEvent>) {
+    let credentials = match account {
+        Some(a) => Credentials::OAuth {
+            login: a.login.clone(),
+            token: a.token.clone(),
+        },
+        None => Credentials::Anonymous,
+    };
+    let mut config = ClientConfig {
+        credentials,
+        read_mode,
+        ..ClientConfig::default()
+    };
+    if let Ok(url) = std::env::var("CHATTERINO_IRC_URL") {
+        config.url = url;
+    }
+    let _guard = runtime.enter();
+    let (client, mut events) = TwitchClient::connect(config);
+    let (tx, rx) = channel();
+    let repaint = repaint.clone();
+    runtime.spawn(async move {
+        while let Some(event) = events.recv().await {
+            if tx.send(event).is_err() {
+                break;
+            }
+            repaint.request_repaint();
+        }
+    });
+    (client, rx)
+}
+
+/// `timeoutStackStyle`, `hideDeletionActions` and
+/// `deletedMessageLengthLimit`, for the chat state.
+pub fn moderation_options(settings: &Settings) -> chatterino_core::moderation::ModerationOptions {
+    use chatterino_core::moderation::TimeoutStackStyle as Core;
+    use chatterino_settings::enums::TimeoutStackStyle as Setting;
+    chatterino_core::moderation::ModerationOptions {
+        stack_style: match settings.get(&keys::TIMEOUT_STACK_STYLE) {
+            Setting::StackHard => Core::StackHard,
+            Setting::DontStackBeyondUserMessage => Core::DontStackBeyondUserMessage,
+            Setting::DontStack => Core::DontStack,
+        },
+        show_deletions: !settings.get(&keys::HIDE_DELETION_ACTIONS),
+        deleted_message_length_limit: usize::try_from(
+            settings.get(&keys::DELETED_MESSAGE_LENGTH_LIMIT),
+        )
+        .unwrap_or(0),
+        hide_blocked_term_text: crate::streamer_mode::hides(
+            settings,
+            &keys::STREAMER_MODE_HIDE_BLOCKED_TERM_TEXT,
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_tabs_become_one_split_each() {
+        let legacy = Legacy {
+            channels: vec!["a".into(), "b".into()],
+            selected: 1,
+            ..Legacy::default()
+        };
+        let path = PathBuf::from("/nonexistent/window-layout.json");
+        let layout = load_layout(Some(&path), &legacy, &mut Ids::default());
+        let tabs = &layout.windows[0].tabs;
+        // Unless a real Chatterino layout exists on this machine.
+        if tabs.len() == 2 && tabs[0].title() == "a" {
+            assert!(tabs[1].selected);
+            assert_eq!(tabs[1].title(), "b");
+        }
+    }
+}

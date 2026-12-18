@@ -58,27 +58,28 @@ fn viewport_id(uid: WindowUid) -> egui::ViewportId {
 impl ChatterinoApp {
     /// The window being drawn (or acted on): its tabs are the notebook.
     pub(super) fn window(&self) -> &Window {
-        self.layout
+        self.session
+            .layout
             .windows
             .get(self.active_window)
-            .or_else(|| self.layout.windows.iter().find(|w| w.main))
+            .or_else(|| self.session.layout.windows.iter().find(|w| w.main))
             .expect("there is always a main window")
     }
 
     pub(super) fn window_mut(&mut self) -> &mut Window {
-        if self.active_window >= self.layout.windows.len() {
-            self.active_window = self.layout.main_index().unwrap_or(0);
+        if self.active_window >= self.session.layout.windows.len() {
+            self.active_window = self.session.layout.main_index().unwrap_or(0);
         }
-        &mut self.layout.windows[self.active_window]
+        &mut self.session.layout.windows[self.active_window]
     }
 
     /// Runs `f` on the main window (`WindowManager::getMainWindow`), from
     /// whichever window is being drawn.
     pub(super) fn in_main_window<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let before = self.active_window;
-        self.active_window = self.layout.main_index().unwrap_or(0);
+        self.active_window = self.session.layout.main_index().unwrap_or(0);
         let result = f(self);
-        self.active_window = before.min(self.layout.windows.len().saturating_sub(1));
+        self.active_window = before.min(self.session.layout.windows.len().saturating_sub(1));
         result
     }
 
@@ -100,7 +101,7 @@ impl ChatterinoApp {
     /// `WindowManager::createWindow(WindowType::Popup)` and `show`: the
     /// new window opens at `lastPopupSize` and takes the focus.
     fn open_popup(&mut self, window: Window) {
-        let Size { width, height } = self.settings.get(&keys::LAST_POPUP_SIZE);
+        let Size { width, height } = self.session.settings.get(&keys::LAST_POPUP_SIZE);
         let default = keys::LAST_POPUP_SIZE.default();
         let (width, height) = if width > 0 && height > 0 {
             (width, height)
@@ -113,7 +114,7 @@ impl ChatterinoApp {
         ui.size = egui::vec2(width as f32, height as f32) / self.ctx.zoom_factor();
         self.window_uis.insert(uid, ui);
         self.focused = window.tabs[0].splits.splits().first().map(|s| s.id);
-        self.layout.windows.push(window);
+        self.session.layout.windows.push(window);
         self.selected_window = uid;
         self.sync_channels();
         // Opened from inside another popup's pass: draw it next frame.
@@ -139,7 +140,7 @@ impl ChatterinoApp {
         let Some(split) = self.find_split(id).cloned() else {
             return;
         };
-        let window = popup_window::from_split(&split, &mut self.ids);
+        let window = popup_window::from_split(&split, &mut self.session.ids);
         self.open_popup(window);
     }
 
@@ -149,13 +150,13 @@ impl ChatterinoApp {
         let Some(tab) = self.window().tabs.iter().find(|t| t.uid.0 == uid).cloned() else {
             return;
         };
-        let window = popup_window::from_tab(&tab, &mut self.ids);
+        let window = popup_window::from_tab(&tab, &mut self.session.ids);
         self.open_popup(window);
     }
 
     /// `WindowManager::openInPopup`.
     pub(super) fn open_in_popup(&mut self, channel: &str) {
-        let window = popup_window::for_channel(channel, &mut self.ids);
+        let window = popup_window::for_channel(channel, &mut self.session.ids);
         self.open_popup(window);
     }
 
@@ -185,6 +186,7 @@ impl ChatterinoApp {
     /// `WindowActivate`). The focused split follows into that window.
     pub(super) fn track_selected_window(&mut self, ctx: &egui::Context) {
         let windows: Vec<(u64, egui::ViewportId)> = self
+            .session
             .layout
             .windows
             .iter()
@@ -219,6 +221,7 @@ impl ChatterinoApp {
                 self.selected_window
             }
             None => self
+                .session
                 .layout
                 .windows
                 .iter()
@@ -235,7 +238,13 @@ impl ChatterinoApp {
         self.selected_window = selected;
         self.window_order.retain(|u| *u != selected);
         self.window_order.insert(0, selected);
-        let Some(index) = self.layout.windows.iter().position(|w| w.uid.0 == selected) else {
+        let Some(index) = self
+            .session
+            .layout
+            .windows
+            .iter()
+            .position(|w| w.uid.0 == selected)
+        else {
             return;
         };
         let before = self.active_window;
@@ -265,19 +274,19 @@ impl ChatterinoApp {
     /// `lastPopupSize` (`Window::closeEvent`).
     pub(super) fn popup_windows_ui(&mut self, ctx: &egui::Context) {
         let main = self.active_window;
-        let top_most = self.settings.get(&keys::WINDOW_TOP_MOST);
+        let top_most = self.session.settings.get(&keys::WINDOW_TOP_MOST);
         let zoom = ctx.zoom_factor();
         let mut closed = Vec::new();
-        for uid in self.layout.popup_uids() {
-            let Some(index) = self.layout.index_of(uid) else {
+        for uid in self.session.layout.popup_uids() {
+            let Some(index) = self.session.layout.index_of(uid) else {
                 continue;
             };
             let mut state = self.window_uis.remove(&uid.0).unwrap_or_else(|| {
                 // A popup restored from the saved layout
                 // (`WindowManager::initialize`).
-                let window = &self.layout.windows[index];
+                let window = &self.session.layout.windows[index];
                 let mut ui = WindowUi::new();
-                let Size { width, height } = self.settings.get(&keys::LAST_POPUP_SIZE);
+                let Size { width, height } = self.session.settings.get(&keys::LAST_POPUP_SIZE);
                 ui.size = egui::vec2(width.max(100) as f32, height.max(100) as f32) / zoom;
                 if let Some([x, y, w, h]) = window.geometry {
                     // -1 is C++'s "no geometry".
@@ -325,7 +334,7 @@ impl ChatterinoApp {
                 }
                 self.notebook_dialogs_ui(ui.ctx());
                 let info = ui.input(|i| i.viewport().clone());
-                let window = &mut self.layout.windows[index];
+                let window = &mut self.session.layout.windows[index];
                 // In logical pixels like C++; the place only where the
                 // platform tells it (not on Wayland).
                 let size = info
@@ -363,10 +372,10 @@ impl ChatterinoApp {
 
     /// `Window::closeEvent` and `WindowManager::closePopup` for a popup.
     fn close_popup(&mut self, uid: WindowUid) {
-        let Some(index) = self.layout.index_of(uid) else {
+        let Some(index) = self.session.layout.index_of(uid) else {
             return;
         };
-        let window = self.layout.windows.remove(index);
+        let window = self.session.layout.windows.remove(index);
         // A split dragged out of it closes with it.
         if self.split_drag.as_ref().is_some_and(|d| d.window == uid.0) {
             self.split_drag = None;
@@ -376,7 +385,7 @@ impl ChatterinoApp {
             && w > 0
             && h > 0
         {
-            self.settings.set(
+            self.session.settings.set(
                 &keys::LAST_POPUP_SIZE,
                 Size {
                     width: w as i32,
@@ -391,7 +400,7 @@ impl ChatterinoApp {
             .map(|s| s.id)
             .collect();
         self.window_uis.remove(&uid.0);
-        self.active_window = self.layout.main_index().unwrap_or(0);
+        self.active_window = self.session.layout.main_index().unwrap_or(0);
         if self.selected_window == uid.0 {
             self.selected_window = self.window().uid.0;
         }
@@ -404,7 +413,7 @@ impl ChatterinoApp {
 
     /// The viewport a window is drawn in.
     fn viewport_of(&self, uid: u64) -> egui::ViewportId {
-        match self.layout.windows.iter().find(|w| w.uid.0 == uid) {
+        match self.session.layout.windows.iter().find(|w| w.uid.0 == uid) {
             Some(w) if !w.main => viewport_id(w.uid),
             _ => egui::ViewportId::ROOT,
         }
@@ -424,7 +433,8 @@ impl ChatterinoApp {
         let mut order = vec![origin];
         order.extend(self.window_order.iter().copied().filter(|u| *u != origin));
         order.extend(
-            self.layout
+            self.session
+                .layout
                 .windows
                 .iter()
                 .map(|w| w.uid.0)
@@ -520,7 +530,13 @@ impl ChatterinoApp {
             self.cancel_split_drag();
             return;
         };
-        let Some(index) = self.layout.windows.iter().position(|w| w.uid.0 == uid) else {
+        let Some(index) = self
+            .session
+            .layout
+            .windows
+            .iter()
+            .position(|w| w.uid.0 == uid)
+        else {
             self.cancel_split_drag();
             return;
         };
