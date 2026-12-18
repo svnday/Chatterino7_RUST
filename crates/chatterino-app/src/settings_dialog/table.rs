@@ -28,6 +28,9 @@ pub struct Column {
     pub title: &'static str,
     pub kind: ColumnKind,
     pub stretch: bool,
+    /// The narrowest the column gets (`QHeaderView::ResizeToContents`
+    /// columns ask for their content's width).
+    pub min_width: f32,
 }
 
 impl Column {
@@ -36,7 +39,13 @@ impl Column {
             title,
             kind,
             stretch,
+            min_width: 60.0,
         }
+    }
+
+    pub const fn min_width(mut self, width: f32) -> Self {
+        self.min_width = width;
+        self
     }
 }
 
@@ -52,6 +61,19 @@ pub trait Row {
     fn is_heading(&self) -> bool {
         false
     }
+    /// Hidden by a page's own filter (`EditableModelView::hideRow`), such
+    /// as the Hotkeys page's key sequence search.
+    fn hidden(&self) -> bool {
+        false
+    }
+    /// Shown struck out (`QFont::setStrikeOut`).
+    fn strikethrough(&self) -> bool {
+        false
+    }
+    /// A text color for a cell (`Qt::ForegroundRole`).
+    fn color(&self, _column: usize) -> Option<egui::Color32> {
+        None
+    }
 }
 
 /// What happened in the table this frame.
@@ -64,6 +86,8 @@ pub struct TableResponse {
     pub changed: bool,
     /// A text cell was clicked: row and column (`QTableView::clicked`).
     pub clicked: Option<(usize, usize)>,
+    /// A cell was double-clicked: row and column (`QTableView::doubleClicked`).
+    pub double_clicked: Option<(usize, usize)>,
 }
 
 /// `filterSearchResults`: whether any row contains `query` (ignoring case)
@@ -166,6 +190,7 @@ impl EditableTable {
         ui.add_space(4.0);
 
         let visible: Vec<usize> = (0..rows.len())
+            .filter(|i| !rows[*i].hidden())
             .filter(|i| query.is_empty() || row_matches(&rows[*i], query, search_columns))
             .collect();
 
@@ -178,9 +203,11 @@ impl EditableTable {
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
         for column in columns {
             table = table.column(match (column.stretch, column.kind) {
-                (true, _) => TableColumn::remainder().at_least(60.0).clip(true),
+                (true, _) => TableColumn::remainder()
+                    .at_least(column.min_width)
+                    .clip(true),
                 (false, ColumnKind::Check) => TableColumn::auto().at_least(40.0),
-                (false, _) => TableColumn::auto().at_least(60.0).clip(true),
+                (false, _) => TableColumn::auto().at_least(column.min_width).clip(true),
             });
         }
 
@@ -228,6 +255,12 @@ impl EditableTable {
                                     if rows[index].is_heading() {
                                         text = text.size(20.0);
                                     }
+                                    if rows[index].strikethrough() {
+                                        text = text.strikethrough();
+                                    }
+                                    if let Some(color) = rows[index].color(c) {
+                                        text = text.color(color);
+                                    }
                                     let label = ui.add(
                                         egui::Label::new(text)
                                             .truncate()
@@ -236,6 +269,9 @@ impl EditableTable {
                                     if label.clicked() {
                                         clicked_row = Some(index);
                                         response.clicked = Some((index, c));
+                                    }
+                                    if label.double_clicked() {
+                                        response.double_clicked = Some((index, c));
                                     }
                                     if label.double_clicked() && column.kind == ColumnKind::Text {
                                         self.editing = Some(Editing {
@@ -251,6 +287,9 @@ impl EditableTable {
                     }
                     if row.response().clicked() {
                         clicked_row = Some(index);
+                    }
+                    if row.response().double_clicked() && response.double_clicked.is_none() {
+                        response.double_clicked = Some((index, 0));
                     }
                 });
             }
