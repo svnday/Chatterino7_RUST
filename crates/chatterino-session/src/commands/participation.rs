@@ -12,8 +12,8 @@ use chatterino_core::split_header::localize_number;
 use chatterino_helix::{Poll, Prediction};
 
 use super::CommandContext;
+use super::CommandHost;
 use super::moderation::twitch_room_id_named;
-use crate::app::ChatterinoApp;
 
 const POLL_USAGE: &str = r#"Usage: "/poll --title "<title>" --duration <duration>[time unit] --choice "<choice1>" --choice "<choice2>" [options...]" - Creates a poll for users to vote among the defined options. Title may not exceed 60 characters. There must be between two and five poll choices. Duration must be a positive integer; time unit (optional, default=s) must be one of s, m; maximum duration is 30 minutes. Options: --points <points> to allow spending the specified channel points for each additional vote."#;
 
@@ -86,7 +86,7 @@ pub fn parse_participation(
 /// The shared start of the commands: a Twitch channel (the message has
 /// no period), then parsing, then logged in.
 fn start(
-    app: &mut ChatterinoApp,
+    app: &mut dyn CommandHost,
     ctx: &CommandContext,
     command: &str,
     anonymous: &str,
@@ -96,7 +96,7 @@ fn start(
         ctx,
         &format!("The {command} command only works in Twitch channels"),
     )?;
-    if app.session.account.is_none() {
+    if app.session().account.is_none() {
         app.add_system_message(&ctx.channel, anonymous);
         return None;
     }
@@ -105,7 +105,7 @@ fn start(
 
 // ---------------------------------------------------------------- polls
 
-pub fn create_poll(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn create_poll(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     let Some(room_id) =
         twitch_room_id_named(app, ctx, "The /poll command only works in Twitch channels")
     else {
@@ -118,12 +118,12 @@ pub fn create_poll(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
             return String::new();
         }
     };
-    if app.session.account.is_none() {
+    if app.session().account.is_none() {
         app.add_system_message(&ctx.channel, "You must be logged in to create a poll!");
         return String::new();
     }
-    let helix = app.session.helix.clone();
-    app.session
+    let helix = app.session().helix.clone();
+    app.session()
         .services
         .spawn_command(ctx.channel.clone(), async move {
             Some(
@@ -177,7 +177,7 @@ pub fn poll_ended_text(poll: &Poll) -> String {
 }
 
 /// `/endpoll` and `/cancelpoll`: find the latest poll, then end it.
-fn end_poll(app: &mut ChatterinoApp, ctx: &CommandContext, cancel: bool) -> String {
+fn end_poll(app: &mut dyn CommandHost, ctx: &CommandContext, cancel: bool) -> String {
     let (command, anonymous) = if cancel {
         ("/cancelpoll", "You must be logged in to cancel a poll!")
     } else {
@@ -186,8 +186,8 @@ fn end_poll(app: &mut ChatterinoApp, ctx: &CommandContext, cancel: bool) -> Stri
     let Some(room_id) = start(app, ctx, command, anonymous) else {
         return String::new();
     };
-    let helix = app.session.helix.clone();
-    app.session
+    let helix = app.session().helix.clone();
+    app.session()
         .services
         .spawn_command(ctx.channel.clone(), async move {
             let polls = match helix.get_polls(&room_id, 1).await {
@@ -210,17 +210,17 @@ fn end_poll(app: &mut ChatterinoApp, ctx: &CommandContext, cancel: bool) -> Stri
     String::new()
 }
 
-pub fn end_poll_command(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn end_poll_command(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     end_poll(app, ctx, false)
 }
 
-pub fn cancel_poll(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn cancel_poll(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     end_poll(app, ctx, true)
 }
 
 // ---------------------------------------------------------- predictions
 
-pub fn create_prediction(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn create_prediction(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     let Some(room_id) = twitch_room_id_named(
         app,
         ctx,
@@ -235,15 +235,15 @@ pub fn create_prediction(app: &mut ChatterinoApp, ctx: &CommandContext) -> Strin
             return String::new();
         }
     };
-    if app.session.account.is_none() {
+    if app.session().account.is_none() {
         app.add_system_message(
             &ctx.channel,
             "You must be logged in to create a prediction!",
         );
         return String::new();
     }
-    let helix = app.session.helix.clone();
-    app.session
+    let helix = app.session().helix.clone();
+    app.session()
         .services
         .spawn_command(ctx.channel.clone(), async move {
             Some(
@@ -272,7 +272,7 @@ fn localize(n: i64) -> String {
     if n < 0 { format!("-{text}") } else { text }
 }
 
-pub fn lock_prediction(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn lock_prediction(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     let Some(room_id) = start(
         app,
         ctx,
@@ -281,8 +281,8 @@ pub fn lock_prediction(app: &mut ChatterinoApp, ctx: &CommandContext) -> String 
     ) else {
         return String::new();
     };
-    let helix = app.session.helix.clone();
-    app.session
+    let helix = app.session().helix.clone();
+    app.session()
         .services
         .spawn_command(ctx.channel.clone(), async move {
             let predictions = match helix.get_predictions(&room_id, 1).await {
@@ -320,7 +320,7 @@ pub fn lock_prediction(app: &mut ChatterinoApp, ctx: &CommandContext) -> String 
     String::new()
 }
 
-pub fn cancel_prediction(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn cancel_prediction(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     let Some(room_id) = start(
         app,
         ctx,
@@ -329,8 +329,8 @@ pub fn cancel_prediction(app: &mut ChatterinoApp, ctx: &CommandContext) -> Strin
     ) else {
         return String::new();
     };
-    let helix = app.session.helix.clone();
-    app.session
+    let helix = app.session().helix.clone();
+    app.session()
         .services
         .spawn_command(ctx.channel.clone(), async move {
             let predictions = match helix.get_predictions(&room_id, 1).await {
@@ -443,7 +443,7 @@ pub fn completed_text(result: &Prediction) -> String {
     )
 }
 
-pub fn complete_prediction(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn complete_prediction(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     let Some(room_id) = twitch_room_id_named(
         app,
         ctx,
@@ -458,8 +458,8 @@ pub fn complete_prediction(app: &mut ChatterinoApp, ctx: &CommandContext) -> Str
             return String::new();
         }
     };
-    let helix = app.session.helix.clone();
-    app.session
+    let helix = app.session().helix.clone();
+    app.session()
         .services
         .spawn_command(ctx.channel.clone(), async move {
             let predictions = match helix.get_predictions(&room_id, 1).await {

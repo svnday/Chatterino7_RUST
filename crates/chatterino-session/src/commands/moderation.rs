@@ -15,7 +15,7 @@ use chatterino_core::commands::strip_channel_name;
 use chatterino_helix::{Error, ErrorKind, Helix};
 
 use super::CommandContext;
-use crate::app::ChatterinoApp;
+use super::CommandHost;
 
 pub(super) const MISSING_SCOPE: &str =
     "Missing required scope. Re-login with your account and try again.";
@@ -239,8 +239,8 @@ list the VIPs of this channel."
 
 /// What `parseChannelAction` knows about the current channel: `None`
 /// without one, `Some(None)` when it isn't a Twitch channel.
-fn channel_context(app: &ChatterinoApp, name: &str) -> Option<Option<IncompleteUser>> {
-    let channel = app.session.state.channel(name)?;
+fn channel_context(app: &dyn CommandHost, name: &str) -> Option<Option<IncompleteUser>> {
+    let channel = app.session().state.channel(name)?;
     if channel.is_special() {
         return Some(None);
     }
@@ -258,7 +258,7 @@ fn channel_context(app: &ChatterinoApp, name: &str) -> Option<Option<IncompleteU
 /// The current channel's room ID, or `None` (after saying so) when it
 /// isn't a Twitch channel.
 pub(super) fn twitch_room_id(
-    app: &mut ChatterinoApp,
+    app: &mut dyn CommandHost,
     ctx: &CommandContext,
     command: &str,
 ) -> Option<String> {
@@ -278,7 +278,7 @@ pub(super) fn twitch_room_id(
 /// [`twitch_room_id`] with the whole "only works in Twitch channels"
 /// line given, for commands whose wording differs.
 pub(super) fn twitch_room_id_named(
-    app: &mut ChatterinoApp,
+    app: &mut dyn CommandHost,
     ctx: &CommandContext,
     not_twitch: &str,
 ) -> Option<String> {
@@ -292,8 +292,8 @@ pub(super) fn twitch_room_id_named(
     }
 }
 
-pub(super) fn my_user_id(app: &ChatterinoApp) -> Option<String> {
-    app.session.account.as_ref().map(|a| a.user_id.clone())
+pub(super) fn my_user_id(app: &dyn CommandHost) -> Option<String> {
+    app.session().account.as_ref().map(|a| a.user_id.clone())
 }
 
 /// Which kind of ban an action performs.
@@ -405,7 +405,7 @@ async fn perform(
 
 /// The shared body of `/ban`, `/timeout` and `/unban`.
 fn channel_action_command(
-    app: &mut ChatterinoApp,
+    app: &mut dyn CommandHost,
     ctx: &CommandContext,
     kind: BanKind,
     command: &str,
@@ -448,16 +448,16 @@ fn channel_action_command(
             app.add_system_message(&ctx.channel, "Failed to warn, you must specify a reason");
             break;
         }
-        let helix = app.session.helix.clone();
+        let helix = app.session().helix.clone();
         let source = source_user_id.clone();
-        app.session
+        app.session()
             .services
             .spawn_command(ctx.channel.clone(), perform(helix, kind, action, source));
     }
     String::new()
 }
 
-pub fn send_ban(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn send_ban(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     const USAGE: &str = r#"Usage: "/ban [options...] <username> [reason]" - Permanently prevent a user from chatting via their username. Reason is optional and will be shown to the target user and other moderators. Options: --channel <channel> to override which channel the ban takes place in (can be specified multiple times)."#;
     channel_action_command(
         app,
@@ -469,7 +469,7 @@ pub fn send_ban(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
     )
 }
 
-pub fn send_timeout(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn send_timeout(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     const USAGE: &str = r#"Usage: "/timeout [options...] <username> [duration][time unit] [reason]" - Temporarily prevent a user from chatting. Duration (optional, default=10 minutes) must be a positive integer; time unit (optional, default=s) must be one of s, m, h, d, w; maximum duration is 2 weeks. Combinations like 1d2h are also allowed. Reason is optional and will be shown to the target user and other moderators. Use "/untimeout" to remove a timeout. Options: --channel <channel> to override which channel the timeout takes place in (can be specified multiple times)."#;
     channel_action_command(
         app,
@@ -482,7 +482,7 @@ pub fn send_timeout(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
 }
 
 /// `/unban` and `/untimeout`.
-pub fn unban_user(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn unban_user(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     let command = ctx
         .words
         .first()
@@ -501,7 +501,7 @@ pub fn unban_user(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
     )
 }
 
-pub fn send_warn(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn send_warn(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     const USAGE: &str = r#"Usage: "/warn [options...] <username> <reason>" - Warn a user via their username. Reason is required and will be shown to the target user and other moderators. Options: --channel <channel> to override which channel the warn takes place in (can be specified multiple times)."#;
     channel_action_command(
         app,
@@ -513,7 +513,7 @@ pub fn send_warn(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
     )
 }
 
-pub fn send_ban_by_id(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn send_ban_by_id(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     const USAGE: &str = "Usage: \"/banid <userID> [reason]\" - Permanently prevent a user from \
 chatting via their user ID. Reason is optional and will be shown to the target user and other \
 moderators.";
@@ -530,8 +530,8 @@ moderators.";
     };
     let target = ctx.words[1].clone();
     let reason = ctx.words[2..].join(" ");
-    let helix = app.session.helix.clone();
-    app.session
+    let helix = app.session().helix.clone();
+    app.session()
         .services
         .spawn_command(ctx.channel.clone(), async move {
             helix
@@ -544,7 +544,7 @@ moderators.";
 }
 
 /// The shared body of `/mod`, `/unmod`, `/vip` and `/unvip`.
-fn role_command(app: &mut ChatterinoApp, ctx: &CommandContext, change: RoleChange) -> String {
+fn role_command(app: &mut dyn CommandHost, ctx: &CommandContext, change: RoleChange) -> String {
     let Some(room_id) = twitch_room_id(app, ctx, change.command()) else {
         return String::new();
     };
@@ -552,13 +552,13 @@ fn role_command(app: &mut ChatterinoApp, ctx: &CommandContext, change: RoleChang
         app.add_system_message(&ctx.channel, change.usage());
         return String::new();
     }
-    if app.session.account.is_none() {
+    if app.session().account.is_none() {
         app.add_system_message(&ctx.channel, change.anonymous());
         return String::new();
     }
     let target = strip_channel_name(&ctx.words[1]).to_owned();
-    let helix = app.session.helix.clone();
-    app.session
+    let helix = app.session().helix.clone();
+    app.session()
         .services
         .spawn_command(ctx.channel.clone(), async move {
             let Ok(user) = helix.get_user_by_name(&target).await else {
@@ -573,19 +573,19 @@ fn role_command(app: &mut ChatterinoApp, ctx: &CommandContext, change: RoleChang
     String::new()
 }
 
-pub fn add_moderator(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn add_moderator(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     role_command(app, ctx, RoleChange::AddModerator)
 }
 
-pub fn remove_moderator(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn remove_moderator(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     role_command(app, ctx, RoleChange::RemoveModerator)
 }
 
-pub fn add_vip(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn add_vip(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     role_command(app, ctx, RoleChange::AddVip)
 }
 
-pub fn remove_vip(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn remove_vip(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     role_command(app, ctx, RoleChange::RemoveVip)
 }
 
@@ -607,7 +607,7 @@ fn is_uuid(text: &str) -> bool {
 
 /// `deleteMessages`: `/clear` without a message ID.
 fn delete_messages(
-    app: &mut ChatterinoApp,
+    app: &mut dyn CommandHost,
     ctx: &CommandContext,
     room_id: String,
     message_id: Option<String>,
@@ -624,8 +624,8 @@ fn delete_messages(
         );
         return;
     };
-    let helix = app.session.helix.clone();
-    app.session
+    let helix = app.session().helix.clone();
+    app.session()
         .services
         .spawn_command(ctx.channel.clone(), async move {
             helix
@@ -637,7 +637,7 @@ fn delete_messages(
 }
 
 /// `/clear`.
-pub fn delete_all_messages(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn delete_all_messages(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     if let Some(room_id) = twitch_room_id(app, ctx, "/clear") {
         delete_messages(app, ctx, room_id, None);
     }
@@ -645,7 +645,7 @@ pub fn delete_all_messages(app: &mut ChatterinoApp, ctx: &CommandContext) -> Str
 }
 
 /// `/delete <msg-id>`.
-pub fn delete_one_message(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn delete_one_message(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     let Some(room_id) = twitch_room_id(app, ctx, "/delete") else {
         return String::new();
     };
@@ -660,7 +660,7 @@ pub fn delete_one_message(app: &mut ChatterinoApp, ctx: &CommandContext) -> Stri
         app.add_system_message(&ctx.channel, &format!("Invalid msg-id: \"{message_id}\""));
         return String::new();
     }
-    if let Some(channel) = app.session.state.channel(&ctx.channel) {
+    if let Some(channel) = app.session().state.channel(&ctx.channel) {
         let broadcasters = channel.messages.iter().any(|m| {
             m.has_id(&message_id) && m.sender.login.as_deref() == Some(channel.name.as_str())
         });
@@ -677,7 +677,7 @@ pub fn delete_one_message(app: &mut ChatterinoApp, ctx: &CommandContext) -> Stri
 }
 
 /// `toggleShieldMode`.
-fn toggle_shield_mode(app: &mut ChatterinoApp, ctx: &CommandContext, activate: bool) -> String {
+fn toggle_shield_mode(app: &mut dyn CommandHost, ctx: &CommandContext, activate: bool) -> String {
     let command = if activate { "/shield" } else { "/shieldoff" };
     let Some(room_id) = twitch_room_id(app, ctx, command) else {
         return String::new();
@@ -689,8 +689,8 @@ fn toggle_shield_mode(app: &mut ChatterinoApp, ctx: &CommandContext, activate: b
         );
         return String::new();
     };
-    let helix = app.session.helix.clone();
-    app.session
+    let helix = app.session().helix.clone();
+    app.session()
         .services
         .spawn_command(ctx.channel.clone(), async move {
             Some(
@@ -707,11 +707,11 @@ fn toggle_shield_mode(app: &mut ChatterinoApp, ctx: &CommandContext, activate: b
     String::new()
 }
 
-pub fn shield_mode_on(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn shield_mode_on(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     toggle_shield_mode(app, ctx, true)
 }
 
-pub fn shield_mode_off(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn shield_mode_off(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     toggle_shield_mode(app, ctx, false)
 }
 
@@ -725,7 +725,7 @@ enum Treatment {
 
 /// `addSuspiciousTreatment` / `removeSuspiciousTreatment`.
 fn suspicious_treatment(
-    app: &mut ChatterinoApp,
+    app: &mut dyn CommandHost,
     ctx: &CommandContext,
     command: &'static str,
     usage: &str,
@@ -751,8 +751,8 @@ fn suspicious_treatment(
         return String::new();
     };
     let target = strip_channel_name(&ctx.words[1]).to_owned();
-    let helix = app.session.helix.clone();
-    app.session
+    let helix = app.session().helix.clone();
+    app.session()
         .services
         .spawn_command(ctx.channel.clone(), async move {
             let Ok(user) = helix.get_user_by_name(&target).await else {
@@ -783,7 +783,7 @@ fn suspicious_treatment(
     String::new()
 }
 
-pub fn monitor_user(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn monitor_user(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     suspicious_treatment(
         app,
         ctx,
@@ -793,7 +793,7 @@ pub fn monitor_user(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
     )
 }
 
-pub fn restrict_user(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn restrict_user(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     suspicious_treatment(
         app,
         ctx,
@@ -803,7 +803,7 @@ pub fn restrict_user(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
     )
 }
 
-pub fn unmonitor_user(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn unmonitor_user(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     suspicious_treatment(
         app,
         ctx,
@@ -813,7 +813,7 @@ pub fn unmonitor_user(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
     )
 }
 
-pub fn unrestrict_user(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn unrestrict_user(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     suspicious_treatment(
         app,
         ctx,

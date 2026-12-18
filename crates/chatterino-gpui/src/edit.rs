@@ -41,6 +41,25 @@ impl Editor {
         self.marked = None;
     }
 
+    /// The cursor as a count of characters, as the completion code in
+    /// `chatterino-core` counts.
+    pub fn cursor_chars(&self) -> usize {
+        self.text[..self.cursor].chars().count()
+    }
+
+    /// Replaces everything; the cursor goes after `cursor_chars`
+    /// characters.
+    pub fn set(&mut self, text: &str, cursor_chars: usize) {
+        self.take();
+        self.replace(None, text);
+        let cursor = self
+            .text
+            .char_indices()
+            .nth(cursor_chars)
+            .map_or(self.text.len(), |(i, _)| i);
+        self.move_to(cursor, false);
+    }
+
     /// The whole text, leaving the editor empty.
     pub fn take(&mut self) -> String {
         self.cursor = 0;
@@ -305,6 +324,17 @@ mod tests {
         e.replace(None, "日本語");
         assert_eq!(e.text(), "a日本語b");
         assert_eq!(e.marked(), None);
+    }
+
+    #[test]
+    fn set_places_the_cursor_by_characters() {
+        let mut e = editor("old");
+        e.set("日本語 abc", 2);
+        assert_eq!(e.text(), "日本語 abc");
+        assert_eq!(e.cursor(), 6);
+        assert_eq!(e.cursor_chars(), 2);
+        e.set("ab", 9);
+        assert_eq!(e.cursor(), 2);
     }
 
     #[test]

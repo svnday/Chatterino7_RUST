@@ -17,11 +17,11 @@ use chatterino_core::{Button, Message, Word, WordAction, format_duration};
 use chatterino_helix::{Clip, Error, ErrorKind};
 
 use super::CommandContext;
+use super::CommandHost;
 use super::moderation::{
     MISSING_SCOPE, NOT_AUTHORIZED, RATELIMITED, UNKNOWN, my_user_id, twitch_room_id,
     twitch_room_id_named,
 };
-use crate::app::ChatterinoApp;
 
 /// `formatTime`: empty for zero.
 fn format_time(secs: i64) -> String {
@@ -34,7 +34,7 @@ fn format_time(secs: i64) -> String {
 
 // ------------------------------------------------------------ announce
 
-fn announce_color(app: &mut ChatterinoApp, ctx: &CommandContext, color: &str) -> String {
+fn announce_color(app: &mut dyn CommandHost, ctx: &CommandContext, color: &str) -> String {
     let Some(room_id) = twitch_room_id_named(
         app,
         ctx,
@@ -66,8 +66,8 @@ fn announce_color(app: &mut ChatterinoApp, ctx: &CommandContext, color: &str) ->
     };
     let text = ctx.words[1..].join(" ");
     let color = color.to_owned();
-    let helix = app.session.helix.clone();
-    app.session
+    let helix = app.session().helix.clone();
+    app.session()
         .services
         .spawn_command(ctx.channel.clone(), async move {
             helix
@@ -88,23 +88,23 @@ pub fn format_announcement_error(error: &Error) -> String {
     format!("Failed to send announcement - {reason}")
 }
 
-pub fn announce(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn announce(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     announce_color(app, ctx, "primary")
 }
 
-pub fn announce_blue(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn announce_blue(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     announce_color(app, ctx, "blue")
 }
 
-pub fn announce_green(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn announce_green(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     announce_color(app, ctx, "green")
 }
 
-pub fn announce_orange(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn announce_orange(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     announce_color(app, ctx, "orange")
 }
 
-pub fn announce_purple(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn announce_purple(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     announce_color(app, ctx, "purple")
 }
 
@@ -136,7 +136,7 @@ pub fn format_cancel_raid_error(error: &Error) -> String {
     format!("Failed to cancel the raid - {reason}")
 }
 
-pub fn start_raid(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn start_raid(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     let Some(room_id) = twitch_room_id(app, ctx, "/raid") else {
         return String::new();
     };
@@ -147,13 +147,13 @@ pub fn start_raid(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         );
         return String::new();
     }
-    if app.session.account.is_none() {
+    if app.session().account.is_none() {
         app.add_system_message(&ctx.channel, "You must be logged in to start a raid!");
         return String::new();
     }
     let target = strip_channel_name(&ctx.words[1]).to_owned();
-    let helix = app.session.helix.clone();
-    app.session
+    let helix = app.session().helix.clone();
+    app.session()
         .services
         .spawn_command(ctx.channel.clone(), async move {
             let Ok(user) = helix.get_user_by_name(&target).await else {
@@ -169,7 +169,7 @@ pub fn start_raid(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
     String::new()
 }
 
-pub fn cancel_raid(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn cancel_raid(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     let Some(room_id) = twitch_room_id(app, ctx, "/unraid") else {
         return String::new();
     };
@@ -181,12 +181,12 @@ raid.",
         );
         return String::new();
     }
-    if app.session.account.is_none() {
+    if app.session().account.is_none() {
         app.add_system_message(&ctx.channel, "You must be logged in to cancel the raid!");
         return String::new();
     }
-    let helix = app.session.helix.clone();
-    app.session
+    let helix = app.session().helix.clone();
+    app.session()
         .services
         .spawn_command(ctx.channel.clone(), async move {
             helix
@@ -216,7 +216,7 @@ pub fn format_shoutout_error(error: &Error) -> String {
     format!("Failed to send shoutout - {reason}")
 }
 
-pub fn send_shoutout(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn send_shoutout(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     let Some(room_id) = twitch_room_id(app, ctx, "/shoutout") else {
         return String::new();
     };
@@ -232,8 +232,8 @@ pub fn send_shoutout(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         return String::new();
     }
     let target = strip_channel_name(&ctx.words[1]).to_owned();
-    let helix = app.session.helix.clone();
-    app.session
+    let helix = app.session().helix.clone();
+    app.session()
         .services
         .spawn_command(ctx.channel.clone(), async move {
             let Ok(user) = helix.get_user_by_name(&target).await else {
@@ -277,7 +277,7 @@ fn to_int(word: &str) -> Option<i32> {
     word.trim().parse().ok()
 }
 
-pub fn start_commercial(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn start_commercial(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     let Some(room_id) = twitch_room_id(app, ctx, "/commercial") else {
         return String::new();
     };
@@ -289,7 +289,7 @@ for the current channel. Valid length options are 30, 60, 90, 120, 150, and 180 
         );
         return String::new();
     }
-    if app.session.account.is_none() {
+    if app.session().account.is_none() {
         app.add_system_message(
             &ctx.channel,
             "You must be logged in to use the /commercial command.",
@@ -297,8 +297,8 @@ for the current channel. Valid length options are 30, 60, 90, 120, 150, and 180 
         return String::new();
     }
     let length = to_int(&ctx.words[1]).unwrap_or(0);
-    let helix = app.session.helix.clone();
-    app.session
+    let helix = app.session().helix.clone();
+    app.session()
         .services
         .spawn_command(ctx.channel.clone(), async move {
             Some(match helix.start_commercial(&room_id, length).await {
@@ -394,7 +394,7 @@ clip creation to subscribers, or followers of an unknown duration."
     }
 }
 
-pub fn clip(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn clip(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     let Some(room_id) =
         twitch_room_id_named(app, ctx, "The /clip command only works in Twitch Channels.")
     else {
@@ -410,7 +410,7 @@ pub fn clip(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
 
     // TwitchChannel::createClip
     let live = app
-        .session
+        .session()
         .state
         .channel(&ctx.channel)
         .is_some_and(|c| c.live.status.live);
@@ -434,9 +434,9 @@ pub fn clip(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         timers.insert(ctx.channel.clone(), now);
     }
     app.add_system_message(&ctx.channel, "Creating clip...");
-    let helix = app.session.helix.clone();
+    let helix = app.session().helix.clone();
     let channel = ctx.channel.clone();
-    app.session
+    app.session()
         .services
         .spawn_command_message(ctx.channel.clone(), async move {
             let msg = match helix.create_clip(&room_id, &title, duration).await {
@@ -456,11 +456,11 @@ pub fn clip(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
 
 // --------------------------------------------------------------- marker
 
-pub fn marker(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn marker(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     let Some(room_id) = twitch_room_id(app, ctx, "/marker") else {
         return String::new();
     };
-    if app.session.account.is_none() {
+    if app.session().account.is_none() {
         app.add_system_message(
             &ctx.channel,
             "You need to be logged in to create stream markers!",
@@ -468,7 +468,7 @@ pub fn marker(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         return String::new();
     }
     let live = app
-        .session
+        .session()
         .state
         .channel(&ctx.channel)
         .is_some_and(|c| c.live.status.live);
@@ -483,8 +483,8 @@ live streaming.",
     }
     // Webchat cuts descriptions to 140 characters.
     let description: String = ctx.words[1..].join(" ").chars().take(140).collect();
-    let helix = app.session.helix.clone();
-    app.session
+    let helix = app.session().helix.clone();
+    app.session()
         .services
         .spawn_command(ctx.channel.clone(), async move {
             Some(
@@ -528,8 +528,8 @@ pub fn format_update_channel_error(update: &str, error: &Error) -> String {
 
 /// The room ID for `/settitle` and `/setgame`, which check the usage
 /// before the channel.
-fn editable_room_id(app: &mut ChatterinoApp, ctx: &CommandContext, what: &str) -> Option<String> {
-    let channel = app.session.state.channel(&ctx.channel)?;
+fn editable_room_id(app: &mut dyn CommandHost, ctx: &CommandContext, what: &str) -> Option<String> {
+    let channel = app.session().state.channel(&ctx.channel)?;
     if ctx.words.len() < 2 {
         let usage = if what == "title" {
             "Usage: /settitle <stream title>"
@@ -549,7 +549,7 @@ fn editable_room_id(app: &mut ChatterinoApp, ctx: &CommandContext, what: &str) -
     Some(channel.room_state.room_id.clone().unwrap_or_default())
 }
 
-pub fn set_title(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn set_title(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     let Some(room_id) = editable_room_id(app, ctx, "title") else {
         return String::new();
     };
@@ -558,8 +558,8 @@ pub fn set_title(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         // `updateChannel` sends nothing and calls back nothing.
         return String::new();
     }
-    let helix = app.session.helix.clone();
-    app.session
+    let helix = app.session().helix.clone();
+    app.session()
         .services
         .spawn_command(ctx.channel.clone(), async move {
             Some(match helix.update_channel(&room_id, "", "", &title).await {
@@ -570,13 +570,13 @@ pub fn set_title(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
     String::new()
 }
 
-pub fn set_game(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn set_game(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     let Some(room_id) = editable_room_id(app, ctx, "game") else {
         return String::new();
     };
     let name = ctx.words[1..].join(" ");
-    let helix = app.session.helix.clone();
-    app.session
+    let helix = app.session().helix.clone();
+    app.session()
         .services
         .spawn_command(ctx.channel.clone(), async move {
             let Ok(games) = helix.search_games(&name).await else {

@@ -14,8 +14,8 @@ use chatterino_helix::{Error, ErrorKind, Helix, PinnedChatMessage};
 use chrono::{DateTime, Utc};
 
 use super::CommandContext;
+use super::CommandHost;
 use super::moderation::{my_user_id, twitch_room_id_named};
-use crate::app::ChatterinoApp;
 
 /// `SEND_CHAT_MESSAGE_PIN_DURATION`: how long Send Chat Message pins.
 const SEND_CHAT_MESSAGE_PIN_SECS: i64 = 20 * 60;
@@ -242,7 +242,7 @@ async fn pin_by_id(
 }
 
 /// `/pin`.
-pub fn pin(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn pin(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     let Some(room) =
         twitch_room_id_named(app, ctx, "The /pin command only works in Twitch channels")
     else {
@@ -256,16 +256,16 @@ pub fn pin(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         app.add_system_message(&ctx.channel, PIN_HELP);
         return String::new();
     }
-    let helix = app.session.helix.clone();
+    let helix = app.session().helix.clone();
     if ctx.words.len() <= 1 {
         // showCurrentlyPinnedMessage
         let colors = app
-            .session
+            .session()
             .state
             .channel(&ctx.channel)
             .map(|c| c.user_colors.clone())
             .unwrap_or_default();
-        app.session
+        app.session()
             .services
             .spawn_command_message(ctx.channel.clone(), async move {
                 Some(match helix.get_pinned_chat_message(&room, &me).await {
@@ -285,8 +285,11 @@ pub fn pin(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
             return String::new();
         }
     };
-    let (notifier, channel) = (app.session.services.pinned_notifier(), ctx.channel.clone());
-    app.session
+    let (notifier, channel) = (
+        app.session().services.pinned_notifier(),
+        ctx.channel.clone(),
+    );
+    app.session()
         .services
         .spawn_command_message(ctx.channel.clone(), async move {
             let message = match action {
@@ -324,14 +327,14 @@ pub fn pin(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
 
 /// The banner's "Unpin this Message" (`unpinCurrentMessage`): quiet,
 /// failures only go to the log.
-pub fn unpin_current(app: &mut ChatterinoApp, channel: &str) {
+pub fn unpin_current(app: &mut dyn CommandHost, channel: &str) {
     let (Some(room), Some(me), Some(pin)) = (
-        app.session
+        app.session()
             .state
             .channel(channel)
             .and_then(|c| c.room_state.room_id.clone()),
         my_user_id(app),
-        app.session
+        app.session()
             .services
             .pinned(channel)
             .map(|p| p.message_id.clone()),
@@ -339,11 +342,11 @@ pub fn unpin_current(app: &mut ChatterinoApp, channel: &str) {
         return;
     };
     let (helix, notifier, channel) = (
-        app.session.helix.clone(),
-        app.session.services.pinned_notifier(),
+        app.session().helix.clone(),
+        app.session().services.pinned_notifier(),
         channel.to_owned(),
     );
-    app.session
+    app.session()
         .services
         .spawn_command_message(channel.clone(), async move {
             match helix.unpin_chat_message(&room, &me, &pin).await {
@@ -356,23 +359,23 @@ pub fn unpin_current(app: &mut ChatterinoApp, channel: &str) {
 
 /// The banner's "Unpin After" (`updatePinnedMessageAs`): `None` keeps it
 /// until the stream ends.
-pub fn update_pinned(app: &mut ChatterinoApp, channel: &str, duration: Option<i64>) {
+pub fn update_pinned(app: &mut dyn CommandHost, channel: &str, duration: Option<i64>) {
     let (Some(room), Some(me), Some(pin)) = (
-        app.session
+        app.session()
             .state
             .channel(channel)
             .and_then(|c| c.room_state.room_id.clone()),
         my_user_id(app),
-        app.session.services.pinned(channel).cloned(),
+        app.session().services.pinned(channel).cloned(),
     ) else {
         return;
     };
     let (helix, notifier, name) = (
-        app.session.helix.clone(),
-        app.session.services.pinned_notifier(),
+        app.session().helix.clone(),
+        app.session().services.pinned_notifier(),
         channel.to_owned(),
     );
-    app.session
+    app.session()
         .services
         .spawn_command_message(channel.to_owned(), async move {
             let message = pin_by_id(
@@ -392,7 +395,7 @@ pub fn update_pinned(app: &mut ChatterinoApp, channel: &str, duration: Option<i6
 }
 
 /// `/unpin [message-id]`: without an ID, the pinned message.
-pub fn unpin(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn unpin(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     let Some(room) =
         twitch_room_id_named(app, ctx, "The /unpin command only works in Twitch channels")
     else {
@@ -402,10 +405,13 @@ pub fn unpin(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         app.add_system_message(&ctx.channel, "You must be logged in to unpin messages!");
         return String::new();
     };
-    let helix = app.session.helix.clone();
+    let helix = app.session().helix.clone();
     let given = ctx.words.get(1).cloned();
-    let (notifier, channel) = (app.session.services.pinned_notifier(), ctx.channel.clone());
-    app.session
+    let (notifier, channel) = (
+        app.session().services.pinned_notifier(),
+        ctx.channel.clone(),
+    );
+    app.session()
         .services
         .spawn_command_message(ctx.channel.clone(), async move {
             let id = match given {
