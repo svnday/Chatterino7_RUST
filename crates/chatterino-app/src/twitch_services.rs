@@ -114,10 +114,10 @@ enum Update {
     /// Forget what belonged to the previous account: its Twitch emotes and
     /// the users it whispered with (`TwitchAccount::whisperUsers_`).
     AccountChanged,
-    /// The account's Twitch emotes, name to ID (`reloadEmotes`).
+    /// The account's Twitch emotes and sets (`reloadEmotes`).
     OwnTwitchEmotes {
         for_user: String,
-        emotes: std::collections::HashMap<String, String>,
+        emotes: chatterino_core::own_emotes::OwnTwitchEmotes,
     },
     /// The account's blocked users (`TwitchAccount::loadBlocks`),
     /// replacing the ones known.
@@ -344,8 +344,8 @@ impl TwitchServices {
         }
     }
 
-    /// `TwitchAccount::reloadEmotes`, on every account change. The first
-    /// emote with a name wins, like its `try_emplace`.
+    /// `TwitchAccount::reloadEmotes`, on every account change, with the
+    /// sub and bits set owners' names (`TwitchUsers::resolveID`).
     fn load_own_emotes(&self) {
         if self.user_id.is_empty() {
             return;
@@ -355,11 +355,18 @@ impl TwitchServices {
         self.runtime.spawn(async move {
             match helix.get_user_emotes(&for_user).await {
                 Ok(list) => {
-                    let mut emotes = std::collections::HashMap::with_capacity(list.len());
-                    for e in list {
-                        let name = chatterino_providers::twitch::clean_up_emote_code(&e.name);
-                        emotes.entry(name).or_insert(e.id);
+                    use chatterino_core::own_emotes::OwnTwitchEmotes;
+                    let mut names = std::collections::HashMap::new();
+                    let ids = OwnTwitchEmotes::owner_ids(&list);
+                    // Helix takes at most 100 IDs per request.
+                    for chunk in ids.chunks(100) {
+                        let chunk: Vec<&str> = chunk.iter().map(String::as_str).collect();
+                        match helix.fetch_users(&chunk, &[]).await {
+                            Ok(users) => names.extend(users.into_iter().map(|u| (u.id, u.login))),
+                            Err(err) => tracing::warn!(%err, "Failed to resolve emote owners"),
+                        }
                     }
+                    let emotes = OwnTwitchEmotes::build(&list, &names);
                     let _ = tx.send(Update::OwnTwitchEmotes { for_user, emotes });
                     ctx.request_repaint();
                 }
@@ -891,12 +898,16 @@ impl TwitchServices {
                 text,
             } => state.add_sent_whisper(&sender, &target, &target_login, &text),
             Update::AccountChanged => {
-                state.own_twitch_emotes = std::sync::Arc::default();
+                if let Ok(mut own) = state.own_twitch_emotes.write() {
+                    *own = Default::default();
+                }
                 state.whispers.chatters = Default::default();
             }
             Update::OwnTwitchEmotes { for_user, emotes } => {
-                if for_user == self.user_id {
-                    state.own_twitch_emotes = std::sync::Arc::new(emotes);
+                if for_user == self.user_id
+                    && let Ok(mut own) = state.own_twitch_emotes.write()
+                {
+                    *own = emotes;
                 }
             }
             Update::Blocked { id, login, blocked } => {
