@@ -1913,7 +1913,7 @@ impl ChatterinoApp {
         )
         .and_then(ReplyTarget::new);
         match target {
-            Some(target) => input.set_reply(&self.ctx, Some(target)),
+            Some(target) => input.set_navigated_reply(&self.ctx, Some(target)),
             None if !older && current.is_some() => input.set_reply(&self.ctx, None),
             None => {}
         }
@@ -1934,6 +1934,8 @@ impl ChatterinoApp {
 
     /// Draws the reply thread popups and does what they ask.
     fn thread_popups_ui(&mut self, ctx: &egui::Context) {
+        self.thread_popups
+            .set_input_style(input_style(&self.settings, &self.theme));
         let state = &self.state;
         let channel_of = |name: &str| state.channel(name);
         let events = self.thread_popups.show(
@@ -2714,6 +2716,7 @@ impl ChatterinoApp {
         );
         let input_id = input_ui.make_persistent_id(("split-input-text", id));
         let input = self.inputs.entry(id).or_default();
+        input.style = input_style(&self.settings, &self.theme);
         let completion = self.state.channel(&name).map(|channel| CompletionInput {
             channel,
             commands: &self.command_items,
@@ -2788,6 +2791,11 @@ impl ChatterinoApp {
             let filter: Option<crate::chat_view::MessageFilter<'_>> =
                 (!split.filters.is_empty()).then_some((&include, generation));
             self.chat_view.multi = merged.map(|m| m.indicator);
+            self.chat_view.reply_target = self
+                .inputs
+                .get(&id)
+                .and_then(SplitInput::navigation_target)
+                .map(|r| r.id.to_string());
             let chat_actions = self.chat_view.show(
                 &mut chat_ui,
                 id,
@@ -3654,6 +3662,17 @@ fn multi_channel_page(ui: &mut egui::Ui, dialog: &mut ChannelDialog) {
                 }
             });
     });
+}
+
+/// The input box settings (`showMessageLength`, `showSendButton`,
+/// `messageOverflow`) and the reply prefix color.
+fn input_style(settings: &Settings, theme: &Theme) -> crate::split_input::InputStyle {
+    crate::split_input::InputStyle {
+        show_length: settings.get(&keys::SHOW_MESSAGE_LENGTH),
+        show_send_button: settings.get(&keys::SHOW_SEND_BUTTON),
+        overflow: settings.get(&keys::MESSAGE_OVERFLOW),
+        reply_prefix: rgba(theme.messages.text_colors.chat_placeholder),
+    }
 }
 
 /// Every channel a split shows (`split_channel_name`, but all children

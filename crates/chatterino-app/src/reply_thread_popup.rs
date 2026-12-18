@@ -120,6 +120,13 @@ impl ReplyThreadPopups {
     }
 
     /// The popup's box, for sending.
+    /// The input settings, for every popup's box.
+    pub fn set_input_style(&mut self, style: crate::split_input::InputStyle) {
+        for popup in &mut self.popups {
+            popup.input.style = style;
+        }
+    }
+
     pub fn input_mut(&mut self, popup: u64) -> Option<(&mut SplitInput, u64, &str)> {
         self.popups
             .iter_mut()
