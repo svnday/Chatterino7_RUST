@@ -1,5 +1,6 @@
 mod commands;
 mod notebook;
+mod room_modes;
 mod split_menu;
 mod windows;
 
@@ -338,6 +339,8 @@ pub struct ChatterinoApp {
     /// The split that was clicked or typed in last (`selected split`).
     focused: Option<SplitId>,
     channel_dialog: Option<ChannelDialog>,
+    /// Asking for slow mode seconds or the followers only time.
+    room_mode_prompt: Option<room_modes::RoomModePrompt>,
     dragging: Option<ResizeHandle>,
     split_drag: Option<SplitDrag>,
     /// Every setting, saved in `settings.json` next to the layout.
@@ -548,6 +551,7 @@ impl ChatterinoApp {
             favourite_emotes: settings.get(&keys::FAVOURITE_EMOTES),
             focused: None,
             channel_dialog: None,
+            room_mode_prompt: None,
             dragging: None,
             split_drag: None,
             settings,
@@ -1107,6 +1111,7 @@ impl ChatterinoApp {
             ctx.set_zoom_factor(zoom);
         }
         self.channel_dialog_window();
+        self.room_mode_prompt_window(ctx);
         self.select_filters_window(ctx);
         // Ctrl+F / Ctrl+Shift+F: the default "showSearch" and
         // "showGlobalSearch" split hotkeys.
@@ -1166,6 +1171,7 @@ impl ChatterinoApp {
         let hotkey_split = self.hotkey_split(ctx);
         let typing_in_dialog = self.quick_switcher.is_open()
             || self.channel_dialog.is_some()
+            || self.room_mode_prompt_open()
             || self.notebook_modal_open();
         if !typing_in_dialog {
             for action in window_hotkeys::pressed(ctx, &self.window_hotkeys) {
@@ -2850,8 +2856,22 @@ impl ChatterinoApp {
         if let Some(menu) = menu {
             action = Some(SplitAction::Menu(id, menu));
         }
-        if !modes.is_empty() {
+        // `modeButton_`: for mods, the room modes open a menu that
+        // changes them (`createChatModeMenu`).
+        let mut room_mode = None;
+        let mode_menu = split.kind == "twitch" && channel.is_some_and(|c| self.has_mod_rights(c));
+        if mode_menu && let Some(c) = channel {
+            header_ui
+                .menu_button(egui::RichText::new(&modes).small(), |ui| {
+                    room_mode = room_modes::menu_ui(ui, &c.room_state);
+                })
+                .response
+                .on_hover_text("Room modes");
+        } else if !modes.is_empty() {
             header_ui.small(modes);
+        }
+        if let (Some(mode), Some(name)) = (room_mode, channel_name.as_deref()) {
+            self.room_mode_picked(id, name, mode);
         }
         // The moderation button: a left click toggles moderation mode, or
         // opens the settings first when there are no buttons yet; other
@@ -3328,6 +3348,18 @@ impl eframe::App for ChatterinoApp {
         self.search_popups.set_header_options(header_options);
         self.thread_popups.set_header_options(header_options);
         self.user_cards.set_header_options(header_options);
+        let hidden = crate::chat_view::HiddenMessages {
+            moderated: self.settings.get(&keys::HIDE_MODERATED),
+            // Streamer mode's "Hide moderation actions" (only "Enabled"
+            // counts: detecting streaming software isn't ported).
+            moderation_actions: self.settings.get(&keys::HIDE_MODERATION_ACTIONS)
+                || (self.settings.get(&keys::ENABLE_STREAMER_MODE) == StreamerModeSetting::Enabled
+                    && self.settings.get(&keys::STREAMER_MODE_HIDE_MOD_ACTIONS)),
+        };
+        self.chat_view.set_hidden_messages(hidden);
+        self.search_popups.set_hidden_messages(hidden);
+        self.thread_popups.set_hidden_messages(hidden);
+        self.user_cards.set_hidden_messages(hidden);
         let badge_options = badge_options(&self.settings);
         self.chat_view.set_badge_options(badge_options);
         self.search_popups.set_badge_options(badge_options);
