@@ -1,5 +1,7 @@
 //! The main window: the tab bar, the selected tab's splits and their chat.
 
+mod chat;
+mod emote_picker;
 mod manage;
 mod typing;
 
@@ -25,8 +27,8 @@ use tokio::runtime::Handle;
 
 use self::manage::PromptKind;
 use crate::images::Images;
-use crate::input::{ChatInput, InputColors, InputEvent, Submit};
-use crate::message::{Assets, Style, message_row, theme_color};
+use crate::input::{Cancelled, ChatInput, InputColors, InputEvent, Submit};
+use crate::message::{Assets, OnAction, Style, message_row, theme_color};
 
 const TAB_BAR_HEIGHT: f32 = 28.0;
 const HEADER_HEIGHT: f32 = 26.0;
@@ -130,6 +132,10 @@ pub struct ChatWindow {
     images: Images,
     /// Each split's input, and what listens for its Enter.
     inputs: HashMap<SplitId, typing::SplitInput>,
+    /// The open right-click menu.
+    menu: Option<chat::Menu>,
+    /// The open emote picker.
+    picker: Option<emote_picker::Picker>,
     /// The shown tab changed: its first split's input takes the keys.
     focus_input: bool,
     /// The one-line question that is open, if any.
@@ -187,6 +193,8 @@ impl ChatWindow {
             login_warned: false,
             images,
             inputs: HashMap::new(),
+            menu: None,
+            picker: None,
             focus_input: true,
             prompt: None,
             focus_split: None,
@@ -221,6 +229,7 @@ impl ChatWindow {
             }
         }
         self.session.emotes.poll(&mut self.session.state);
+        self.emote_picker_tick(cx);
         // A loaded image can be another size than the space kept for it.
         if self.images.poll(cx) {
             for view in self.splits.values() {
@@ -264,6 +273,12 @@ impl ChatWindow {
         self.style.watch_streak_header = s.get(&keys::SHOW_WATCH_STREAK_HEADER);
         self.style.header_timestamps = s.get(&keys::SHOW_HEADER_TIMESTAMPS);
         self.style.badges = chatterino_session::BadgeOptions::from_settings(s);
+        self.style.reply_context = !s.get(&keys::HIDE_REPLY_CONTEXT);
+        self.style.name_right_click = crate::message::NameRightClick {
+            plain: s.get(&keys::USERNAME_RIGHT_CLICK_BEHAVIOR),
+            modified: s.get(&keys::USERNAME_RIGHT_CLICK_MODIFIER_BEHAVIOR),
+            modifier: s.get(&keys::USERNAME_RIGHT_CLICK_MODIFIER),
+        };
         self.style.hide_moderated = s.get(&keys::HIDE_MODERATED);
         // `hideModerationActions || shouldHideModActions()`.
         self.style.hide_moderation_actions = s.get(&keys::HIDE_MODERATION_ACTIONS)
@@ -281,6 +296,8 @@ impl ChatWindow {
     }
 
     fn select_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.close_emote_picker(cx);
         for (i, tab) in self
             .session
             .layout
@@ -320,14 +337,24 @@ impl ChatWindow {
             self.inputs.entry(id).or_insert_with(|| {
                 let input = cx.new(|cx| ChatInput::new(colors, cx));
                 let sent = cx.subscribe(&input, move |this, _, Submit(text), cx| {
-                    if this.send(id, text, cx) {
-                        this.sent(id, text);
+                    if let Some(sent) = this.send(id, text, cx) {
+                        this.sent(id, &sent);
                     }
                 });
                 let keys = cx.subscribe(&input, move |this, _, event: &InputEvent, cx| {
                     this.input_event(id, *event, cx);
                 });
-                typing::SplitInput::new(input, [sent, keys])
+                // Escape closes the menu and ends an inline reply.
+                let cancelled = cx.subscribe(&input, move |this, _, _: &Cancelled, cx| {
+                    this.menu = None;
+                    // Escape closes the emote picker before it ends a reply.
+                    if this.picker.as_ref().is_some_and(|p| p.split == id) {
+                        this.close_emote_picker(cx);
+                        return;
+                    }
+                    this.set_reply(id, None, cx);
+                });
+                typing::SplitInput::new(input, [sent, keys, cancelled])
             });
         }
     }
@@ -364,7 +391,7 @@ impl ChatWindow {
     /// `SplitInput`'s Enter (`SplitInput::handleSendMessage`): what was
     /// typed runs as a command if it is one, and what that leaves goes to
     /// the split's channel.
-    fn send(&mut self, split: SplitId, text: &str, cx: &mut Context<Self>) -> bool {
+    fn send(&mut self, split: SplitId, text: &str, cx: &mut Context<Self>) -> Option<String> {
         let channel = self
             .session
             .layout
@@ -374,19 +401,29 @@ impl ChatWindow {
             .flat_map(|tab| tab.splits.splits())
             .find(|s| s.id == split)
             .and_then(split_channel_name);
-        let Some(channel) = channel else {
-            return false;
-        };
+        // The reply ends with the send, whatever comes of it.
+        let reply = self
+            .inputs
+            .get_mut(&split)
+            .and_then(typing::SplitInput::take_reply);
+        let channel = channel?;
         {
             self.command_channel.clone_from(&channel);
-            commands::run_input(self, &channel, split, text, None);
+            // A reply goes to its target (`TwitchChannel::sendReply`),
+            // without the `@name` the input showed.
+            // Text that lost its `@name` is no reply any more.
+            let (text, reply_to) = match reply.as_ref().filter(|reply| reply.kept_by(text)) {
+                Some(reply) => (reply.message(text), Some(reply.id.as_str())),
+                None => (text.to_owned(), None),
+            };
+            commands::run_input(self, &channel, split, &text, reply_to);
             if let Some(text) = self.copied.take() {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
             self.sync_views(cx);
             cx.notify();
+            Some(text)
         }
-        true
     }
 
     /// Tells the channel the running command was typed in that the
@@ -398,12 +435,20 @@ impl ChatWindow {
     }
 
     /// The message a split's list shows at `index`.
-    fn message_element(&mut self, split: SplitId, channel: &str, index: usize) -> AnyElement {
+    fn message_element(
+        &mut self,
+        split: SplitId,
+        channel: &str,
+        index: usize,
+        on_action: &OnAction,
+    ) -> AnyElement {
         let message = self.splits.get(&split).and_then(|view| {
             let channel = self.session.state.channel(channel)?;
             Some((view.index.seq(index), view.index.message(channel, index)?))
         });
         let mut assets = Assets {
+            on_action,
+            can_reply: !channel.starts_with('/') || channel.starts_with("/multi:"),
             images: &mut self.images,
             badges: &self.session.emotes.badges,
             channel,
@@ -608,19 +653,24 @@ impl ChatWindow {
             (Some(channel), Some(view)) => {
                 let this = cx.weak_entity();
                 let id = split.id;
-                div().flex_1().overflow_hidden().child(
+                let on_action = Self::on_action(id, cx);
+                // Two splits can show one channel: the id keeps their
+                // rows' clicks and tooltips apart.
+                div().id(("chat", id)).flex_1().overflow_hidden().child(
                     list(view.list.clone(), move |index, _, cx| {
                         this.upgrade().map_or_else(
                             || div().into_any_element(),
                             |this| {
-                                this.update(cx, |this, _| this.message_element(id, &channel, index))
+                                this.update(cx, |this, _| {
+                                    this.message_element(id, &channel, index, &on_action)
+                                })
                             },
                         )
                     })
                     .size_full(),
                 )
             }
-            _ => div().flex_1(),
+            _ => div().id("no-chat").flex_1(),
         };
         let input = div()
             // One line at least; taller as the text wraps, up to
@@ -641,7 +691,34 @@ impl ChatWindow {
             .bg(theme_color(splits.input.background))
             .border_t_1()
             .border_color(theme_color(splits.header.border))
-            .children(self.inputs.get(&split.id).map(|entry| entry.input.clone()));
+            .children(self.inputs.get(&split.id).map(|entry| entry.input.clone()))
+            // `ui_.emoteButton`.
+            .child({
+                let id = split.id;
+                div()
+                    .id(("emote-button", id))
+                    .flex_none()
+                    .pl(px(6.0))
+                    .cursor_pointer()
+                    .text_color(theme_color(splits.input.text))
+                    .opacity(0.7)
+                    .child("\u{263a}")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_emote_picker(id, cx);
+                    }))
+            });
+        let reply_bar = self.reply_bar(split.id, cx);
+        // The emote picker lies over the bottom of the chat, above the
+        // reply line and the input however tall they are.
+        let chat_height = rect.h - HEADER_HEIGHT - INPUT_HEIGHT;
+        let picker = self.emote_picker(split.id, [rect.w, chat_height], cx);
+        let chat = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .child(chat.size_full())
+            .children(picker);
         div()
             .absolute()
             .left(px(rect.x))
@@ -654,6 +731,7 @@ impl ChatWindow {
             .bg(theme_color(self.theme.messages.backgrounds.regular))
             .child(header)
             .child(chat)
+            .children(reply_bar)
             .child(input)
     }
 }
@@ -661,6 +739,7 @@ impl ChatWindow {
 impl Render for ChatWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.style.pixels_per_point = window.scale_factor();
+        self.focus_emote_picker(window, cx);
         if std::mem::take(&mut self.focus_prompt) {
             self.focus_prompt(window, cx);
             self.focus_input = false;
@@ -716,6 +795,7 @@ impl Render for ChatWindow {
             .child(self.tab_bar(cx))
             .child(body)
             .children(self.prompt_overlay(cx))
+            .children(self.menu_overlay(window, cx))
     }
 }
 
