@@ -1056,6 +1056,9 @@ pub struct MessageTraits {
     pub redeemed: bool,
     pub automod: bool,
     pub low_trust: bool,
+    /// `MessageFlag::RestrictedMessage`: a restricted suspicious user's
+    /// message, hidden by streamer mode (`hideRestrictedUsers`).
+    pub restricted: bool,
     pub watch_streak: bool,
     pub uncategorized_notification: bool,
     pub subscribed_thread: bool,

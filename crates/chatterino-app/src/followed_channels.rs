@@ -90,6 +90,9 @@ pub struct Env<'a> {
     pub user_id: Option<&'a str>,
     /// `customURIScheme`; empty hides "Open in custom player".
     pub custom_scheme: &'a str,
+    /// Streamer mode is on and `/streamerMode/hideViewerCountAndDuration`
+    /// is set: the viewer and uptime cells stay empty.
+    pub hide_viewer_count_and_duration: bool,
 }
 
 impl FollowedChannelsWindow {
@@ -324,7 +327,14 @@ impl FollowedChannelsWindow {
                     row.set_selected(self.selected.as_deref() == Some(&entry.id));
                     for column in Column::ALL {
                         row.col(|ui| {
-                            let text = egui::RichText::new(model::cell(entry, column, now));
+                            let hidden = env.hide_viewer_count_and_duration
+                                && matches!(column, Column::Viewers | Column::Uptime);
+                            let text = if hidden {
+                                String::new()
+                            } else {
+                                model::cell(entry, column, now)
+                            };
+                            let text = egui::RichText::new(text);
                             let text = if entry.live.is_none() {
                                 text.color(weak)
                             } else {

@@ -222,17 +222,23 @@ impl Default for ReplyViewOptions {
 }
 
 /// Messages laid out as nothing (`MessageLayout::actuallyLayout`):
-/// `hideModerated` (timed out or deleted) and `hideModerationActions`
-/// (timeout, ban, deletion and clear lines).
+/// `hideModerated` (timed out or deleted), `hideModerationActions` or
+/// streamer mode's "Hide moderation actions" (timeout, ban, deletion and
+/// clear lines) and streamer mode's "Hide restricted users' messages".
+/// Every view (splits, search, user cards, reply threads) uses them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HiddenMessages {
     pub moderated: bool,
     pub moderation_actions: bool,
+    /// `MessageFlag::RestrictedMessage`.
+    pub restricted: bool,
 }
 
 impl HiddenMessages {
     fn hides(self, msg: &Message) -> bool {
-        (self.moderated && msg.disabled) || (self.moderation_actions && msg.moderation_action)
+        (self.moderated && msg.disabled)
+            || (self.moderation_actions && msg.moderation_action)
+            || (self.restricted && msg.traits.restricted)
     }
 }
 
