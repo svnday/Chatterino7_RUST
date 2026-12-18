@@ -1,7 +1,6 @@
 //! Ported from `controllers/commands/builtin/Misc.cpp`.
 //!
-//! Not ported here yet: `/marker`, `/clip`, `/settitle`, `/setgame`,
-//! `/streamlink`.
+//! Not ported here yet: `/marker`, `/clip`, `/settitle`, `/setgame`.
 
 use chatterino_core::commands::{strip_channel_name, strip_user_name};
 use chatterino_twitch::irc::IrcMessage;
@@ -155,6 +154,29 @@ arguments in any Twitch channel to open its popout chat.";
             &format!("https://www.twitch.tv/popout/{target}/chat?popout="),
         );
     }
+    String::new()
+}
+
+/// `/streamlink [channel/URL]`: the channel or link in Streamlink, or
+/// without one the current Twitch channel.
+pub fn streamlink(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+    const USAGE: &str = "/streamlink [channel/URL]. Open specified Twitch channel or URL in \
+streamlink. If no argument is specified, open the current Twitch channel instead.";
+    let target = match ctx.words.get(1).filter(|t| !t.is_empty()) {
+        Some(target) => target.clone(),
+        None => match app
+            .state
+            .channel(&ctx.channel)
+            .filter(|c| !c.is_special() && !ctx.channel.is_empty())
+        {
+            Some(_) => ctx.channel.clone(),
+            None => {
+                app.add_system_message(&ctx.channel, USAGE);
+                return String::new();
+            }
+        },
+    };
+    crate::streamlink::request(strip_channel_name(&target));
     String::new()
 }
 

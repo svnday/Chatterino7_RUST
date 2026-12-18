@@ -236,6 +236,12 @@ impl ChatterinoApp {
                     open_url(&split_menu::player_url(name));
                 }
             }
+            // `Split::openInStreamlink`.
+            MenuAction::OpenInStreamlink => {
+                if let Some(name) = &twitch_name {
+                    crate::streamlink::request(name);
+                }
+            }
             MenuAction::OpenInCustomPlayer => {
                 let scheme = self.settings.get(&keys::CUSTOM_URI_SCHEME);
                 if let Some(url) = twitch_name
@@ -370,6 +376,7 @@ impl ChatterinoApp {
             "openInBrowser" => MenuAction::OpenInBrowser,
             "openInCustomPlayer" => MenuAction::OpenInCustomPlayer,
             "openPlayerInBrowser" => MenuAction::OpenPlayerInBrowser,
+            "openInStreamlink" => MenuAction::OpenInStreamlink,
             "openViewerList" => MenuAction::ChatterList,
             "clearMessages" => MenuAction::ClearMessages,
             "openModView" => MenuAction::OpenModView,

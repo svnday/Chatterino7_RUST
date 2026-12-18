@@ -51,6 +51,7 @@ pub mod similarity;
 pub mod split_header;
 pub mod split_menu;
 pub mod streamer_mode;
+pub mod streamlink;
 pub mod tab_groups;
 pub mod tab_highlight;
 pub mod tab_history;

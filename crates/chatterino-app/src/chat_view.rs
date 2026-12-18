@@ -1615,6 +1615,11 @@ fn context_menu(
             ));
             ui.close();
         }
+        if ui.button("Open in streamlink").clicked() {
+            // FromTwitchLinkOpenChannelIn::Streamlink
+            crate::streamlink::request(&name);
+            ui.close();
+        }
     }
 
     // addHiddenContextMenuItems
