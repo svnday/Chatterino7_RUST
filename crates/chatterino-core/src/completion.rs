@@ -426,10 +426,13 @@ pub fn smart_tab_emote(items: &[EmoteItem], query: &str, prefix_only: bool) -> V
 pub type UserItem = (String, String);
 
 /// The users a channel can complete (`UserSource::initializeFromChannel`).
-///
-/// Not ported yet: the whispers channel completes the users you whispered.
+/// The whispers channel's chatters are the users you whispered with
+/// (`TwitchAccount::whisperUsers`).
 pub fn user_items(channel: &Channel, settings: &CompletionSettings) -> Vec<UserItem> {
     let mut items: Vec<UserItem> = channel.chatters.all().cloned().collect();
+    if channel.name == crate::WHISPERS_CHANNEL {
+        return items;
+    }
     if settings.always_include_broadcaster && !items.iter().any(|(l, _)| *l == channel.name) {
         items.push((channel.name.clone(), channel.name.clone()));
     }
@@ -840,6 +843,14 @@ impl TabCompletion {
 mod tests {
     use super::*;
     use chatterino_providers::{ImageSet, Provider};
+
+    #[test]
+    fn whispers_complete_whispered_users_only() {
+        let mut whispers = Channel::new(crate::WHISPERS_CHANNEL);
+        whispers.chatters.add_recent_chatter("bob");
+        let items = user_items(&whispers, &CompletionSettings::default());
+        assert_eq!(items, [("bob".to_owned(), "bob".to_owned())]);
+    }
 
     fn emote(name: &str) -> Arc<Emote> {
         Arc::new(Emote {
