@@ -10,7 +10,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
-use chatterino_core::commands::Execution;
 use chatterino_core::layout::{
     Direction, MultiSpec, Rect, ResizeHandle, Split, SplitId, SplitTree, Tab,
 };
@@ -44,7 +43,7 @@ use chatterino_core::highlights::HighlightSettings;
 use chatterino_core::split_header::{self, HeaderSettings};
 use chatterino_core::split_menu::MenuAction;
 use chatterino_session::{Legacy, Session, TokenNotice, settings_dir};
-use commands::{CommandContext, Commands};
+use commands::Commands;
 
 const TABS_KEY: &str = "tabs";
 /// Where highlights and ignored phrases were kept before `settings.json`;
@@ -1482,20 +1481,8 @@ impl ChatterinoApp {
         let input = self.inputs.entry(split).or_default();
         let message = input.message();
         let reply_to = input.reply_target().map(|r| r.id.clone());
-        let env = self.command_env(channel_name);
-        let send = match self.commands.exec_command(&message, &env, false) {
-            Execution::Send(text) => text,
-            Execution::Builtin { command, words } => command(
-                self,
-                &CommandContext {
-                    words,
-                    channel: channel_name.to_owned(),
-                    split,
-                },
-            ),
-        };
         // A reply goes to its target (`TwitchChannel::sendReply`).
-        self.send_reply(channel_name, &send, reply_to.as_deref());
+        commands::run_input(self, channel_name, split, &message, reply_to.as_deref());
         self.inputs
             .entry(split)
             .or_default()
@@ -1513,19 +1500,7 @@ impl ChatterinoApp {
         let Some(reply_to) = input.reply_target().map(|r| r.id.clone()) else {
             return;
         };
-        let env = self.command_env(&channel_name);
-        let send = match self.commands.exec_command(&message, &env, false) {
-            Execution::Send(text) => text,
-            Execution::Builtin { command, words } => command(
-                self,
-                &CommandContext {
-                    words,
-                    channel: channel_name.clone(),
-                    split,
-                },
-            ),
-        };
-        self.send_reply(&channel_name, &send, Some(&reply_to));
+        commands::run_input(self, &channel_name, split, &message, Some(&reply_to));
         if let Some((input, ..)) = self.thread_popups.input_mut(popup) {
             input.post_message_send(&message, keep_input);
         }
@@ -1537,27 +1512,7 @@ impl ChatterinoApp {
     /// `execCommand` then `sendMessage`, for text that wasn't typed
     /// (the user card's buttons).
     fn run_command(&mut self, split: SplitId, channel_name: &str, text: &str) {
-        let env = self.command_env(channel_name);
-        let send = match self.commands.exec_command(text, &env, false) {
-            Execution::Send(text) => text,
-            Execution::Builtin { command, words } => command(
-                self,
-                &CommandContext {
-                    words,
-                    channel: channel_name.to_owned(),
-                    split,
-                },
-            ),
-        };
-        self.send_message(channel_name, &send);
-    }
-
-    fn send_message(&mut self, channel_name: &str, message: &str) {
-        self.send_reply(channel_name, message, None);
-    }
-
-    pub(crate) fn send_reply(&mut self, channel_name: &str, message: &str, reply_to: Option<&str>) {
-        self.session.send_reply(channel_name, message, reply_to);
+        commands::run_input(self, channel_name, split, text, None);
     }
 
     /// `actuallyTriggerHighlights`: play the highlight's sound and flash

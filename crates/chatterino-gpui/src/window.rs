@@ -12,12 +12,14 @@ use chatterino_core::theme::{self, Theme, available_themes};
 use chatterino_core::{
     AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, Message, WHISPERS_CHANNEL,
 };
+use chatterino_session::commands::{self, CommandHost, Commands};
 use chatterino_session::{Legacy, Session, TokenNotice, streamer_mode};
 use chatterino_settings::enums::Renderer;
 use chatterino_settings::{SaveResult, keys};
 use gpui::{
-    AnyElement, Context, Div, Entity, Focusable, FollowMode, ListAlignment, ListOffset, ListState,
-    SharedString, Subscription, Task, Window, WindowAppearance, div, list, prelude::*, px,
+    AnyElement, ClipboardItem, Context, Div, Entity, Focusable, FollowMode, ListAlignment,
+    ListOffset, ListState, SharedString, Subscription, Task, Window, WindowAppearance, div, list,
+    prelude::*, px,
 };
 use tokio::runtime::Handle;
 
@@ -135,6 +137,14 @@ pub struct ChatWindow {
     /// The split whose input gets the keys when focus is handed out.
     focus_split: Option<SplitId>,
     focus_prompt: bool,
+    /// The built-in and custom commands a typed line is looked up in.
+    commands: Commands,
+    /// The channel the running command was typed in: where a command that
+    /// needs UI this renderer lacks says so.
+    command_channel: String,
+    /// What `/copy` wants on the clipboard, written once the command
+    /// returns: only then is there a GPUI context to write it with.
+    copied: Option<String>,
     _wakes: Task<()>,
 }
 
@@ -181,6 +191,9 @@ impl ChatWindow {
             prompt: None,
             focus_split: None,
             focus_prompt: false,
+            commands: commands::load(),
+            command_channel: String::new(),
+            copied: None,
             _wakes: wakes,
         };
         window.session.sync_channels(std::iter::empty());
@@ -343,9 +356,9 @@ impl ChatWindow {
         }
     }
 
-    /// `SplitInput`'s Enter: what was typed goes to the split's channel.
-    /// Commands aren't ported, so a line starting with `/` is sent as it
-    /// is.
+    /// `SplitInput`'s Enter (`SplitInput::handleSendMessage`): what was
+    /// typed runs as a command if it is one, and what that leaves goes to
+    /// the split's channel.
     fn send(&mut self, split: SplitId, text: &str, cx: &mut Context<Self>) {
         let channel = self
             .session
@@ -357,10 +370,22 @@ impl ChatWindow {
             .find(|s| s.id == split)
             .and_then(split_channel_name);
         if let Some(channel) = channel {
-            self.session.send_reply(&channel, text, None);
+            self.command_channel.clone_from(&channel);
+            commands::run_input(self, &channel, split, text, None);
+            if let Some(text) = self.copied.take() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
             self.sync_views(cx);
             cx.notify();
         }
+    }
+
+    /// Tells the channel the running command was typed in that the
+    /// command needs UI this renderer doesn't have.
+    fn command_unavailable(&mut self) {
+        let channel = std::mem::take(&mut self.command_channel);
+        self.add_system_message(&channel, "That isn't available in the GPUI renderer yet.");
+        self.command_channel = channel;
     }
 
     /// The message a split's list shows at `index`.
@@ -713,5 +738,70 @@ fn split_title(split: &Split) -> String {
         "live" => "Live".to_owned(),
         "whispers" => "Whispers".to_owned(),
         _ => split_channel_name(split).unwrap_or_else(|| "empty".to_owned()),
+    }
+}
+
+impl CommandHost for ChatWindow {
+    fn session(&self) -> &Session {
+        &self.session
+    }
+
+    fn session_mut(&mut self) -> &mut Session {
+        &mut self.session
+    }
+
+    fn commands(&self) -> &Commands {
+        &self.commands
+    }
+
+    /// The shown tab's split that has the keys, else its first, so `/popup`
+    /// reaches [`Self::popup_split`] instead of printing its usage.
+    fn main_selected_split(&mut self) -> Option<SplitId> {
+        let main = self.session.layout.main_index()?;
+        let tab = self.session.layout.windows[main]
+            .tabs
+            .get(self.selected_tab())?;
+        let splits = tab.splits.splits();
+        self.focus_split
+            .filter(|f| splits.iter().any(|s| s.id == *f))
+            .or_else(|| splits.first().map(|s| s.id))
+    }
+
+    fn open_user_card(&mut self, _split: SplitId, _user: &str, _channel: &str) {
+        self.command_unavailable();
+    }
+
+    fn open_in_popup(&mut self, _channel: &str) {
+        self.command_unavailable();
+    }
+
+    fn popup_split(&mut self, _split: SplitId) {
+        self.command_unavailable();
+    }
+
+    fn open_streamlink(&mut self, _channel_or_url: &str) {
+        self.command_unavailable();
+    }
+
+    fn copy_text(&mut self, text: String) {
+        self.copied = Some(text);
+    }
+
+    fn clear_messages(&mut self, split: SplitId, channel: &str) {
+        let Some(channel) = self.session.state.channel(channel) else {
+            return;
+        };
+        let Some(view) = self.splits.get_mut(&split) else {
+            return;
+        };
+        let next = channel
+            .messages
+            .iter()
+            .map(|m| m.seq + 1)
+            .max()
+            .unwrap_or(0);
+        view.index.hide_before(next);
+        // The list starts over at the next sync.
+        view.seen = None;
     }
 }

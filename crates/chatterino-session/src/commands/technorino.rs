@@ -11,8 +11,8 @@ use chatterino_providers::ivr::{self, IvrUser};
 use chatterino_settings::keys;
 
 use super::CommandContext;
+use super::CommandHost;
 use super::moderation::{format_mods_error, format_vips_error};
-use crate::app::ChatterinoApp;
 
 /// A `(display name, login)` for `spawn_user_list`.
 type ListedUser = (String, String);
@@ -55,9 +55,9 @@ enum Roles {
 }
 
 /// `/mods` and `/vips`: Helix for the broadcaster, IVR for everyone else.
-fn list_roles(app: &mut ChatterinoApp, ctx: &CommandContext, roles: Roles) -> String {
+fn list_roles(app: &mut dyn CommandHost, ctx: &CommandContext, roles: Roles) -> String {
     let Some(channel) = app
-        .session
+        .session()
         .state
         .channel(&ctx.channel)
         .filter(|c| !c.is_special())
@@ -69,18 +69,18 @@ fn list_roles(app: &mut ChatterinoApp, ctx: &CommandContext, roles: Roles) -> St
         app.add_system_message(&ctx.channel, text);
         return String::new();
     };
-    let broadcaster = channel.is_broadcaster() && app.session.account.is_some();
+    let broadcaster = channel.is_broadcaster() && app.session().account.is_some();
     let room = channel.room_state.room_id.clone().unwrap_or_default();
     let name = channel.name.clone();
     let (helix, http) = (
-        app.session.helix.clone(),
-        app.session.services.http().clone(),
+        app.session().helix.clone(),
+        app.session().services.http().clone(),
     );
     let (what, empty) = match roles {
         Roles::Mods => ("moderators", "This channel does not have any moderators."),
         Roles::Vips => ("VIPs", "This channel does not have any VIPs."),
     };
-    app.session
+    app.session()
         .services
         .spawn_user_list(ctx.channel.clone(), async move {
             if broadcaster {
@@ -118,19 +118,19 @@ fn list_roles(app: &mut ChatterinoApp, ctx: &CommandContext, roles: Roles) -> St
 }
 
 /// `/mods`.
-pub fn get_moderators(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn get_moderators(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     list_roles(app, ctx, Roles::Mods)
 }
 
 /// `/vips`.
-pub fn get_vips(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn get_vips(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     list_roles(app, ctx, Roles::Vips)
 }
 
 /// `/founders [channel]`.
-pub fn get_founders(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn get_founders(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     if app
-        .session
+        .session()
         .state
         .channel(&ctx.channel)
         .is_none_or(|c| c.is_special())
@@ -147,8 +147,8 @@ pub fn get_founders(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         }
         _ => ctx.channel.clone(),
     };
-    let http = app.session.services.http().clone();
-    app.session
+    let http = app.session().services.http().clone();
+    app.session()
         .services
         .spawn_user_list(ctx.channel.clone(), async move {
             match ivr::get_founders(&http, &target).await {
@@ -166,7 +166,7 @@ pub fn get_founders(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
 }
 
 /// `/logs <user> [channel]`: opens the user's logs in the browser.
-pub fn open_logs(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn open_logs(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     let user = ctx
         .words
         .get(1)
@@ -182,8 +182,11 @@ pub fn open_logs(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
         app.add_system_message(&ctx.channel, "Usage: /logs <user> [channel]");
         return String::new();
     }
-    let url =
-        crate::user_card::logs_url(&app.session.settings.get(&keys::LOGS_URL), &channel, &user);
+    let url = super::logs_url(
+        &app.session().settings.get(&keys::LOGS_URL),
+        &channel,
+        &user,
+    );
     if webbrowser::open(&url).is_err() {
         app.add_system_message(&ctx.channel, "Could not open URL.");
     }

@@ -1,6 +1,9 @@
 //! Built-in commands and the glue between the input box and
 //! [`CommandController`].
 //!
+//! The commands reach the renderer they run in through [`CommandHost`],
+//! so both renderers run the same ones.
+//!
 //! Ported from `controllers/commands/CommandController.cpp`. Each group of
 //! built-ins lives in its own file, like `controllers/commands/builtin/**`
 //! in C++; add a file and register its commands in [`register_builtins`].
@@ -10,17 +13,74 @@ mod chat_settings;
 mod misc;
 mod moderation;
 mod participation;
-pub(super) mod pin;
+pub mod pin;
 mod reply;
 mod technorino;
 mod twitch;
 
 use std::path::PathBuf;
 
-use chatterino_core::commands::{CommandController, CommandEnv, CommandsFile};
+use chatterino_core::commands::{CommandController, CommandEnv, CommandsFile, Execution};
 use chatterino_core::layout::SplitId;
+use chatterino_settings::keys;
 
-use super::ChatterinoApp;
+use crate::Session;
+
+/// The renderer a built-in runs in: the session every command works on,
+/// and the few things only a UI can do. A hook the renderer has no UI for
+/// keeps its default, which does nothing.
+pub trait CommandHost {
+    fn session(&self) -> &Session;
+
+    fn session_mut(&mut self) -> &mut Session;
+
+    /// The command controller [`run_input`] looks typed text up in.
+    fn commands(&self) -> &Commands;
+
+    /// Adds a system message to a channel (`Channel::addSystemMessage`).
+    fn add_system_message(&mut self, channel: &str, text: &str) {
+        if let Some(channel) = self.session_mut().state.channel_mut(channel) {
+            channel.push(chatterino_core::Message::system(text));
+        }
+    }
+
+    /// `TwitchChannel::sendMessage` and `TwitchChannel::sendReply`: sends
+    /// `message` to the channel, as a reply when `reply_to` names a
+    /// message.
+    fn send_reply(&mut self, channel: &str, message: &str, reply_to: Option<&str>) {
+        self.session_mut().send_reply(channel, message, reply_to);
+    }
+
+    /// A split showing this channel: the focused one if it does.
+    fn split_showing(&self, _channel: &str) -> Option<SplitId> {
+        None
+    }
+
+    /// The main window's selected split
+    /// (`SplitContainer::getSelectedSplit` of its selected tab).
+    fn main_selected_split(&mut self) -> Option<SplitId> {
+        None
+    }
+
+    /// Opens `user`'s card for `channel`, linked to `split`.
+    fn open_user_card(&mut self, _split: SplitId, _user: &str, _channel: &str) {}
+
+    /// `WindowManager::openInPopup`: the channel in a new popup window.
+    fn open_in_popup(&mut self, _channel: &str) {}
+
+    /// `Split::popup`: the split's channel in a new popup window.
+    fn popup_split(&mut self, _split: SplitId) {}
+
+    /// `openStreamlinkForChannelOrUrl` for a Twitch channel or any link.
+    fn open_streamlink(&mut self, _channel_or_url: &str) {}
+
+    /// Puts `text` on the clipboard (`crossPlatformCopy`).
+    fn copy_text(&mut self, _text: String) {}
+
+    /// Hides the messages `split` shows of `channel` now; new ones still
+    /// appear (`ChannelView::clearMessages`).
+    fn clear_messages(&mut self, _split: SplitId, _channel: &str) {}
+}
 
 /// What a built-in gets, like the C++ `CommandContext`.
 pub struct CommandContext {
@@ -34,7 +94,7 @@ pub struct CommandContext {
 
 /// A built-in command. Returns text to send as a chat message, usually
 /// empty.
-pub type Builtin = fn(&mut ChatterinoApp, &CommandContext) -> String;
+pub type Builtin = fn(&mut dyn CommandHost, &CommandContext) -> String;
 
 pub type Commands = CommandController<Builtin>;
 
@@ -179,7 +239,7 @@ pub fn save(commands: &Commands) {
 /// `Paths::settingsDirectory`. The file has the C++ format, so a
 /// `commands.json` copied from Chatterino works as is.
 fn settings_dir() -> Option<PathBuf> {
-    super::settings_dir()
+    crate::settings_dir()
 }
 
 fn commands_path() -> Option<PathBuf> {
@@ -195,36 +255,93 @@ pub fn completion_items(commands: &Commands) -> Vec<chatterino_core::completion:
     )
 }
 
-impl ChatterinoApp {
-    /// The values custom command `{variables}` refer to.
-    pub(super) fn command_env(&self, channel_name: &str) -> CommandEnv {
-        let channel = self.session.state.channel(channel_name);
-        CommandEnv {
-            channel_name: channel_name.to_owned(),
-            channel_id: channel.and_then(|c| c.room_state.room_id.clone()),
-            // Filled in once live status is tracked.
-            stream_game: None,
-            stream_title: None,
-            my_id: self
-                .session
-                .account
-                .as_ref()
-                .map(|a| a.user_id.clone())
-                .unwrap_or_default(),
-            my_name: self
-                .session
-                .account
-                .as_ref()
-                .map(|a| a.login.clone())
-                .unwrap_or_default(),
-            message: None,
-        }
+/// The values custom command `{variables}` refer to.
+pub fn command_env(session: &Session, channel_name: &str) -> CommandEnv {
+    let channel = session.state.channel(channel_name);
+    CommandEnv {
+        channel_name: channel_name.to_owned(),
+        channel_id: channel.and_then(|c| c.room_state.room_id.clone()),
+        // Filled in once live status is tracked.
+        stream_game: None,
+        stream_title: None,
+        my_id: session
+            .account
+            .as_ref()
+            .map(|a| a.user_id.clone())
+            .unwrap_or_default(),
+        my_name: session
+            .account
+            .as_ref()
+            .map(|a| a.login.clone())
+            .unwrap_or_default(),
+        message: None,
     }
+}
 
-    /// Adds a system message to a channel (`Channel::addSystemMessage`).
-    pub(super) fn add_system_message(&mut self, channel: &str, text: &str) {
-        if let Some(channel) = self.session.state.channel_mut(channel) {
-            channel.push(chatterino_core::Message::system(text));
-        }
+/// `execCommand` then `sendMessage`: runs `text` as it was typed in
+/// `split`'s input box for `channel`. A built-in runs on the host; what it
+/// returns, or the text itself when it is no built-in, is then sent to the
+/// channel, as a reply when `reply_to` names a message
+/// (`SplitInput::handleSendMessage`).
+pub fn run_input(
+    host: &mut dyn CommandHost,
+    channel: &str,
+    split: SplitId,
+    text: &str,
+    reply_to: Option<&str>,
+) {
+    let env = command_env(host.session(), channel);
+    let send = match host.commands().exec_command(text, &env, false) {
+        Execution::Send(text) => text,
+        Execution::Builtin { command, words } => command(
+            host,
+            &CommandContext {
+                words,
+                channel: channel.to_owned(),
+                split,
+            },
+        ),
+    };
+    host.send_reply(channel, &send, reply_to);
+}
+
+/// The logs page for `user` in `channel` (Technorino's Logs button and
+/// `/logs`), from the `/misc/logsUrl` template with `{channel}` and
+/// `{user}`; an empty template means [`keys::DEFAULT_LOGS_URL`].
+pub fn logs_url(template: &str, channel: &str, user: &str) -> String {
+    let template = if template.trim().is_empty() {
+        keys::DEFAULT_LOGS_URL
+    } else {
+        template.trim()
+    };
+    let encode = |s: &str| {
+        s.bytes()
+            .map(|b| match b {
+                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'-' | b'.' => {
+                    (b as char).to_string()
+                }
+                _ => format!("%{b:02X}"),
+            })
+            .collect::<String>()
+    };
+    template
+        .replace("{channel}", &encode(channel))
+        .replace("{user}", &encode(user))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::logs_url;
+
+    #[test]
+    fn logs_urls_fill_the_template() {
+        assert_eq!(
+            logs_url("", "forsen", "a b"),
+            "https://lurkology.com/logs?c=forsen&u=a%20b"
+        );
+        assert_eq!(
+            logs_url("https://x.test/{channel}/{user}", "#c", "u"),
+            "https://x.test/%23c/u"
+        );
     }
 }

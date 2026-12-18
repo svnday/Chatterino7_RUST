@@ -10,7 +10,7 @@ use chatterino_helix::{Error, ErrorKind};
 use chatterino_twitch::RoomState;
 
 use super::CommandContext;
-use crate::app::ChatterinoApp;
+use super::CommandHost;
 
 /// `formatTime`: like [`format_duration`], but empty for zero.
 fn format_time(secs: u64) -> String {
@@ -82,15 +82,15 @@ enum Change {
 /// The checks every command shares: logged in, a Twitch channel. Returns
 /// the room ID, the moderator's ID and the current room modes.
 fn prepare(
-    app: &mut ChatterinoApp,
+    app: &mut dyn CommandHost,
     ctx: &CommandContext,
     command: &str,
 ) -> Option<(String, String, RoomState)> {
-    let Some(moderator) = app.session.account.as_ref().map(|a| a.user_id.clone()) else {
+    let Some(moderator) = app.session().account.as_ref().map(|a| a.user_id.clone()) else {
         app.add_system_message(&ctx.channel, NOT_LOGGED_IN);
         return None;
     };
-    let channel = app.session.state.channel(&ctx.channel)?;
+    let channel = app.session().state.channel(&ctx.channel)?;
     if channel.is_special() {
         app.add_system_message(
             &ctx.channel,
@@ -103,19 +103,19 @@ fn prepare(
 }
 
 fn apply(
-    app: &mut ChatterinoApp,
+    app: &mut dyn CommandHost,
     ctx: &CommandContext,
     room_id: String,
     moderator: String,
     change: Change,
 ) {
-    let helix = app.session.helix.clone();
+    let helix = app.session().helix.clone();
     let unit = if matches!(change, Change::Followers(Some(_))) {
         60
     } else {
         1
     };
-    app.session
+    app.session()
         .services
         .spawn_command(ctx.channel.clone(), async move {
             let (room, me) = (room_id.as_str(), moderator.as_str());
@@ -132,7 +132,7 @@ fn apply(
 
 /// The on/off commands: refuse when the room is already in that state.
 fn toggle(
-    app: &mut ChatterinoApp,
+    app: &mut dyn CommandHost,
     ctx: &CommandContext,
     command: &str,
     is_on: fn(&RoomState) -> bool,
@@ -163,7 +163,7 @@ fn r9k_on(m: &RoomState) -> bool {
     m.r9k.unwrap_or(false)
 }
 
-pub fn emote_only(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn emote_only(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     toggle(
         app,
         ctx,
@@ -175,7 +175,7 @@ pub fn emote_only(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
     )
 }
 
-pub fn emote_only_off(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn emote_only_off(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     toggle(
         app,
         ctx,
@@ -187,7 +187,7 @@ pub fn emote_only_off(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
     )
 }
 
-pub fn subscribers(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn subscribers(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     toggle(
         app,
         ctx,
@@ -199,7 +199,7 @@ pub fn subscribers(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
     )
 }
 
-pub fn subscribers_off(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn subscribers_off(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     toggle(
         app,
         ctx,
@@ -211,7 +211,7 @@ pub fn subscribers_off(app: &mut ChatterinoApp, ctx: &CommandContext) -> String 
     )
 }
 
-pub fn unique_chat(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn unique_chat(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     toggle(
         app,
         ctx,
@@ -223,7 +223,7 @@ pub fn unique_chat(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
     )
 }
 
-pub fn unique_chat_off(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn unique_chat_off(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     toggle(
         app,
         ctx,
@@ -236,7 +236,7 @@ pub fn unique_chat_off(app: &mut ChatterinoApp, ctx: &CommandContext) -> String 
 }
 
 /// `/slow [seconds]`, 30 by default.
-pub fn slow(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn slow(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     let Some((room_id, moderator, modes)) = prepare(app, ctx, "/slow") else {
         return String::new();
     };
@@ -267,7 +267,7 @@ send messages). Duration (optional, default=30) must be a positive number of sec
     String::new()
 }
 
-pub fn slow_off(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn slow_off(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     let Some((room_id, moderator, modes)) = prepare(app, ctx, "/slowoff") else {
         return String::new();
     };
@@ -280,7 +280,7 @@ pub fn slow_off(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
 }
 
 /// `/followers [duration]`: minutes of follow age, 0 by default.
-pub fn followers(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn followers(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     let Some((room_id, moderator, modes)) = prepare(app, ctx, "/followers") else {
         return String::new();
     };
@@ -318,7 +318,7 @@ be less than 3 months.",
     String::new()
 }
 
-pub fn followers_off(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn followers_off(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     let Some((room_id, moderator, modes)) = prepare(app, ctx, "/followersoff") else {
         return String::new();
     };

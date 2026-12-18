@@ -18,7 +18,7 @@ use chatterino_helix::User;
 use chatterino_providers::ivr::{self, Subage};
 use chatterino_providers::pronouns::Pronouns;
 use chatterino_providers::seventv;
-use chatterino_settings::{TimeoutButton, keys};
+use chatterino_settings::TimeoutButton;
 use chrono::{DateTime, Local, Utc};
 use eframe::egui::{self, Color32, RichText, vec2};
 use tokio::runtime::Handle;
@@ -95,29 +95,7 @@ pub struct CardEnv<'a> {
     pub hide_similar: bool,
 }
 
-/// The logs page for `user` in `channel` (Technorino's Logs button and
-/// `/logs`), from the `/misc/logsUrl` template with `{channel}` and
-/// `{user}`; an empty template means [`keys::DEFAULT_LOGS_URL`].
-pub fn logs_url(template: &str, channel: &str, user: &str) -> String {
-    let template = if template.trim().is_empty() {
-        keys::DEFAULT_LOGS_URL
-    } else {
-        template.trim()
-    };
-    let encode = |s: &str| {
-        s.bytes()
-            .map(|b| match b {
-                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'-' | b'.' => {
-                    (b as char).to_string()
-                }
-                _ => format!("%{b:02X}"),
-            })
-            .collect::<String>()
-    };
-    template
-        .replace("{channel}", &encode(channel))
-        .replace("{user}", &encode(user))
-}
+pub use chatterino_session::commands::logs_url;
 
 enum Loaded {
     User(Option<User>),
@@ -1158,17 +1136,5 @@ mod tests {
         let mut whisper = chat.clone();
         whisper.set_whisper_to(Some("me"));
         assert!(!is_users_message("forsen", &whisper));
-    }
-
-    #[test]
-    fn logs_urls_fill_the_template() {
-        assert_eq!(
-            logs_url("", "forsen", "a b"),
-            "https://lurkology.com/logs?c=forsen&u=a%20b"
-        );
-        assert_eq!(
-            logs_url("https://x.test/{channel}/{user}", "#c", "u"),
-            "https://x.test/%23c/u"
-        );
     }
 }

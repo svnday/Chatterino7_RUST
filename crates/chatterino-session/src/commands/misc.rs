@@ -7,7 +7,7 @@ use chatterino_twitch::irc::IrcMessage;
 use chatterino_twitch::{ClientEvent, TwitchEvent};
 
 use super::CommandContext;
-use crate::app::ChatterinoApp;
+use super::CommandHost;
 
 const FOLLOW_REMOVED: &str = "Twitch has removed the ability to follow users through \
 third-party applications. For more information, see \
@@ -16,19 +16,23 @@ const UNFOLLOW_REMOVED: &str = "Twitch has removed the ability to unfollow users
 third-party applications. For more information, see \
 https://github.com/Chatterino/chatterino2/issues/3076";
 
-pub fn follow(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn follow(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     app.add_system_message(&ctx.channel, FOLLOW_REMOVED);
     String::new()
 }
 
-pub fn unfollow(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn unfollow(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     app.add_system_message(&ctx.channel, UNFOLLOW_REMOVED);
     String::new()
 }
 
 /// The first argument, or the current channel's name. `None` (after showing
 /// `usage`) when there is neither.
-fn target_or_current(app: &mut ChatterinoApp, ctx: &CommandContext, usage: &str) -> Option<String> {
+fn target_or_current(
+    app: &mut dyn CommandHost,
+    ctx: &CommandContext,
+    usage: &str,
+) -> Option<String> {
     let target = match ctx.words.get(1) {
         Some(t) => t.clone(),
         None if !ctx.channel.is_empty() => ctx.channel.clone(),
@@ -40,16 +44,16 @@ fn target_or_current(app: &mut ChatterinoApp, ctx: &CommandContext, usage: &str)
     Some(strip_channel_name(&target).to_owned())
 }
 
-fn open_link(app: &mut ChatterinoApp, channel: &str, url: &str) {
+fn open_link(app: &mut dyn CommandHost, channel: &str, url: &str) {
     if webbrowser::open(url).is_err() {
         app.add_system_message(channel, "Could not open URL.");
     }
 }
 
 /// `/uptime`.
-pub fn uptime(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn uptime(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     let Some(channel) = app
-        .session
+        .session()
         .state
         .channel(&ctx.channel)
         .filter(|c| !c.is_special())
@@ -71,7 +75,7 @@ pub fn uptime(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
 }
 
 /// `/user <user> [channel]`: Twitch's own viewer card, in the browser.
-pub fn user(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn user(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     if ctx.words.len() < 2 {
         app.add_system_message(&ctx.channel, "Usage: /user <user> [channel]");
         return String::new();
@@ -90,7 +94,7 @@ pub fn user(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
 }
 
 /// `/usercard <username> [channel]` or `/usercard id:<id> [channel]`.
-pub fn open_usercard(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn open_usercard(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     if ctx.words.len() < 2 {
         app.add_system_message(
             &ctx.channel,
@@ -103,7 +107,7 @@ pub fn open_usercard(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
     let mut split = ctx.split;
     if let Some(other) = ctx.words.get(2) {
         let other = strip_channel_name(other).to_lowercase();
-        if app.session.state.channel(&other).is_none() {
+        if app.session().state.channel(&other).is_none() {
             app.add_system_message(
                 &ctx.channel,
                 "A usercard can only be displayed for a channel that is currently opened in \
@@ -121,7 +125,7 @@ Chatterino.",
     String::new()
 }
 
-pub fn requests(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn requests(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     const USAGE: &str = "Usage: /requests [channel]. You can also use the command without \
 arguments in any Twitch channel to open its channel points requests queue. Only the \
 broadcaster and moderators have permission to view the queue.";
@@ -135,7 +139,7 @@ broadcaster and moderators have permission to view the queue.";
     String::new()
 }
 
-pub fn lowtrust(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn lowtrust(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     const USAGE: &str = "Usage: /lowtrust [channel]. You can also use the command without \
 arguments in any Twitch channel to open its suspicious user activity feed. Only the \
 broadcaster and moderators have permission to view this feed.";
@@ -149,7 +153,7 @@ broadcaster and moderators have permission to view this feed.";
     String::new()
 }
 
-pub fn popout(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn popout(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     const USAGE: &str = "Usage: /popout <channel>. You can also use the command without \
 arguments in any Twitch channel to open its popout chat.";
     if let Some(target) = target_or_current(app, ctx, USAGE) {
@@ -164,13 +168,13 @@ arguments in any Twitch channel to open its popout chat.";
 
 /// `/streamlink [channel/URL]`: the channel or link in Streamlink, or
 /// without one the current Twitch channel.
-pub fn streamlink(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn streamlink(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     const USAGE: &str = "/streamlink [channel/URL]. Open specified Twitch channel or URL in \
 streamlink. If no argument is specified, open the current Twitch channel instead.";
     let target = match ctx.words.get(1).filter(|t| !t.is_empty()) {
         Some(target) => target.clone(),
         None => match app
-            .session
+            .session()
             .state
             .channel(&ctx.channel)
             .filter(|c| !c.is_special() && !ctx.channel.is_empty())
@@ -182,13 +186,13 @@ streamlink. If no argument is specified, open the current Twitch channel instead
             }
         },
     };
-    crate::streamlink::request(strip_channel_name(&target));
+    app.open_streamlink(strip_channel_name(&target));
     String::new()
 }
 
 /// `/popup [channel]`: the channel in a new popup window, or without one
 /// the main window's selected split.
-pub fn popup(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn popup(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     const USAGE: &str = "Usage: /popup [channel]. Open specified Twitch channel in a new \
 window. If no channel argument is specified, open the currently selected split instead.";
     match ctx
@@ -206,10 +210,8 @@ window. If no channel argument is specified, open the currently selected split i
 }
 
 /// Clears the split's view, leaving the channel and other splits alone.
-pub fn clearmessages(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
-    if let Some(channel) = app.session.state.channel(&ctx.channel) {
-        app.chat_view.clear_messages(ctx.split, channel);
-    }
+pub fn clearmessages(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
+    app.clear_messages(ctx.split, &ctx.channel);
     String::new()
 }
 
@@ -282,7 +284,7 @@ fn from_user_input(text: &str) -> String {
 /// `/openurl`. Opening in a private window needs the incognito browser
 /// detection from `util/IncognitoBrowser.cpp`, which isn't ported yet, so
 /// links open normally for now (as C++ does where that isn't supported).
-pub fn open_url(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn open_url(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     match parse_open_url(&ctx.words) {
         OpenUrl::Usage => app.add_system_message(
             &ctx.channel,
@@ -300,11 +302,11 @@ pub fn open_url(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
 }
 
 /// `/raw <irc line>` sends a raw IRC line on the write connection.
-pub fn send_raw_message(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn send_raw_message(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     let line = ctx.words[1..].join(" ");
     match IrcMessage::parse(&line) {
         Ok(msg) => {
-            if let Err(err) = app.session.client.send_raw(msg) {
+            if let Err(err) = app.session().client.send_raw(msg) {
                 app.add_system_message(&ctx.channel, &format!("Could not send: {err}"));
             }
         }
@@ -316,7 +318,7 @@ pub fn send_raw_message(app: &mut ChatterinoApp, ctx: &CommandContext) -> String
 /// `/fakemsg <irc line>` (debug builds only) handles raw IRC text as if
 /// Twitch had sent it.
 #[cfg(debug_assertions)]
-pub fn inject_fake_message(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn inject_fake_message(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     if ctx.words.len() < 2 {
         app.add_system_message(
             &ctx.channel,
@@ -327,7 +329,7 @@ pub fn inject_fake_message(app: &mut ChatterinoApp, ctx: &CommandContext) -> Str
     let line = ctx.words[1..].join(" ");
     match IrcMessage::parse(&line) {
         Ok(msg) => app
-            .session
+            .session_mut()
             .state
             .apply(&ClientEvent::Event(TwitchEvent::from_irc(msg))),
         Err(err) => app.add_system_message(&ctx.channel, &format!("Invalid IRC message: {err}")),
@@ -335,7 +337,7 @@ pub fn inject_fake_message(app: &mut ChatterinoApp, ctx: &CommandContext) -> Str
     String::new()
 }
 
-pub fn copy_to_clipboard(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+pub fn copy_to_clipboard(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     if ctx.words.len() < 2 {
         app.add_system_message(
             &ctx.channel,
@@ -344,7 +346,7 @@ pub fn copy_to_clipboard(app: &mut ChatterinoApp, ctx: &CommandContext) -> Strin
         return String::new();
     }
     let text = ctx.words[1..].join(" ");
-    app.ctx.copy_text(text);
+    app.copy_text(text);
     String::new()
 }
 
