@@ -31,8 +31,8 @@ use eframe::egui;
 
 use view::{Action, Item, PageContext, PageView};
 
-pub use chatterino_session::settings_pages::tabs::{Preference, Tab};
 use chatterino_session::settings_pages::tabs::{Gap, TABS, TabEntry};
+pub use chatterino_session::settings_pages::tabs::{Preference, Tab};
 
 macro_rules! icon {
     ($name:literal) => {

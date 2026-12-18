@@ -310,8 +310,14 @@ impl ChatWindow {
             .child(list)
             .child(div().h(px(1.0)).bg(theme_color(splits.header.border)))
             .child(
-                row("account-add".into(), "Add account".to_owned(), false)
-                    .on_click(cx.listener(|this, _, _, cx| this.open_login(None, cx))),
+                row("account-manage".into(), "Manage Accounts".to_owned(), false).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.open_settings(
+                            chatterino_session::settings_pages::tabs::Preference::Accounts,
+                            cx,
+                        );
+                    }),
+                ),
             );
         Some(
             div()

@@ -1,0 +1,487 @@
+//! The "Chatterino Settings" window for the GPUI renderer, like
+//! `SettingsDialog.cpp` and the egui `settings_dialog`.
+//!
+//! A search box on top, the page tabs on the left, the page on the right,
+//! Ok and Cancel at the bottom. Opening it snapshots the settings; Cancel
+//! restores the snapshot, Ok saves `settings.json`, and closing the window
+//! keeps the changes unsaved, as in C++. The pages are the shared
+//! [`chatterino_session::settings_pages`]; the settings themselves live in
+//! the main window's session, reached through [`SettingsWindow::chat`].
+
+mod accounts;
+mod font;
+mod rows;
+mod widgets;
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use chatterino_session::settings_pages::tabs::{self, Gap, Preference, TABS, Tab};
+use chatterino_session::settings_pages::view::{self, Item, PageContext};
+use chatterino_session::settings_pages::{external_tools, general, page_context};
+use chatterino_settings::enums::Renderer;
+use chatterino_settings::{Settings, keys};
+use gpui::{
+    App, AppContext as _, Bounds, Context, Entity, Focusable, KeyDownEvent, SharedString,
+    Subscription, WeakEntity, Window, WindowBounds, WindowHandle, WindowOptions, div, prelude::*,
+    px, size,
+};
+
+use self::widgets::{color, *};
+use super::ChatWindow;
+use crate::input::{ChatInput, InputColors, InputEvent};
+
+/// How the window was closed (`onOkClicked`, `onCancelClicked`, or its
+/// close button).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Closed {
+    Ok,
+    Cancel,
+    Window,
+}
+
+pub(super) struct SettingsWindow {
+    /// The main window, whose session holds the settings.
+    chat: WeakEntity<ChatWindow>,
+    selected: Tab,
+    last_selected_by_user: Option<Tab>,
+    search: Entity<ChatInput>,
+    /// The search box's text as last seen.
+    query: String,
+    focus_search: bool,
+    general: Rc<Vec<Item>>,
+    external: Rc<Vec<Item>>,
+    /// Per page: its text fields, scroll position and open dropdown.
+    pages: HashMap<Tab, rows::PageState>,
+    accounts: accounts::AccountsPage,
+    /// The open font picker.
+    font: Option<font::FontDialog>,
+    /// The renderer as last seen, to ask when it changes to egui.
+    renderer: Renderer,
+    /// The renderer was just set to egui: ask at the next draw.
+    ask_egui: bool,
+    /// Ok, Cancel or the close button was handled.
+    closed: bool,
+    _events: Vec<Subscription>,
+}
+
+impl ChatWindow {
+    /// `SettingsDialog::showDialog`: opens the settings window, or brings
+    /// the open one to the front on the preferred page.
+    pub(super) fn open_settings(&mut self, preference: Preference, cx: &mut Context<Self>) {
+        self.account_popup = false;
+        if let Some(handle) = self.settings_window {
+            let shown = handle.update(cx, |settings, window, cx| {
+                settings.prefer(preference, cx);
+                window.activate_window();
+            });
+            if shown.is_ok() {
+                return;
+            }
+        }
+        self.session.settings.save_snapshot();
+        let chat = cx.entity().downgrade();
+        let colors = self.input_colors();
+        let bounds = Bounds::centered(None, size(px(915.0), px(600.0)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(500.0), px(300.0))),
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some("Chatterino Settings".into()),
+                ..Default::default()
+            }),
+            app_id: Some("chatterino".to_owned()),
+            ..Default::default()
+        };
+        let renderer = self.session.settings.get(&keys::RENDERER);
+        if std::mem::replace(&mut self.settings_opening, true) {
+            return;
+        }
+        let opened = cx.open_window(options, move |window, cx| {
+            window.activate_window();
+            cx.new(|cx| {
+                let mut settings = SettingsWindow::new(chat, colors, renderer, cx);
+                settings.prefer(preference, cx);
+                settings
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let opened = opened.await;
+            let _ = this.update(cx, |this, _| {
+                this.settings_opening = false;
+                match opened {
+                    Ok(handle) => this.settings_window = Some(handle),
+                    Err(err) => tracing::error!("could not open the settings window: {err:#}"),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The settings button in the tab bar.
+    pub(super) fn settings_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs = &self.theme.tabs;
+        let hover = crate::message::theme_color(tabs.regular.backgrounds.hover);
+        div()
+            .id("settings-button")
+            .flex_none()
+            .h_full()
+            .flex()
+            .items_center()
+            .px(px(8.0))
+            .text_color(crate::message::theme_color(tabs.regular.text))
+            .hover(move |style| style.bg(hover))
+            .cursor_pointer()
+            .tooltip(tip("Settings"))
+            .on_click(cx.listener(|this, _, _, cx| this.open_settings(Preference::None, cx)))
+            .child("⚙")
+    }
+
+    /// The settings window closed.
+    fn settings_closed(&mut self, how: Closed, cx: &mut Context<Self>) {
+        self.settings_window = None;
+        match how {
+            Closed::Ok => {
+                self.session.settings.save();
+            }
+            Closed::Cancel => self.session.settings.restore_snapshot(),
+            Closed::Window => {}
+        }
+        self.tick(cx);
+    }
+}
+
+impl SettingsWindow {
+    fn new(
+        chat: WeakEntity<ChatWindow>,
+        colors: InputColors,
+        renderer: Renderer,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let search = cx.new(|cx| ChatInput::new(colors, cx));
+        let events = vec![
+            cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
+                if *event == InputEvent::Edited {
+                    this.query = search.read(cx).text().to_owned();
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&search, |_, search, crate::input::Submit(text), cx| {
+                search.update(cx, |search, cx| {
+                    search.set_text_and_cursor(text, usize::MAX, cx);
+                });
+            }),
+        ];
+        // The close button keeps the changes without saving.
+        cx.on_release(|this: &mut Self, cx| {
+            let how = if this.closed {
+                None
+            } else {
+                Some(Closed::Window)
+            };
+            if let Some(how) = how
+                && let Some(chat) = this.chat.upgrade()
+            {
+                chat.update(cx, |chat, cx| chat.settings_closed(how, cx));
+            }
+        })
+        .detach();
+        Self {
+            chat,
+            selected: Tab::General,
+            last_selected_by_user: None,
+            search,
+            query: String::new(),
+            focus_search: true,
+            general: Rc::new(general::layout()),
+            external: Rc::new(external_tools::layout()),
+            pages: HashMap::new(),
+            accounts: accounts::AccountsPage::default(),
+            font: None,
+            renderer,
+            ask_egui: false,
+            closed: false,
+            _events: events,
+        }
+    }
+
+    /// Picks the page (and search) a [`Preference`] asks for.
+    fn prefer(&mut self, preference: Preference, cx: &mut Context<Self>) {
+        let search = match tabs::preferred(preference) {
+            Some((tab, search)) => {
+                self.selected = tab;
+                self.last_selected_by_user = None;
+                search
+            }
+            None => "",
+        };
+        self.query = search.to_owned();
+        self.search.update(cx, |input, cx| {
+            input.set_text_and_cursor(search, usize::MAX, cx);
+        });
+        cx.notify();
+    }
+
+    /// Reads the settings, if the main window is still there.
+    fn settings<'a>(&self, cx: &'a App) -> Option<&'a Settings> {
+        Some(&self.chat.upgrade()?.read(cx).session.settings)
+    }
+
+    /// Changes the settings; the main window applies them right away.
+    fn update_settings(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
+        let Some(chat) = self.chat.upgrade() else {
+            return;
+        };
+        let renderer = chat.update(cx, |chat, cx| {
+            change(&mut chat.session.settings);
+            chat.tick(cx);
+            chat.session.settings.get(&keys::RENDERER)
+        });
+        if renderer != self.renderer {
+            self.renderer = renderer;
+            // Asked at the next draw, which has the window.
+            self.ask_egui = renderer == Renderer::Egui;
+        }
+        cx.notify();
+    }
+
+    /// "Renderer" was set to egui: that needs a restart, so ask first.
+    fn ask_switch_to_egui(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = window.prompt(
+            gpui::PromptLevel::Info,
+            "Switch to the egui renderer?",
+            Some("Chatterino will save your settings and restart automatically."),
+            &["Switch and restart", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let yes = answer.await == Ok(0);
+            let _ = this.update(cx, |this, cx| {
+                if yes {
+                    this.closed = true;
+                    if let Some(chat) = this.chat.upgrade() {
+                        // Saves every setting, as Ok does, and restarts.
+                        chat.update(cx, |chat, cx| chat.switch_to_egui(cx));
+                    }
+                } else {
+                    this.update_settings(cx, |s| s.set(&keys::RENDERER, Renderer::Gpui));
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn close(&mut self, how: Closed, window: &mut Window, cx: &mut Context<Self>) {
+        self.closed = true;
+        if let Some(chat) = self.chat.upgrade() {
+            chat.update(cx, |chat, cx| chat.settings_closed(how, cx));
+        }
+        window.remove_window();
+    }
+
+    /// `filterElements`: whether a page matches the search.
+    fn page_matches(&self, tab: Tab, settings: &Settings) -> bool {
+        let query = &self.query;
+        match tab {
+            Tab::General => query.is_empty() || view::filter(&self.general, query).any,
+            Tab::ExternalTools => query.is_empty() || view::filter(&self.external, query).any,
+            Tab::Accounts => query.is_empty() || accounts::matches(settings, query),
+            Tab::About => query.is_empty(),
+            // Not in the GPUI renderer yet: matched by name only.
+            _ => false,
+        }
+    }
+
+    fn tab_list(&self, visible: &[bool], cx: &mut Context<Self>) -> impl IntoElement {
+        let mut list = div()
+            .w(px(150.0))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .pt(px(20.0))
+            .text_size(px(14.0));
+        let mut show_space = false;
+        for (i, (entry, shown)) in TABS.iter().zip(visible).enumerate() {
+            match entry.gap {
+                Gap::Bottom => list = list.child(div().flex_1()),
+                Gap::Section if show_space => {
+                    list = list.child(div().h(px(16.0)).flex_none());
+                    show_space = false;
+                }
+                _ => {}
+            }
+            if !*shown {
+                continue;
+            }
+            show_space = true;
+            let selected = self.selected == entry.tab;
+            let tab = entry.tab;
+            list = list.child(
+                div()
+                    .id(("settings-tab", i))
+                    .h(px(30.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .px(px(15.0))
+                    .cursor_pointer()
+                    .when(selected, |t| t.bg(color(PAGE_BG)).text_color(color(TITLE)))
+                    .when(!selected, |t| t.hover(|s| s.bg(color(0x2c2c2c))))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected = tab;
+                        this.last_selected_by_user = Some(tab);
+                        cx.notify();
+                    }))
+                    .child(entry.name),
+            );
+        }
+        list.child(div().h(px(20.0)).flex_none())
+    }
+
+    fn page(
+        &mut self,
+        page_ctx: &PageContext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        match self.selected {
+            Tab::General => {
+                let items = self.general.clone();
+                self.rows(Tab::General, &items, true, page_ctx, window, cx)
+                    .into_any_element()
+            }
+            Tab::ExternalTools => {
+                let items = self.external.clone();
+                self.rows(Tab::ExternalTools, &items, false, page_ctx, window, cx)
+                    .into_any_element()
+            }
+            Tab::Accounts => self.accounts_page(cx).into_any_element(),
+            other => {
+                let name = TABS
+                    .iter()
+                    .find(|t| t.tab == other)
+                    .map_or("This", |t| t.name);
+                div()
+                    .p(px(12.0))
+                    .text_color(color(DESCRIPTION))
+                    .child(SharedString::from(format!(
+                        "The {name} page isn't in the GPUI renderer yet. Switch to egui to change these settings."
+                    )))
+                    .into_any_element()
+            }
+        }
+    }
+}
+
+impl Render for SettingsWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.focus_search) {
+            window.focus(&self.search.focus_handle(cx), cx);
+        }
+        if std::mem::take(&mut self.ask_egui) {
+            self.ask_switch_to_egui(window, cx);
+        }
+        let Some(chat) = self.chat.upgrade() else {
+            // The main window closed: nothing left to set.
+            window.remove_window();
+            return div();
+        };
+        let (visible, page_ctx) = {
+            let chat = chat.read(cx);
+            let settings = &chat.session.settings;
+            let visible: Vec<bool> = TABS
+                .iter()
+                .map(|t| {
+                    self.page_matches(t.tab, settings)
+                        || t.name.to_lowercase().contains(&self.query.to_lowercase())
+                })
+                .collect();
+            (visible, page_context(&chat.session))
+        };
+        self.selected = tabs::select_visible(self.selected, self.last_selected_by_user, &visible);
+        let search_empty = self.query.is_empty();
+        let page = self.page(&page_ctx, window, cx);
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .bg(color(WINDOW_BG))
+            .text_color(color(TEXT))
+            .text_size(px(13.0))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let keys = &event.keystroke;
+                // Ctrl+F: the PopupWindow "search" hotkey.
+                if keys.modifiers.control && keys.key == "f" {
+                    this.focus_search = true;
+                    cx.notify();
+                } else if keys.key == "escape" && this.font.is_some() {
+                    this.font = None;
+                    cx.notify();
+                } else if keys.key == "escape" && this.rows_menu_open() {
+                    this.close_menus();
+                    cx.notify();
+                } else if keys.key == "escape" {
+                    this.close(Closed::Cancel, window, cx);
+                }
+            }))
+            // TOP: the search box.
+            .child(
+                div().p(px(9.0)).child(
+                    field_frame("settings-search", true)
+                        .child(self.search.clone())
+                        .when(search_empty, |f| {
+                            f.child(
+                                div()
+                                    .absolute()
+                                    .left(px(6.0))
+                                    .top(px(2.0))
+                                    .text_color(color(DESCRIPTION))
+                                    .child("Find in settings... (Ctrl+F)"),
+                            )
+                        }),
+                ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(self.tab_list(&visible, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .bg(color(PAGE_BG))
+                            .p(px(9.0))
+                            .child(page),
+                    ),
+            )
+            // BOTTOM: Ok / Cancel.
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(6.0))
+                    .p(px(8.0))
+                    .child(button("settings-ok", "Ok", true).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.close(Closed::Ok, window, cx);
+                        },
+                    )))
+                    .child(
+                        button("settings-cancel", "Cancel", true).on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.close(Closed::Cancel, window, cx);
+                            },
+                        )),
+                    ),
+            )
+            .children(self.font_overlay(cx))
+    }
+}
+
+/// The settings window, so the main window can find it again.
+pub(super) type Handle = WindowHandle<SettingsWindow>;

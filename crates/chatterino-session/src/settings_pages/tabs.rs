@@ -67,7 +67,12 @@ pub const TABS: [TabEntry; 13] = [
     t(Tab::Accounts, "Accounts", "accounts.svg", Gap::Section),
     t(Tab::Nicknames, "Nicknames", "accounts.svg", Gap::None),
     t(Tab::Commands, "Commands", "commands.svg", Gap::Section),
-    t(Tab::Highlights, "Highlights", "notifications.svg", Gap::None),
+    t(
+        Tab::Highlights,
+        "Highlights",
+        "notifications.svg",
+        Gap::None,
+    ),
     t(Tab::Ignores, "Ignores", "ignore.svg", Gap::None),
     t(Tab::Filters, "Filters", "filters.svg", Gap::None),
     t(Tab::Hotkeys, "Hotkeys", "keybinds.svg", Gap::Section),
@@ -102,11 +107,7 @@ pub fn preferred(preference: Preference) -> Option<(Tab, &'static str)> {
 
 /// Which page to show after a search: the one the user last picked if
 /// it is still visible, else the current one, else the first visible.
-pub fn select_visible(
-    selected: Tab,
-    last_selected_by_user: Option<Tab>,
-    visible: &[bool],
-) -> Tab {
+pub fn select_visible(selected: Tab, last_selected_by_user: Option<Tab>, visible: &[bool]) -> Tab {
     let is_visible = |tab: Tab| TABS.iter().zip(visible).any(|(t, v)| t.tab == tab && *v);
     if let Some(last) = last_selected_by_user
         && is_visible(last)
