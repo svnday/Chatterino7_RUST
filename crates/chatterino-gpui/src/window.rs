@@ -3,6 +3,7 @@
 mod chat;
 mod emote_picker;
 mod manage;
+mod selection;
 mod typing;
 
 use std::collections::HashMap;
@@ -28,7 +29,7 @@ use tokio::runtime::Handle;
 use self::manage::PromptKind;
 use crate::images::Images;
 use crate::input::{Cancelled, ChatInput, InputColors, InputEvent, Submit};
-use crate::message::{Assets, OnAction, Style, message_row, theme_color};
+use crate::message::{Assets, OnAction, OnLayout, Style, message_row, theme_color};
 
 const TAB_BAR_HEIGHT: f32 = 28.0;
 const HEADER_HEIGHT: f32 = 26.0;
@@ -134,6 +135,10 @@ pub struct ChatWindow {
     inputs: HashMap<SplitId, typing::SplitInput>,
     /// The open right-click menu.
     menu: Option<chat::Menu>,
+    /// The chat text selected with the mouse, and where the rows on
+    /// screen have their items.
+    selection: Option<selection::Selection>,
+    layouts: selection::Layouts,
     /// The open emote picker.
     picker: Option<emote_picker::Picker>,
     /// The shown tab changed: its first split's input takes the keys.
@@ -195,6 +200,8 @@ impl ChatWindow {
             inputs: HashMap::new(),
             menu: None,
             picker: None,
+            selection: None,
+            layouts: selection::Layouts::default(),
             focus_input: true,
             prompt: None,
             focus_split: None,
@@ -441,13 +448,19 @@ impl ChatWindow {
         channel: &str,
         index: usize,
         on_action: &OnAction,
+        on_layout: &OnLayout,
     ) -> AnyElement {
         let message = self.splits.get(&split).and_then(|view| {
             let channel = self.session.state.channel(channel)?;
             Some((view.index.seq(index), view.index.message(channel, index)?))
         });
+        let selection = message
+            .as_ref()
+            .and_then(|(seq, _)| self.selected_items(split, *seq));
         let mut assets = Assets {
             on_action,
+            on_layout: Some(on_layout),
+            selection,
             can_reply: !channel.starts_with('/') || channel.starts_with("/multi:"),
             images: &mut self.images,
             badges: &self.session.emotes.badges,
@@ -654,21 +667,50 @@ impl ChatWindow {
                 let this = cx.weak_entity();
                 let id = split.id;
                 let on_action = Self::on_action(id, cx);
+                let on_layout = self.on_layout(id);
                 // Two splits can show one channel: the id keeps their
                 // rows' clicks and tooltips apart.
-                div().id(("chat", id)).flex_1().overflow_hidden().child(
-                    list(view.list.clone(), move |index, _, cx| {
-                        this.upgrade().map_or_else(
-                            || div().into_any_element(),
-                            |this| {
-                                this.update(cx, |this, _| {
-                                    this.message_element(id, &channel, index, &on_action)
-                                })
-                            },
-                        )
-                    })
-                    .size_full(),
-                )
+                div()
+                    .id(("chat", id))
+                    .flex_1()
+                    .overflow_hidden()
+                    // Dragging selects text.
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            this.selection_start(id, event.position, cx);
+                        }),
+                    )
+                    .on_mouse_move(
+                        cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                            if event.pressed_button == Some(gpui::MouseButton::Left) {
+                                this.selection_drag(id, event.position, cx);
+                            }
+                        }),
+                    )
+                    .on_mouse_up(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.selection_end(cx)),
+                    )
+                    .on_mouse_up_out(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.selection_end(cx)),
+                    )
+                    .child(
+                        list(view.list.clone(), move |index, _, cx| {
+                            this.upgrade().map_or_else(
+                                || div().into_any_element(),
+                                |this| {
+                                    this.update(cx, |this, _| {
+                                        this.message_element(
+                                            id, &channel, index, &on_action, &on_layout,
+                                        )
+                                    })
+                                },
+                            )
+                        })
+                        .size_full(),
+                    )
             }
             _ => div().id("no-chat").flex_1(),
         };
@@ -740,6 +782,7 @@ impl Render for ChatWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.style.pixels_per_point = window.scale_factor();
         self.focus_emote_picker(window, cx);
+        self.forget_layouts();
         if std::mem::take(&mut self.focus_prompt) {
             self.focus_prompt(window, cx);
             self.focus_input = false;

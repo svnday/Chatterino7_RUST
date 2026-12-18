@@ -170,6 +170,10 @@ impl ChatWindow {
                     items.push(("Open link", Item::OpenLink(link.clone()), true));
                     items.push(("Copy link", Item::Copy(link), true));
                 }
+                // "Copy selection", shown only with a selection.
+                if let Some(text) = self.selected_text(cx) {
+                    items.push(("Copy selection", Item::Copy(text), true));
+                }
                 if let Some(msg) = self.split_message(split, seq) {
                     items.push(("Copy message", Item::Copy(copy_text(&msg, false)), true));
                     items.push(("Copy full message", Item::Copy(copy_text(&msg, true)), true));
