@@ -229,6 +229,12 @@ async fn play(channel: String, nick: String, out: tokio::sync::mpsc::UnboundedSe
                 "@id=m{i};first-msg=1;display-name=NewViewer;color=#FF7F50;tmi-sent-ts={} :newviewer!newviewer@newviewer.tmi.twitch.tv PRIVMSG #{channel} :hello everyone, first time here",
                 now_ms()
             )),
+            // A channel point redemption with text, before its reward is
+            // known (PubSub sends it later).
+            2 if i == 2 => send(format!(
+                "@id=m{i};custom-reward-id=r-say;user-id=6;display-name=Chatter;color=#DAA520;tmi-sent-ts={} :chatter!chatter@chatter.tmi.twitch.tv PRIVMSG #{channel} :this is my redeemed message",
+                now_ms()
+            )),
             12 if i == 12 => send(format!(
                 "@display-name={name};color={color};badges= :{login}!{login}@{login}.tmi.twitch.tv WHISPER {nick} :psst, check your whispers"
             )),
@@ -643,8 +649,11 @@ mod mirror {
         }
     }
 
-    /// Twitch PubSub: answers `LISTEN`s and `PING`s, and 20 s after the
-    /// first `pinned-chat-updates-v1` listen says the pin was removed.
+    /// Twitch PubSub: answers `LISTEN`s and `PING`s. 20 s after the first
+    /// `pinned-chat-updates-v1` listen it says the pin was removed; after
+    /// the first `community-points-channel-v1` listen Pajlada redeems
+    /// "Hydrate" (4 s) and the "Say something" reward of the message with
+    /// `custom-reward-id=r-say` arrives (8 s).
     async fn pubsub(ws: tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>) {
         use futures_util::{SinkExt, StreamExt};
         use tokio_tungstenite::tungstenite::Message;
@@ -653,6 +662,9 @@ mod mirror {
         let unpin = tokio::time::sleep(std::time::Duration::from_secs(86_400));
         tokio::pin!(unpin);
         let mut topic = None::<String>;
+        let points = tokio::time::sleep(std::time::Duration::from_secs(86_400));
+        tokio::pin!(points);
+        let mut points_topic = None::<(String, u8)>;
         loop {
             let text = tokio::select! {
                 frame = rx.next() => match frame {
@@ -660,6 +672,35 @@ mod mirror {
                     Some(Ok(_)) => continue,
                     _ => return,
                 },
+                () = &mut points, if points_topic.as_ref().is_some_and(|(_, step)| *step < 2) => {
+                    let Some((t, step)) = points_topic.as_mut() else { continue };
+                    let channel_id = t.trim_start_matches("community-points-channel-v1.").to_owned();
+                    let redemption = if *step == 0 {
+                        serde_json::json!({
+                            "channel_id": channel_id,
+                            "user": {"id": "1", "login": "pajlada", "display_name": "Pajlada"},
+                            "reward": {"id": "r-hydrate", "channel_id": channel_id, "title": "Hydrate", "cost": 500, "is_user_input_required": false, "image": null},
+                        })
+                    } else {
+                        serde_json::json!({
+                            "channel_id": channel_id,
+                            "user": {"id": "6", "login": "chatter", "display_name": "Chatter"},
+                            "reward": {"id": "r-say", "channel_id": channel_id, "title": "Say something", "cost": 100, "is_user_input_required": true, "image": null},
+                        })
+                    };
+                    let inner = serde_json::json!({"type": "reward-redeemed", "data": {"redemption": redemption}});
+                    let msg = serde_json::json!({
+                        "type": "MESSAGE",
+                        "data": {"topic": t.clone(), "message": inner.to_string()},
+                    });
+                    println!("PubSub: reward-redeemed {step}");
+                    *step += 1;
+                    points.as_mut().reset(tokio::time::Instant::now() + std::time::Duration::from_secs(4));
+                    if tx.send(Message::text(msg.to_string())).await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
                 () = &mut unpin, if topic.is_some() => {
                     let inner = r#"{"type":"unpin-message","data":{"id":"pin1"}}"#;
                     let msg = serde_json::json!({
@@ -677,6 +718,17 @@ mod mirror {
             let reply = match json["type"].as_str() {
                 Some("PING") => serde_json::json!({"type": "PONG"}),
                 Some(kind @ ("LISTEN" | "UNLISTEN")) => {
+                    if kind == "LISTEN"
+                        && let Some(t) = json["data"]["topics"][0].as_str()
+                        && t.starts_with("community-points-channel-v1.")
+                        && points_topic.is_none()
+                    {
+                        println!("PubSub: LISTEN {t}");
+                        points_topic = Some((t.to_owned(), 0));
+                        points
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + std::time::Duration::from_secs(4));
+                    }
                     if kind == "LISTEN"
                         && let Some(t) = json["data"]["topics"][0].as_str()
                         && t.starts_with("pinned-chat-updates-v1.")

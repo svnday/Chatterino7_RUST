@@ -2,7 +2,7 @@
 //! data, plus the URLs and toggles its actions use. The app turns the
 //! entries into an egui menu; nothing here depends on the UI.
 //!
-//! Left out until their features exist: "Open in streamlink", "Reset
+//! Left out until their features exist: "Reset
 //! /watching" and "Reload subscriber emotes" (no Twitch user emotes yet).
 
 /// What a menu entry does when picked.
@@ -21,6 +21,8 @@ pub enum MenuAction {
     OpenInBrowser,
     /// "Open player in browser" (`Split::openBrowserPlayer`).
     OpenPlayerInBrowser,
+    /// "Open in streamlink" (`Split::openInStreamlink`).
+    OpenInStreamlink,
     /// "Open in custom player" (`Split::openWithCustomScheme`).
     OpenInCustomPlayer,
     /// "Open whispers in browser" (`Split::openWhispersInBrowser`).
@@ -163,6 +165,7 @@ pub fn main_menu(ctx: &MenuContext, shortcut: &dyn Fn(MenuAction) -> String) -> 
             A::OpenPlayerInBrowser,
             shortcut,
         ));
+        menu.push(item("Open in streamlink", A::OpenInStreamlink, shortcut));
         if ctx.has_custom_player {
             menu.push(item(
                 "Open in custom player",
@@ -292,6 +295,7 @@ pub fn hotkey_for(action: MenuAction) -> Option<HotkeyRef> {
         A::SetFilters => ("pickFilters", NONE),
         A::OpenInBrowser | A::OpenWhispersInBrowser => ("openInBrowser", NONE),
         A::OpenPlayerInBrowser => ("openPlayerInBrowser", NONE),
+        A::OpenInStreamlink => ("openInStreamlink", NONE),
         A::OpenInCustomPlayer => ("openInCustomPlayer", NONE),
         A::Reconnect => ("reconnect", NONE),
         A::ReloadChannelEmotes => ("reloadEmotes", CHANNEL),
@@ -476,6 +480,7 @@ mod tests {
                 "-",
                 "Open stream in browser",
                 "Open player in browser",
+                "Open in streamlink",
                 "Followed channels",
                 "-",
                 "Reconnect",

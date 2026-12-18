@@ -77,7 +77,7 @@ pub fn timeout_message(user: &str, duration_secs: Option<u64>, time: DateTime<Lo
     };
     let mut msg = moderation_message(&text, time);
     msg.timeout = true;
-    msg.timeout_user = Some(user.to_owned().into());
+    msg.set_timeout_user(Some(user));
     msg
 }
 
@@ -89,7 +89,7 @@ pub fn clear_chat_message(count: u32, time: DateTime<Local>) -> Message {
     }
     let mut msg = moderation_message(&text, time);
     msg.clear_chat = true;
-    msg.count = count;
+    msg.set_count(count);
     msg
 }
 
@@ -99,16 +99,22 @@ pub fn deletion_message(original: &Message, length_limit: usize) -> Message {
     if length_limit > 0 && text.chars().count() > length_limit {
         text = (text.chars().take(length_limit).collect::<String>() + "…").into();
     }
-    let name = if original.display_name.is_empty() {
-        original.sender_login.as_deref().unwrap_or_default()
+    let name = if original.sender.display_name.is_empty() {
+        original.sender.login.as_deref().unwrap_or_default()
     } else {
-        &original.display_name
+        &original.sender.display_name
     };
     let mut msg = moderation_message(
         &format!("A message from {name} was deleted: {text}"),
         Local::now(),
     );
-    msg.timeout_user = original.id.as_ref().map(|id| format!("msg:{id}").into());
+    msg.set_timeout_user(
+        original
+            .id
+            .as_ref()
+            .map(|id| format!("msg:{id}"))
+            .as_deref(),
+    );
     msg
 }
 
@@ -215,7 +221,10 @@ impl Channel {
     /// whispers is greyed out.
     pub fn disable_all_messages(&mut self) {
         for msg in &mut self.messages {
-            if msg.kind == MessageKind::System || msg.whisper_to.is_some() || msg.disabled {
+            if (msg.kind == MessageKind::System && !msg.is_redemption_line())
+                || msg.rare.whisper_to.is_some()
+                || msg.disabled
+            {
                 continue;
             }
             Arc::make_mut(msg).disabled = true;
@@ -226,7 +235,7 @@ impl Channel {
     /// out the user's messages, and adds the timeout line or bumps the
     /// count of a recent one for the same user.
     pub fn add_or_replace_timeout(&mut self, message: Message, style: TimeoutStackStyle) {
-        let user = message.timeout_user.clone();
+        let user = message.rare.timeout_user.clone();
         let minimum_time = message.time - TimeDelta::seconds(STACK_SECONDS);
         let mut add = true;
         let len = self.messages.len();
@@ -235,18 +244,18 @@ impl Channel {
             if s.time < minimum_time {
                 break;
             }
-            if s.untimeout && s.timeout_user == user {
+            if s.untimeout && s.rare.timeout_user == user {
                 break;
             }
             if style == TimeoutStackStyle::DontStackBeyondUserMessage
-                && s.sender_login.is_some()
-                && s.sender_login.as_deref() == user.as_deref()
+                && s.sender.login.is_some()
+                && s.sender.login.as_deref() == user.as_deref()
                 && !s.disabled
                 && !s.moderation_action
             {
                 break;
             }
-            if s.timeout && s.timeout_user == user {
+            if s.timeout && s.rare.timeout_user == user {
                 // An EventSub line (with the moderator) replaces the IRC one,
                 // and an IRC line after an EventSub one is dropped.
                 if message.pubsub && !s.pubsub {
@@ -263,14 +272,14 @@ impl Channel {
                 }
                 // MessageBuilder(timeoutMessage, timeoutUser, sourceUser,
                 // channel, systemMessageText, times, time).
-                let count = s.count + 1;
+                let count = s.rare.count + 1;
                 let mut replacement = moderation_message(
                     &format!("{} ({count} times)", message.text.trim()),
                     message.time,
                 );
                 replacement.timeout = true;
-                replacement.timeout_user = user.clone();
-                replacement.count = count;
+                replacement.set_timeout_user(user.as_deref());
+                replacement.set_count(count);
                 replacement.pubsub = message.pubsub;
                 self.replace_at(i, replacement);
                 add = false;
@@ -279,9 +288,9 @@ impl Channel {
         }
         if let Some(user) = &user {
             for msg in &mut self.messages {
-                if msg.sender_login.as_deref() == Some(&**user)
+                if msg.sender.login.as_deref() == Some(&**user)
                     && !msg.moderation_action
-                    && msg.whisper_to.is_none()
+                    && msg.rare.whisper_to.is_none()
                     && !msg.disabled
                 {
                     Arc::make_mut(msg).disabled = true;
@@ -317,15 +326,15 @@ impl Channel {
             }
             if style == TimeoutStackStyle::DontStackBeyondUserMessage
                 && s.pubsub
-                && s.timeout_user != message.timeout_user
+                && s.rare.timeout_user != message.rare.timeout_user
             {
                 break;
             }
             let replacement = if message.pubsub {
-                let actor = message.timeout_user.as_deref().unwrap_or_default();
-                crate::eventsub::clear_chat_message(actor, s.count + 1, message.time)
+                let actor = message.rare.timeout_user.as_deref().unwrap_or_default();
+                crate::eventsub::clear_chat_message(actor, s.rare.count + 1, message.time)
             } else {
-                clear_chat_message(s.count + 1, message.time)
+                clear_chat_message(s.rare.count + 1, message.time)
             };
             self.replace_at(i, replacement);
             return;
@@ -336,11 +345,7 @@ impl Channel {
     /// `IrcMessageHandler::handleClearMessageMessage`: greys out the
     /// message and says what was deleted.
     pub fn delete_message(&mut self, id: &str, options: &ModerationOptions) -> bool {
-        let Some(msg) = self
-            .messages
-            .iter_mut()
-            .find(|m| m.id.as_deref() == Some(id))
-        else {
+        let Some(msg) = self.messages.iter_mut().find(|m| m.has_id(id)) else {
             return false;
         };
         let msg = Arc::make_mut(msg);
@@ -389,8 +394,8 @@ mod tests {
     fn chat(login: &str, id: &str, text: &str) -> Message {
         let mut m = Message::system(text);
         m.kind = MessageKind::Chat;
-        m.sender_login = Some(login.into());
-        m.display_name = login.to_uppercase().into();
+        m.set_sender_login(Some(login));
+        m.set_display_name(&login.to_uppercase());
         m.id = Some(id.into());
         m
     }
@@ -413,7 +418,7 @@ mod tests {
             ["hi", "bob has been timed out for 10m. (3 times)"]
         );
         assert!(c.messages[0].disabled);
-        assert_eq!(c.messages[1].count, 3);
+        assert_eq!(c.messages[1].rare.count, 3);
     }
 
     #[test]

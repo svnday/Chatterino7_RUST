@@ -90,6 +90,9 @@ pub struct CardEnv<'a> {
     pub seventv_button: bool,
     /// `/misc/logsUrl`, for the Logs button (see [`logs_url`]).
     pub logs_url: &'a str,
+    /// `/appearance/messages/hideSimilar` (`MessageLayout` hides them in
+    /// every view).
+    pub hide_similar: bool,
 }
 
 /// The logs page for `user` in `channel` (Technorino's Logs button and
@@ -633,12 +636,13 @@ pub fn timeout_seconds(button: &TimeoutButton) -> i64 {
 /// `checkMessageUserName`: the user's own messages, and system lines that
 /// start with their name (subscriptions, timeouts).
 fn is_users_message(user: &str, msg: &Message) -> bool {
-    if msg.whisper_to.is_some() || user.is_empty() {
+    if msg.rare.whisper_to.is_some() || user.is_empty() {
         return false;
     }
     match msg.kind {
         MessageKind::Chat => msg
-            .sender_login
+            .sender
+            .login
             .as_deref()
             .is_some_and(|l| l.eq_ignore_ascii_case(user)),
         MessageKind::System => msg
@@ -964,7 +968,7 @@ fn card_ui(
         messages.messages = source
             .messages
             .iter()
-            .filter(|m| is_users_message(&card.user_name, m))
+            .filter(|m| !(env.hide_similar && m.similar) && is_users_message(&card.user_name, m))
             .cloned()
             .collect();
     }
@@ -1084,13 +1088,13 @@ mod tests {
     fn finds_a_users_messages() {
         let mut chat = Message::system("");
         chat.kind = MessageKind::Chat;
-        chat.sender_login = Some("forsen".into());
+        chat.set_sender_login(Some("forsen"));
         assert!(is_users_message("Forsen", &chat));
         assert!(!is_users_message("pajlada", &chat));
         let timeout = Message::system("forsen has been timed out for 10m.");
         assert!(is_users_message("forsen", &timeout));
         let mut whisper = chat.clone();
-        whisper.whisper_to = Some("me".into());
+        whisper.set_whisper_to(Some("me"));
         assert!(!is_users_message("forsen", &whisper));
     }
 

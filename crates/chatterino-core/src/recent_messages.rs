@@ -244,6 +244,8 @@ impl Channel {
         scratch.emotes = self.emotes.clone();
         scratch.global_emotes = self.global_emotes.clone();
         scratch.room_state = self.room_state.clone();
+        // Known rewards head their redemptions in history too.
+        scratch.channel_point_rewards = self.channel_point_rewards.clone();
         for line in lines {
             if let Some(ms) = line
                 .tags
@@ -306,7 +308,7 @@ impl Channel {
             self.add_messages_at_start(messages);
             return;
         }
-        let existing: HashSet<Box<str>> = self
+        let existing: HashSet<crate::MessageId> = self
             .messages
             .iter()
             .filter(|m| m.kind != MessageKind::System)

@@ -64,6 +64,9 @@ pub struct PopupContext<'a> {
     /// `/behaviour/autoCloseThreadPopup`.
     pub auto_close: bool,
     pub replies: ReplyViewOptions,
+    /// `/appearance/messages/hideSimilar` (`MessageLayout` hides them in
+    /// every view).
+    pub hide_similar: bool,
 }
 
 #[derive(Default)]
@@ -111,7 +114,11 @@ impl ReplyThreadPopups {
             id: self.next_id,
             split,
             channel: channel.to_owned(),
-            root_id: root.id.clone().unwrap_or_default().to_string(),
+            root_id: root
+                .id
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
             root: root.clone(),
             view,
             input,
@@ -175,7 +182,9 @@ impl ReplyThreadPopups {
             subscribe_checkbox,
             auto_close,
             replies,
+            hide_similar,
         } = deps;
+        let include = |m: &Message| !(hide_similar && m.similar);
         let mut events = Vec::new();
         for popup in &mut self.popups {
             let Some(channel) = channel_of(&popup.channel) else {
@@ -188,7 +197,7 @@ impl ReplyThreadPopups {
             let snapshot = thread_channel(channel, root, &popup.root_id);
             let title = format!(
                 "Reply Thread - @{} in #{}",
-                root.sender_login.as_deref().unwrap_or_default(),
+                root.sender.login.as_deref().unwrap_or_default(),
                 channel.name
             );
             let mut window = std::mem::take(&mut popup.window);
@@ -241,7 +250,7 @@ impl ReplyThreadPopups {
                             images,
                             badges,
                             badge_generation,
-                            None,
+                            hide_similar.then_some((&include, 1)),
                         );
                         events.extend(actions.into_iter().map(|action| PopupEvent::Chat {
                             split: popup.split,

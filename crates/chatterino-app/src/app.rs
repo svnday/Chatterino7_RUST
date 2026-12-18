@@ -398,6 +398,7 @@ pub struct ChatterinoApp {
     /// Open chatter lists.
     chatter_lists: crate::chatter_list::ChatterListPopups,
     followed_channels: crate::followed_channels::FollowedChannelsWindow,
+    streamlink: crate::streamlink::Streamlink,
     /// Open `ReplyThreadPopup`s.
     thread_popups: ReplyThreadPopups,
     theme: Theme,
@@ -463,6 +464,7 @@ impl ChatterinoApp {
             .unwrap_or_default();
         egui_extras::install_image_loaders(&cc.egui_ctx);
         crate::streamer_mode::start(&cc.egui_ctx);
+        crate::streamlink::start(&cc.egui_ctx);
         let mut settings = match settings_dir() {
             Some(dir) => {
                 carry_over_settings_file(&dir);
@@ -605,6 +607,7 @@ impl ChatterinoApp {
             search_popups: SearchPopups::default(),
             chatter_lists: Default::default(),
             followed_channels: Default::default(),
+            streamlink: Default::default(),
             thread_popups: ReplyThreadPopups::default(),
             helix,
             services,
@@ -1218,7 +1221,7 @@ impl ChatterinoApp {
             for action in window_hotkeys::pressed(ctx, &self.window_hotkeys) {
                 match action {
                     WindowAction::OpenQuickSwitcher => self.quick_switcher.open(),
-                    WindowAction::OpenFollowedChannels => self.followed_channels.toggle(),
+                    WindowAction::OpenFollowedChannels => self.followed_channels.open(),
                     WindowAction::OpenTab(target) => self.open_tab_by(&target),
                     WindowAction::HistoryBack => self.select_history(false),
                     WindowAction::HistoryForward => self.select_history(true),
@@ -1902,6 +1905,20 @@ impl ChatterinoApp {
         }
     }
 
+    /// Streamlink's requests and popups; "Opening … in Streamlink ..."
+    /// goes to the selected split (`openStreamlinkForChannelOrUrl`).
+    fn streamlink_ui(&mut self, ctx: &egui::Context) {
+        let messages = self.streamlink.show(ctx, &self.settings);
+        if messages.is_empty() {
+            return;
+        }
+        if let Some(channel) = self.focused.and_then(|id| self.split_channel(id)) {
+            for text in messages {
+                self.add_system_message(&channel, &text);
+            }
+        }
+    }
+
     fn search_popups_ui(&mut self, ctx: &egui::Context) {
         let actions = self.search_popups.show(
             ctx,
@@ -1942,6 +1959,7 @@ impl ChatterinoApp {
             show_seventv_avatar: self.settings.get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
             seventv_button: self.settings.get(&keys::STV_USERCARD_BUTTON),
             logs_url: &logs_url,
+            hide_similar: self.settings.get(&keys::HIDE_SIMILAR),
         };
         let actions = self.user_cards.show(
             ctx,
@@ -2111,8 +2129,7 @@ impl ChatterinoApp {
         {
             let has = |name: &&String| {
                 self.state.channel(name).is_some_and(|c| {
-                    c.threads.contains_key(id)
-                        || c.messages.iter().any(|m| m.id.as_deref() == Some(id))
+                    c.threads.contains_key(id) || c.messages.iter().any(|m| m.has_id(id))
                 })
             };
             if let Some(found) = multi.children.iter().find(has) {
@@ -2142,7 +2159,7 @@ impl ChatterinoApp {
             .messages
             .iter()
             .rev()
-            .find(|m| m.id.as_deref() == Some(id))
+            .find(|m| m.has_id(id))
             .map(|m| &**m)
             .or_else(|| channel.threads.get(id).map(|t| &*t.root));
         let Some(target) = message.and_then(ReplyTarget::new) else {
@@ -2217,6 +2234,7 @@ impl ChatterinoApp {
                     .subscribed_thread_highlight_enabled(),
                 auto_close: self.settings.get(&keys::AUTO_CLOSE_THREAD_POPUP),
                 replies: reply_view_options(&self.settings),
+                hide_similar: self.settings.get(&keys::HIDE_SIMILAR),
             },
         );
         for event in events {
@@ -2264,6 +2282,7 @@ impl ChatterinoApp {
             show_seventv_avatar: self.settings.get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
             seventv_button: self.settings.get(&keys::STV_USERCARD_BUTTON),
             logs_url: &logs_url,
+            hide_similar: self.settings.get(&keys::HIDE_SIMILAR),
         };
         self.user_cards.open(user, channel, split, &env);
     }
@@ -3596,6 +3615,8 @@ impl eframe::App for ChatterinoApp {
         self.chat_view.bold_usernames = self.settings.get(&keys::BOLD_USERNAMES);
         self.search_popups
             .set_fade_history(self.chat_view.fade_history);
+        self.search_popups
+            .set_hide_similar(self.settings.get(&keys::HIDE_SIMILAR));
         self.thread_popups
             .set_fade_history(self.chat_view.fade_history);
         self.chat_view
@@ -3747,6 +3768,7 @@ impl eframe::App for ChatterinoApp {
         self.search_popups_ui(&ctx);
         self.chatter_lists_ui(&ctx);
         self.followed_channels_ui(&ctx);
+        self.streamlink_ui(&ctx);
         self.thread_popups_ui(&ctx);
         self.tutorial_ui(&ctx);
         if self.shows_window_dialogs() {
@@ -4318,7 +4340,8 @@ fn passes_split_filters(
 ) -> bool {
     if exclude_self
         && me.is_some_and(|me| {
-            m.sender_login
+            m.sender
+                .login
                 .as_deref()
                 .is_some_and(|l| l.eq_ignore_ascii_case(me))
         })

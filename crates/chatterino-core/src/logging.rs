@@ -213,14 +213,16 @@ pub fn format_line(
         line.push_str(&format_qt_time(time, &settings.timestamp_format));
         line.push_str("] ");
     }
-    let mut text = match &message.sender_login {
+    let mut text = match &message.sender.login {
         None => message.text.to_string(),
         Some(login) => {
             // `localizedName`: a display name that isn't the login.
-            if message.display_name.is_empty() || message.display_name.to_lowercase() == **login {
+            if message.sender.display_name.is_empty()
+                || message.sender.display_name.to_lowercase() == **login
+            {
                 format!("{login}: {}", message.text)
             } else {
-                format!("{} {login}: {}", message.display_name, message.text)
+                format!("{} {login}: {}", message.sender.display_name, message.text)
             }
         }
     };

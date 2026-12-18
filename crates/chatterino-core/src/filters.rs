@@ -1131,12 +1131,15 @@ impl Context for MessageContext<'_> {
                 .find(|b| b.name == key)
                 .and_then(|b| b.version.parse().ok())
         };
+        let reward = m.rare.header.as_ref().and_then(|h| h.reward.as_deref());
         match name {
             "author.badges" => Value::StringList(m.badges.iter().map(|b| b.name.clone()).collect()),
             "author.external_badges" => Value::StringList(m.external_badge_names()),
             "author.color" => Value::Color(m.author_color.map(|[r, g, b]| Rgba::new(r, g, b, 255))),
-            "author.name" => Value::Str(m.display_name.to_string()),
-            "author.user_id" => Value::Str(m.user_id.clone().unwrap_or_default().to_string()),
+            "author.name" => Value::Str(m.sender.display_name.to_string()),
+            "author.user_id" => {
+                Value::Str(m.sender.user_id.clone().unwrap_or_default().to_string())
+            }
             "author.no_color" => Value::Bool(m.author_color.is_none()),
             "author.subbed" => Value::Bool(
                 m.badges
@@ -1148,7 +1151,7 @@ impl Context for MessageContext<'_> {
                     .or_else(|| badge_info("founder"))
                     .unwrap_or(0),
             ),
-            "bits.amount" => Value::Int(m.bits),
+            "bits.amount" => Value::Int(m.rare.bits),
             "channel.live" => Value::Bool(self.channel_live),
             "channel.name" => Value::Str(m.channel.to_string()),
             "channel.watching" => Value::Bool(
@@ -1157,15 +1160,17 @@ impl Context for MessageContext<'_> {
             ),
             "flags.action" => Value::Bool(m.is_action),
             "flags.highlighted" => Value::Bool(m.highlighted),
-            "flags.points_redeemed" => Value::Bool(t.redeemed && m.reward_id.is_none()),
+            "flags.points_redeemed" => Value::Bool(t.redeemed && m.rare.reward_id.is_none()),
             "flags.sub_message" => Value::Bool(t.subscription),
-            "flags.system_message" => Value::Bool(m.kind == crate::message::MessageKind::System),
-            "flags.reward_message" => Value::Bool(m.reward_id.is_some()),
+            "flags.system_message" => Value::Bool(
+                m.kind == crate::message::MessageKind::System && !m.is_redemption_line(),
+            ),
+            "flags.reward_message" => Value::Bool(m.rare.reward_id.is_some()),
             "flags.first_message" => Value::Bool(t.first_message),
             // Twitch removed these in 2023.
             "flags.elevated_message" | "flags.hype_chat" => Value::Bool(false),
-            "flags.cheer_message" => Value::Bool(m.bits > 0),
-            "flags.whisper" => Value::Bool(t.received_whisper || m.whisper_to.is_some()),
+            "flags.cheer_message" => Value::Bool(m.rare.bits > 0),
+            "flags.whisper" => Value::Bool(t.received_whisper || m.rare.whisper_to.is_some()),
             "flags.reply" => Value::Bool(m.reply.is_some()),
             "flags.automod" => Value::Bool(t.automod),
             // `MessageFlag::RestrictedMessage`.
@@ -1179,9 +1184,10 @@ impl Context for MessageContext<'_> {
             "message.length" => {
                 Value::Int(i32::try_from(m.text.encode_utf16().count()).unwrap_or(i32::MAX))
             }
-            "reward.cost" => Value::Int(-1),
-            "reward.id" => Value::Str(m.reward_id.clone().unwrap_or_default().to_string()),
-            "reward.title" => Value::Str(String::new()),
+            // `Message::reward`: set once the reward is known.
+            "reward.cost" => Value::Int(reward.map_or(-1, |r| r.cost)),
+            "reward.id" => Value::Str(reward.map(|r| r.id.clone()).unwrap_or_default()),
+            "reward.title" => Value::Str(reward.map(|r| r.title.clone()).unwrap_or_default()),
             // Technorino's client detection.
             "flags.webchat_detected" => {
                 Value::Bool(m.client == crate::client_detection::Client::Webchat)

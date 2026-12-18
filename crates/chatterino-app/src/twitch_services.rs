@@ -794,6 +794,7 @@ impl TwitchServices {
                 .saturating_duration_since(Instant::now()),
         );
         // TwitchChannel::refreshPubSub
+        self.pubsub.listen_to_channel_point_rewards(room_id);
         self.pubsub.listen_to_pinned_chat_updates(room_id);
         if let Some(bttv) = &self.bttv {
             bttv.join_channel(room_id, &self.user_id);
@@ -1372,9 +1373,30 @@ impl TwitchServices {
             }
             Update::Seventv(event) => self.apply_seventv(state, event),
             // TwitchIrcServer: another moderator pinned or unpinned.
-            Update::PubSub(event) => {
+            // TwitchIrcServer: a channel point reward was redeemed.
+            Update::PubSub(twitch_pubsub::Event::Redeemed { redemption }) => {
+                let channel_id = redemption
+                    .get("channel_id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                if channel_id.is_empty() {
+                    tracing::debug!("Couldn't find channel id of point reward");
+                    return;
+                }
+                let reward = chatterino_core::channel_points::ChannelPointReward::from_redemption(
+                    &redemption,
+                );
+                state.add_channel_point_reward(channel_id, reward);
+            }
+            Update::PubSub(
+                event @ (twitch_pubsub::Event::Pinned { .. }
+                | twitch_pubsub::Event::Unpinned { .. }),
+            ) => {
                 let (twitch_pubsub::Event::Pinned { channel_id }
-                | twitch_pubsub::Event::Unpinned { channel_id }) = &event;
+                | twitch_pubsub::Event::Unpinned { channel_id }) = &event
+                else {
+                    return;
+                };
                 let Some(channel) = state
                     .channels
                     .iter()
@@ -1383,13 +1405,11 @@ impl TwitchServices {
                 else {
                     return;
                 };
-                match event {
-                    twitch_pubsub::Event::Pinned { channel_id } => {
-                        self.refresh_pinned(&channel, &channel_id);
-                    }
-                    twitch_pubsub::Event::Unpinned { .. } => {
-                        self.pinned.remove(&channel);
-                    }
+                if matches!(event, twitch_pubsub::Event::Pinned { .. }) {
+                    let room_id = channel_id.clone();
+                    self.refresh_pinned(&channel, &room_id);
+                } else {
+                    self.pinned.remove(&channel);
                 }
             }
         }

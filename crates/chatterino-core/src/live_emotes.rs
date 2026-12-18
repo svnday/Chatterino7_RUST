@@ -68,7 +68,7 @@ fn live_update_message(actor: &str, text: &str, time: DateTime<Local>) -> Messag
     let mut msg = Message::system(&full);
     msg.time = time;
     if !actor.is_empty() {
-        msg.sender_login = Some(actor.to_owned().into());
+        msg.set_sender_login(Some(actor));
     }
     msg
 }
@@ -302,7 +302,7 @@ mod tests {
         channel.add_seventv_emote(Some(emote("1", "a")), "Mod", t0);
         channel.add_seventv_emote(Some(emote("2", "b")), "Mod", t0 + TimeDelta::seconds(2));
         assert_eq!(texts(&channel), ["Mod added 2 7TV emotes a and b."]);
-        assert_eq!(channel.messages[0].sender_login.as_deref(), Some("Mod"));
+        assert_eq!(channel.messages[0].sender.login.as_deref(), Some("Mod"));
         // Another person, a removal, or 5+ seconds later: a new line.
         channel.add_seventv_emote(Some(emote("3", "c")), "Other", t0 + TimeDelta::seconds(3));
         channel.remove_seventv_emote("3", "c", "Other", t0 + TimeDelta::seconds(3));
