@@ -5,6 +5,7 @@
 //! built-ins lives in its own file, like `controllers/commands/builtin/**`
 //! in C++; add a file and register its commands in [`register_builtins`].
 
+mod chat_settings;
 mod misc;
 mod moderation;
 mod reply;
@@ -54,6 +55,7 @@ pub fn register_builtins(commands: &mut Commands) {
     commands.register("/requests", misc::requests);
     commands.register("/lowtrust", misc::lowtrust);
     commands.register("/chatters", twitch::chatters);
+    commands.register("/mods", moderation::get_moderators);
     commands.register("/popout", misc::popout);
     commands.register("/clearmessages", misc::clearmessages);
     commands.register("/openurl", misc::open_url);
@@ -63,18 +65,40 @@ pub fn register_builtins(commands: &mut Commands) {
     commands.register("/reply", reply::send_reply);
     commands.register("/copy", misc::copy_to_clipboard);
     commands.register("/color", twitch::update_user_color);
+    commands.register("/clear", moderation::delete_all_messages);
+    commands.register("/delete", moderation::delete_one_message);
     commands.register("/mod", moderation::add_moderator);
     commands.register("/unmod", moderation::remove_moderator);
     commands.register("/vip", moderation::add_vip);
     commands.register("/unvip", moderation::remove_vip);
     commands.register("/unban", moderation::unban_user);
     commands.register("/untimeout", moderation::unban_user);
+    commands.register("/emoteonly", chat_settings::emote_only);
+    commands.register("/emoteonlyoff", chat_settings::emote_only_off);
+    commands.register("/subscribers", chat_settings::subscribers);
+    commands.register("/subscribersoff", chat_settings::subscribers_off);
+    commands.register("/slow", chat_settings::slow);
+    commands.register("/slowoff", chat_settings::slow_off);
+    commands.register("/followers", chat_settings::followers);
+    commands.register("/followersoff", chat_settings::followers_off);
+    commands.register("/uniquechat", chat_settings::unique_chat);
+    commands.register("/r9kbeta", chat_settings::unique_chat);
+    commands.register("/uniquechatoff", chat_settings::unique_chat_off);
+    commands.register("/r9kbetaoff", chat_settings::unique_chat_off);
     commands.register("/timeout", moderation::send_timeout);
     commands.register("/ban", moderation::send_ban);
     commands.register("/banid", moderation::send_ban_by_id);
+    commands.register("/warn", moderation::send_warn);
+    commands.register("/monitor", moderation::monitor_user);
+    commands.register("/restrict", moderation::restrict_user);
+    commands.register("/unmonitor", moderation::unmonitor_user);
+    commands.register("/unrestrict", moderation::unrestrict_user);
     for name in TWITCH_WHISPER_COMMANDS {
         commands.register(name, twitch::send_whisper);
     }
+    commands.register("/vips", moderation::get_vips);
+    commands.register("/shield", moderation::shield_mode_on);
+    commands.register("/shieldoff", moderation::shield_mode_off);
 }
 
 /// Builds the command controller with the built-ins and the user's custom

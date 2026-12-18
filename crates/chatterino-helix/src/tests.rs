@@ -637,6 +637,96 @@ async fn user_blocks_follow_pagination() {
 }
 
 #[tokio::test]
+async fn warn_chat_settings_suspicious_and_shield() {
+    let (helix, seen) = helix(Box::new(|req| {
+        match (req.method.as_str(), req.target.split('?').next().unwrap()) {
+            ("POST", "/moderation/warnings") if req.body.contains("\"mod\"") => error(
+                400,
+                "The user specified in the user_id field may not be warned.",
+            ),
+            ("POST", "/moderation/warnings") => (200, r#"{"data":[]}"#.to_owned()),
+            ("PATCH", "/chat/settings") if req.body.contains("follower_mode_duration") => error(
+                400,
+                "The value in follower_mode_duration must be in the range 0 through 129600.",
+            ),
+            ("PATCH", "/chat/settings") => (200, r#"{"data":[{}]}"#.to_owned()),
+            ("POST", "/moderation/suspicious_users") => error(400, "Bad user"),
+            ("DELETE", "/moderation/suspicious_users") => (403, String::new()),
+            ("PUT", "/moderation/shield_mode") if req.body.contains("true") => {
+                (200, r#"{"data":[{"is_active":true}]}"#.to_owned())
+            }
+            ("PUT", "/moderation/shield_mode") => {
+                error(403, "Requester does not have permissions to do that")
+            }
+            _ => error(500, "?"),
+        }
+    }))
+    .await;
+
+    helix.warn_user("1", "2", "3", "be nice").await.unwrap();
+    let body: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[0].body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"data": {"reason": "be nice", "user_id": "3"}})
+    );
+    assert_eq!(
+        helix
+            .warn_user("1", "2", "mod", "x")
+            .await
+            .unwrap_err()
+            .kind,
+        ErrorKind::CannotWarnUser
+    );
+
+    helix.update_slow_mode("1", "2", Some(30)).await.unwrap();
+    let body: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[2].body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"slow_mode": true, "slow_mode_wait_time": 30})
+    );
+    helix.update_slow_mode("1", "2", None).await.unwrap();
+    let body: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[3].body).unwrap();
+    assert_eq!(body, serde_json::json!({"slow_mode": false}));
+    assert_eq!(
+        helix
+            .update_follower_mode("1", "2", Some(999_999))
+            .await
+            .unwrap_err()
+            .kind,
+        ErrorKind::OutOfRange
+    );
+
+    let err = helix
+        .add_suspicious_user("1", "2", "3", true)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (err.kind, err.message.as_str()),
+        (ErrorKind::Forwarded, "Bad user")
+    );
+    let body: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[5].body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"user_id": "3", "status": "RESTRICTED"})
+    );
+    let err = helix
+        .remove_suspicious_user("1", "2", "3")
+        .await
+        .unwrap_err();
+    assert_eq!(err.message, "403");
+
+    assert!(helix.update_shield_mode("1", "2", true).await.unwrap());
+    assert_eq!(
+        helix
+            .update_shield_mode("1", "2", false)
+            .await
+            .unwrap_err()
+            .kind,
+        ErrorKind::MissingPermission
+    );
+}
+
+#[tokio::test]
 async fn user_emotes_follow_pagination() {
     let (helix, seen) = helix(Box::new(|req| {
         let body = if req.target.contains("after=next") {
