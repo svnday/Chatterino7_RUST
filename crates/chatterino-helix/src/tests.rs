@@ -494,3 +494,24 @@ async fn cheermotes_read_dark_images_of_each_tier() {
     // Missing fields stay empty.
     assert_eq!(sets[0].tiers[1].dark_static, CheermoteImage::default());
 }
+
+#[tokio::test]
+async fn user_blocks_follow_pagination() {
+    let (helix, seen) = helix(Box::new(|req| {
+        let body = if req.target.contains("after=next") {
+            r#"{"data":[{"user_id":"3","user_login":"c","display_name":"C"}],"pagination":{}}"#
+        } else {
+            r#"{"data":[{"user_id":"1","user_login":"a","display_name":"A"},{"user_id":"2","user_login":"b","display_name":"B"}],"pagination":{"cursor":"next"}}"#
+        };
+        (200, body.to_owned())
+    }))
+    .await;
+    let blocks = helix.get_user_blocks("me").await.unwrap();
+    let ids: Vec<_> = blocks.iter().map(|b| b.user_id.as_str()).collect();
+    assert_eq!(ids, ["1", "2", "3"]);
+    assert!(
+        seen.lock().unwrap()[0]
+            .target
+            .starts_with("/users/blocks?broadcaster_id=me&first=100")
+    );
+}

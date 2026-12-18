@@ -209,3 +209,12 @@ pub struct CheermoteSet {
     pub kind: String,
     pub tiers: Vec<CheermoteTier>,
 }
+
+/// `HelixBlock`: a user the account blocks.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Block {
+    pub user_id: String,
+    pub user_login: String,
+    pub display_name: String,
+}
