@@ -39,18 +39,21 @@ pub(super) struct Prompt {
     _events: [gpui::Subscription; 2],
 }
 
-/// `channel` as Twitch names it: no `#`, no spaces, lowercase. A pasted
-/// channel link works too.
+/// `channel` as Twitch names it: no `#`, lowercase. A pasted channel
+/// link works too. Empty for what can't be a channel name.
 pub(super) fn normalize_channel(text: &str) -> String {
     let text = text.trim();
     let text = text.rsplit_once("twitch.tv/").map_or(text, |(_, rest)| {
+        // `twitch.tv/popout/<name>/chat` is a channel's chat too.
+        let rest = rest.strip_prefix("popout/").unwrap_or(rest);
         rest.split(['/', '?']).next().unwrap_or(rest)
     });
-    text.trim_start_matches('#')
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-        .collect::<String>()
-        .to_lowercase()
+    let name = text.trim_start_matches('#');
+    if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        name.to_lowercase()
+    } else {
+        String::new()
+    }
 }
 
 /// Adds a tab showing `channel` to the main window and selects it.
@@ -94,7 +97,9 @@ impl ChatWindow {
                 .layout
                 .main_index()
                 .and_then(|main| self.session.layout.windows[main].tabs.get(index))
-                .map(Tab::title)
+                // Only a title that was typed: Enter on a prefilled
+                // automatic one would stop it following its channels.
+                .and_then(|tab| tab.custom_title.clone())
                 .unwrap_or_default(),
             PromptKind::ChangeChannel(id) => self
                 .find_split(id)
@@ -145,6 +150,10 @@ impl ChatWindow {
         let Some(prompt) = self.prompt.take() else {
             return;
         };
+        // Afterwards typing goes to the split the prompt was about.
+        if let PromptKind::AddSplit(Some(id)) | PromptKind::ChangeChannel(id) = prompt.kind {
+            self.focus_split = Some(id);
+        }
         if let Some(text) = text {
             match prompt.kind {
                 PromptKind::RenameTab(index) => {
@@ -172,6 +181,8 @@ impl ChatWindow {
             }
             PromptKind::AddSplit(relative) => {
                 let id = self.session.ids.next_id();
+                // Typing goes to the new split.
+                self.focus_split = Some(id);
                 let selected = self.selected_tab();
                 if let Some(tab) = self.session.layout.main_window_mut().tabs.get_mut(selected) {
                     tab.splits
@@ -186,14 +197,16 @@ impl ChatWindow {
                     .iter_mut()
                     .flat_map(|window| &mut window.tabs)
                     .find_map(|tab| tab.splits.split_mut(id));
-                if let Some(split) = split {
-                    let (flex_h, flex_v) = (split.flex_h, split.flex_v);
-                    *split = Split::twitch(id, channel);
-                    split.flex_h = flex_h;
-                    split.flex_v = flex_v;
+                // Filters and the split's other settings stay.
+                if let Some(split) = split
+                    && (split.kind != "twitch" || split.channel != channel)
+                {
+                    split.kind = "twitch".to_owned();
+                    split.channel = channel.to_owned();
+                    split.multi = None;
+                    // The view starts over with the new channel's messages.
+                    self.splits.remove(&id);
                 }
-                // The view starts over with the new channel's messages.
-                self.splits.remove(&id);
             }
             PromptKind::RenameTab(_) => {}
         }
@@ -339,7 +352,8 @@ mod tests {
         assert_eq!(normalize_channel("  #Forsen "), "forsen");
         assert_eq!(normalize_channel("https://www.twitch.tv/xQc?x=1"), "xqc");
         assert_eq!(normalize_channel("twitch.tv/some_name/videos"), "some_name");
-        assert_eq!(normalize_channel("no spaces!"), "nospaces");
+        assert_eq!(normalize_channel("twitch.tv/popout/forsen/chat"), "forsen");
+        assert_eq!(normalize_channel("two words"), "");
         assert_eq!(normalize_channel("   "), "");
     }
 

@@ -132,6 +132,8 @@ pub struct ChatWindow {
     focus_input: bool,
     /// The one-line question that is open, if any.
     prompt: Option<manage::Prompt>,
+    /// The split whose input gets the keys when focus is handed out.
+    focus_split: Option<SplitId>,
     focus_prompt: bool,
     _wakes: Task<()>,
 }
@@ -177,6 +179,7 @@ impl ChatWindow {
             inputs: HashMap::new(),
             focus_input: true,
             prompt: None,
+            focus_split: None,
             focus_prompt: false,
             _wakes: wakes,
         };
@@ -320,10 +323,12 @@ impl ChatWindow {
             .main_index()
             .and_then(|main| self.session.layout.windows[main].tabs.get(selected))
             .and_then(|tab| {
-                tab.splits
-                    .splits()
-                    .into_iter()
-                    .find_map(|split| self.inputs.get(&split.id))
+                let splits = tab.splits.splits();
+                splits
+                    .iter()
+                    .find(|split| Some(split.id) == self.focus_split)
+                    .or(splits.first())
+                    .and_then(|split| self.inputs.get(&split.id))
             });
         if let Some((input, _)) = input {
             window.focus(&input.focus_handle(cx), cx);
@@ -452,10 +457,16 @@ impl ChatWindow {
                                 .px(px(3.0))
                                 .rounded(px(3.0))
                                 .hover(move |style| style.bg(hover))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.close_tab(i, cx);
-                                }))
+                                .on_click(cx.listener(
+                                    move |this, event: &gpui::ClickEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        // The second click of a double click
+                                        // would close the tab that moved here.
+                                        if event.click_count() <= 1 {
+                                            this.close_tab(i, cx);
+                                        }
+                                    },
+                                ))
                                 .child("×"),
                         )
                     }),
