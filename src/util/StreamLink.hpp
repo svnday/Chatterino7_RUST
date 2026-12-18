@@ -32,6 +32,7 @@ void openStreamlink(const QString &url, const QString &quality,
 
 // Start opening streamlink for the given channel or url, reading settings like quality
 // from settings and opening a quality dialog if the quality is "Choose"
-void openStreamlinkForChannelOrUrl(const QString &channelOrUrl);
+void openStreamlinkForChannelOrUrl(const QString &channelOrUrl,
+                                   QStringView prefixURL = u"twitch.tv/");
 
 }  // namespace chatterino

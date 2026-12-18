@@ -170,6 +170,14 @@ private:
         {
             const auto last = std::move(this->pendingSubscriptions_.back());
             this->pendingSubscriptions_.pop_back();
+            if (this->isSubscribed(last))
+            {
+                // we subscribed to this in the meantime
+                qCDebug(chatterinoLiveupdates)
+                    << "Already subscribed to" << last << "in the meantime";
+                continue;
+            }
+
             if (!client->subscribe(last))
             {
                 qCDebug(chatterinoLiveupdates)
@@ -207,7 +215,7 @@ private:
         DebugCount::decrease(DebugObject::LiveUpdatesConnection);
         qCDebug(chatterinoLiveupdates) << "Connection" << id << "closed";
 
-        auto subs = std::move(it->second->subscriptions_);
+        auto subs = std::exchange(it->second->subscriptions_, {});
         bool wasOpen = it->second->isOpen();
 
         if (wasOpen)
@@ -282,7 +290,7 @@ private:
     {
         for (const auto &client : this->clients_)
         {
-            if (client.second->subscriptions_.contains(subscription))
+            if (client.second->isSubscribed(subscription))
             {
                 return true;
             }

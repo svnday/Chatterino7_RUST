@@ -9,11 +9,11 @@
 #include "providers/seventv/eventapi/Client.hpp"
 
 #include <QJsonArray>
+#include <QRandomGenerator>
 
 #include <utility>
 
 namespace chatterino {
-
 using namespace seventv;
 using namespace seventv::eventapi;
 using namespace Qt::StringLiterals;
@@ -115,21 +115,36 @@ void SeventvEventAPI::subscribeUser(const QString &userID,
     }
 }
 
+void SeventvEventAPI::subscribeKickChannel(const QString &id)
+{
+    this->subscribePlatformChannel(id, "KICK");
+}
+
 void SeventvEventAPI::subscribeTwitchChannel(const QString &id)
 {
-    if (this->private_->subscribedTwitchChannels.insert(id).second)
+    this->subscribePlatformChannel(id, "TWITCH");
+}
+
+void SeventvEventAPI::subscribePlatformChannel(const QString &userID,
+                                               const QString &platform)
+{
+    if (this->private_->subscribedTwitchChannels.insert(userID).second)
     {
         this->private_->subscribe({
-            ChannelCondition{id},
+            ChannelCondition{userID, platform},
             SubscriptionType::CreateCosmetic,
         });
         this->private_->subscribe({
-            ChannelCondition{id},
+            ChannelCondition{userID, platform},
             SubscriptionType::CreateEntitlement,
         });
         this->private_->subscribe({
-            ChannelCondition{id},
+            ChannelCondition{userID, platform},
             SubscriptionType::DeleteEntitlement,
+        });
+        this->private_->subscribe({
+            ChannelCondition{userID, platform},
+            SubscriptionType::AnyEmoteSet,
         });
     }
 }
@@ -154,19 +169,34 @@ void SeventvEventAPI::unsubscribeUser(const QString &id)
 
 void SeventvEventAPI::unsubscribeTwitchChannel(const QString &id)
 {
-    if (this->private_->subscribedTwitchChannels.erase(id) > 0)
+    this->unsubscribePlatformChannel(id, "TWITCH");
+}
+
+void SeventvEventAPI::unsubscribeKickChannel(const QString &id)
+{
+    this->unsubscribePlatformChannel(id, "KICK");
+}
+
+void SeventvEventAPI::unsubscribePlatformChannel(const QString &userID,
+                                                 const QString &platform)
+{
+    if (this->private_->subscribedTwitchChannels.erase(userID) > 0)
     {
         this->private_->unsubscribe({
-            ChannelCondition{id},
+            ChannelCondition{userID, platform},
             SubscriptionType::CreateCosmetic,
         });
         this->private_->unsubscribe({
-            ChannelCondition{id},
+            ChannelCondition{userID, platform},
             SubscriptionType::CreateEntitlement,
         });
         this->private_->unsubscribe({
-            ChannelCondition{id},
+            ChannelCondition{userID, platform},
             SubscriptionType::DeleteEntitlement,
+        });
+        this->private_->unsubscribe({
+            ChannelCondition{userID, platform},
+            SubscriptionType::AnyEmoteSet,
         });
     }
 }
@@ -174,6 +204,29 @@ void SeventvEventAPI::unsubscribeTwitchChannel(const QString &id)
 void SeventvEventAPI::stop()
 {
     this->private_->stop();
+}
+
+void SeventvEventAPI::reconnect()
+{
+    for (const auto &[id, c] : this->private_->clients())
+    {
+        c->close();
+    }
+}
+
+void SeventvEventAPI::reconnectRandom()
+{
+    size_t i = QRandomGenerator::global()->bounded(
+        static_cast<quint32>(this->private_->clients().size()));
+    for (const auto &[id, c] : this->private_->clients())
+    {
+        if (i == 0)
+        {
+            c->close();
+            break;
+        }
+        --i;
+    }
 }
 
 const liveupdates::Diag &SeventvEventAPI::diag() const

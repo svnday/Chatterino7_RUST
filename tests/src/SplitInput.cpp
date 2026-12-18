@@ -21,6 +21,7 @@
 #include "providers/bttv/BttvEmotes.hpp"
 #include "providers/ffz/FfzEmotes.hpp"
 #include "providers/seventv/SeventvEmotes.hpp"
+#include "providers/seventv/SeventvPersonalEmotes.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
 #include "singletons/Fonts.hpp"
 #include "singletons/Paths.hpp"
@@ -108,6 +109,11 @@ public:
         return &this->seventv;
     }
 
+    SeventvPersonalEmotes *getSeventvPersonalEmotes() override
+    {
+        return &this->stvPersonal;
+    }
+
     BttvEmotes bttv;
     FfzEmotes ffz;
     SeventvEmotes seventv;
@@ -126,6 +132,7 @@ public:
     AccountController accounts;
     CommandController commands;
     mock::EmoteController emotes;
+    SeventvPersonalEmotes stvPersonal;
 };
 
 class TestSplitInput : public SplitInput
@@ -277,7 +284,7 @@ TEST_F(SplitInputCompletionTest, ReplyTargetScrolling)
     EXPECT_TRUE(adjustedScroll);
 
     // Cancelling after navigating from the bottom returns to the bottom.
-    this->split.getInput().setReply(nullptr);
+    this->split.getInput().setReply(nullptr, {});
     QApplication::processEvents();
     EXPECT_GE(scrollbar.getDesiredValue(), scrollbar.getBottom());
 
@@ -292,7 +299,7 @@ TEST_F(SplitInputCompletionTest, ReplyTargetScrolling)
 
     // After manually scrolling, cancelling the reply does not
     // return the view to the bottom
-    this->split.getInput().setReply(nullptr);
+    this->split.getInput().setReply(nullptr, {});
     QApplication::processEvents();
     EXPECT_EQ(scrollbar.getDesiredValue(), scrollbar.getMinimum());
 }
@@ -745,7 +752,7 @@ TEST_P(SplitInputTest, Reply)
     auto *message = new Message();
     message->displayName = "forsen";
     auto reply = MessagePtr(message);
-    this->input.setReply(reply);
+    this->input.setReply(reply, {});
     QString actual = this->input.getInputText();
     ASSERT_EQ(expected, actual) << "Input text after setReply should be '"
                                 << expected << "', but got '" << actual << "'";
@@ -761,7 +768,7 @@ TEST(SplitInput, EscapeCancelsReply)
 
     auto message = std::make_shared<Message>();
     message->displayName = "forsen";
-    input.setReply(message);
+    input.setReply(message, {});
     input.insertText("FeelsWeirdMan");
     ASSERT_EQ(input.getInputText(), "@forsen FeelsWeirdMan");
 
@@ -791,7 +798,7 @@ TEST(SplitInput, ReboundCancelReplyShortcut)
 
     auto message = std::make_shared<Message>();
     message->displayName = "forsen";
-    input.setReply(message);
+    input.setReply(message, {});
     input.insertText("FeelsWeirdMan");
 
     split.show();
@@ -826,7 +833,7 @@ TEST(SplitInput, EscapeClosesCompletionWithoutCancellingReply)
 
     auto message = std::make_shared<Message>();
     message->displayName = "forsen";
-    input.setReply(message);
+    input.setReply(message, {});
     input.insertText(":forsen");
     auto *window = input.findChild<BaseWindow *>();
     // NOLINTNEXTLINE(clazy-unneeded-cast)
@@ -862,7 +869,7 @@ TEST(SplitInput, ReplyCommandCompletion)
         auto message = std::make_shared<Message>();
         message->displayName = "forsen";
         input.setInputText("");
-        input.setReply(message);
+        input.setReply(message, {});
         input.insertText(trigger);
 
         // Commands are completed at the first word after the reply prefix `@username `
@@ -884,8 +891,8 @@ TEST(SplitInput, ReplyCommandCompletion)
         EXPECT_EQ(input.getInputText(), "@forsen " + trigger);
 
         // Normal command completion works after cancelling a reply
-        input.setReply(message);
-        input.setReply(nullptr);
+        input.setReply(message, {});
+        input.setReply(nullptr, {});
         input.setInputText(trigger);
         edit->moveCursor(QTextCursor::End);
         QApplication::sendEvent(edit, &tab);
@@ -910,7 +917,7 @@ TEST(SplitInput, EmptyReplyUsernameCompletion)
 
     auto message = std::make_shared<Message>();
     message->displayName = "forsen";
-    input.setReply(message);
+    input.setReply(message, {});
 
     // Completing the username in an empty reply does not add a comma
     QKeyEvent tab(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
@@ -938,7 +945,7 @@ TEST(SplitInput, ReplyBodyUsernameCompletion)
 
     auto message = std::make_shared<Message>();
     message->displayName = "forsen";
-    input.setReply(message);
+    input.setReply(message, {});
 
     for (bool mentionComma : {true, false})
     {
@@ -972,7 +979,7 @@ TEST(SplitInput, ReplyPrefixFormatting)
 
     auto message = std::make_shared<Message>();
     message->displayName = "forsen";
-    input.setReply(message);
+    input.setReply(message, {});
     input.insertText("pretty much everywhere, it's gonna be hot");
 
     auto prefixFormatting = [&](const QString &prefix) {
@@ -1005,7 +1012,7 @@ TEST(SplitInput, ReplyPrefixFormatting)
     // Changing the reply target updates the prefix
     auto other = std::make_shared<Message>();
     other->displayName = "pajlada";
-    input.setReply(other);
+    input.setReply(other, {});
     ASSERT_EQ(prefixFormatting("@pajlada ").size(), 1);
     EXPECT_EQ(prefixFormatting("@pajlada ").constFirst().cursor.selectedText(),
               "@pajlada ");
@@ -1019,12 +1026,12 @@ TEST(SplitInput, ReplyPrefixFormatting)
     EXPECT_TRUE(prefixFormatting("@pajlada ").isEmpty());
 
     // Cancelling the reply invalidates the prefix
-    input.setReply(message);
-    input.setReply(nullptr);
+    input.setReply(message, {});
+    input.setReply(nullptr, {});
     EXPECT_TRUE(prefixFormatting("@forsen ").isEmpty());
 
     // Clearing the input invalidates the reply prefix
-    input.setReply(message);
+    input.setReply(message, {});
     input.setInputText("");
     EXPECT_TRUE(prefixFormatting("@forsen ").isEmpty());
 }

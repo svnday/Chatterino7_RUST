@@ -15,17 +15,21 @@
 #include "singletons/helper/GifTimer.hpp"
 #include "singletons/WindowManager.hpp"
 #include "util/DebugCount.hpp"
+#include "util/Helpers.hpp"
 #include "util/PostToThread.hpp"
 
 #include <boost/functional/hash.hpp>
 #include <pajlada/signals/scoped-connection.hpp>
 #include <QBuffer>
+#include <QFile>
 #include <QImageReader>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QThreadPool>
 #include <QTimer>
 
+#include <algorithm>
 #include <atomic>
 #include <numeric>
 #include <utility>
@@ -34,6 +38,33 @@
 const auto IMAGE_POOL_CLEANUP_INTERVAL = std::chrono::minutes(1);
 // Duration since last usage of Image pixmap before expiration of frames
 const auto IMAGE_POOL_IMAGE_LIFETIME = std::chrono::minutes(10);
+
+namespace {
+
+using namespace chatterino;
+
+std::pair<QSize, bool> limitedAutoScaleSize(
+    QSize original, std::optional<uint16_t> optAutoScale)
+{
+    if (!optAutoScale)
+    {
+        return {original, false};
+    }
+    // 2x ought to be enough for everyone.
+    int maxAutoScale = *optAutoScale * 2;
+    int maxDim = std::max({original.width(), original.height(), 1});
+    if (maxDim <= maxAutoScale)
+    {
+        return {original, false};
+    }
+    return {
+        original.scaled({maxAutoScale, maxAutoScale},
+                        Qt::KeepAspectRatioByExpanding),
+        true,
+    };
+}
+
+}  // namespace
 
 namespace chatterino::detail {
 
@@ -260,7 +291,8 @@ std::optional<QSize> Frames::frameSize() const
     return this->storage_->frameSize();
 }
 
-QList<Frame> readFrames(QImageReader &reader, const Url &url)
+QList<Frame> readFrames(QImageReader &reader, const Url &url,
+                        std::optional<QSize> rescale)
 {
     QList<Frame> frames;
     frames.reserve(reader.imageCount());
@@ -281,6 +313,15 @@ QList<Frame> readFrames(QImageReader &reader, const Url &url)
                 duration = 100;
             }
             duration = std::max(20, duration);
+
+            if (rescale)
+            {
+                assert(!isGuiThread());
+                // We're not on the main thread - put some effort into scaling.
+                pixmap = pixmap.scaled(*rescale, Qt::IgnoreAspectRatio,
+                                       Qt::SmoothTransformation);
+            }
+
             frames.append(Frame{
                 .image = std::move(pixmap),
                 .duration = duration,
@@ -308,6 +349,19 @@ void assignFrames(std::weak_ptr<Image> weak, QList<Frame> parsed)
             return;
         }
         shared->frames_ = std::make_unique<detail::Frames>(std::move(parsed));
+        if (shared->autoScale_)
+        {
+            // FIXME: We should actually scale the pixmaps. However, we'd also
+            //        need to cache that.
+            auto frameSize = shared->frames_->frameSize();
+            if (frameSize)
+            {
+                shared->scale_ =
+                    static_cast<qreal>(*shared->autoScale_) /
+                    std::max(std::min(frameSize->width(), frameSize->height()),
+                             1);
+            }
+        }
 
         // Avoid too many layouts in one event-loop iteration
         //
@@ -388,6 +442,14 @@ ImagePtr Image::fromUrl(const Url &url, qreal scale, QSize expectedSize)
     {
         cache[url] = shared = ImagePtr(new Image(url, scale, expectedSize));
     }
+
+    return shared;
+}
+
+ImagePtr Image::fromAutoscaledUrl(const Url &url, uint16_t autoScale)
+{
+    auto shared = Image::fromUrl(url, 1.0, {autoScale, autoScale});
+    shared->autoScale_ = autoScale;
 
     return shared;
 }
@@ -602,81 +664,118 @@ QSizeF Image::size() const
 void Image::actuallyLoad()
 {
     auto weak = weakOf(this);
-    NetworkRequest(this->url().string)
-        .concurrent()
-        .cache()
-        .onSuccess([weak](auto result) {
-            auto shared = weak.lock();
-            if (!shared)
-            {
-                return;
-            }
+    auto onSuccess = [weak](const auto &result) {
+        auto shared = weak.lock();
+        if (!shared)
+        {
+            return;
+        }
 
-            assert(!isAppAboutToQuit());
+        assert(!isAppAboutToQuit());
 
-            QBuffer buffer;
-            buffer.setData(result.getData());
-            QImageReader reader(&buffer);
+        QBuffer buffer;
+        buffer.setData(result.getData());
+        QImageReader reader(&buffer);
 
-            if (!reader.canRead())
-            {
-                qCDebug(chatterinoImage)
-                    << "Error: image cant be read " << shared->url().string;
-                shared->empty_ = true;
-                return;
-            }
-
-            const auto size = reader.size();
-            if (size.isEmpty())
-            {
-                shared->empty_ = true;
-                return;
-            }
-
-            // returns 1 for non-animated formats
-            if (reader.imageCount() <= 0)
-            {
-                qCDebug(chatterinoImage)
-                    << "Error: image has less than 1 frame "
-                    << shared->url().string << ": " << reader.errorString();
-                shared->empty_ = true;
-                return;
-            }
-
-            // use "double" to prevent int overflows
-            if (double(size.width()) * double(size.height()) *
-                    double(reader.imageCount()) * 4.0 >
-                double(Image::maxBytesRam))
-            {
-                qCDebug(chatterinoImage) << "image too large in RAM";
-
-                shared->empty_ = true;
-                postToGuiThread([] {
-                    if (auto *app = tryGetApp())
-                    {
-                        app->getWindows()->forceLayoutChannelViews();
-                    }
-                });
-                return;
-            }
-
-            auto parsed = detail::readFrames(reader, shared->url());
-
-            assignFrames(shared, parsed);
-        })
-        .onError([weak](auto /*result*/) {
-            auto shared = weak.lock();
-            if (!shared)
-            {
-                return false;
-            }
-
-            // fourtf: is this the right thing to do?
+        if (!reader.canRead())
+        {
+            qCDebug(chatterinoImage)
+                << "Error: image cant be read " << shared->url().string;
             shared->empty_ = true;
+            return;
+        }
 
-            return true;
-        })
-        .execute();
+        const auto size = reader.size();
+        if (size.isEmpty())
+        {
+            shared->empty_ = true;
+            return;
+        }
+
+        // returns 1 for non-animated formats
+        if (reader.imageCount() <= 0)
+        {
+            qCDebug(chatterinoImage)
+                << "Error: image has less than 1 frame " << shared->url().string
+                << ": " << reader.errorString();
+            shared->empty_ = true;
+            return;
+        }
+
+        auto [limitedSize, needsLimit] =
+            limitedAutoScaleSize(size, shared->autoScale_);
+
+        // use "double" to prevent int overflows
+        if (double(limitedSize.width()) * double(limitedSize.height()) *
+                double(reader.imageCount()) * 4.0 >
+            double(Image::maxBytesRam))
+        {
+            qCDebug(chatterinoImage) << "image too large in RAM";
+
+            shared->empty_ = true;
+            postToGuiThread([] {
+                if (auto *app = tryGetApp())
+                {
+                    app->getWindows()->forceLayoutChannelViews();
+                }
+            });
+            return;
+        }
+
+        auto parsed = detail::readFrames(
+            reader, shared->url(),
+            makeConditionedOptional(needsLimit, limitedSize));
+
+        assignFrames(shared, parsed);
+    };
+    auto onError = [weak](const auto & /*result*/) {
+        auto shared = weak.lock();
+        if (!shared)
+        {
+            return false;
+        }
+
+        // fourtf: is this the right thing to do?
+        shared->empty_ = true;
+
+        return true;
+    };
+
+    if (this->url_.string.startsWith(u":/"))
+    {
+        QThreadPool::globalInstance()->start([onSuccess = std::move(onSuccess),
+                                              onError = std::move(onError),
+                                              url = this->url_.string] {
+            QByteArray data;
+            {
+                QFile file(url);
+                if (!file.open(QFile::ReadOnly))
+                {
+                    onError(NetworkResult{
+                        NetworkResult::NetworkError::ContentNotFoundError,
+                        404,
+                        {},
+                    });
+                    return;
+                }
+                data = file.readAll();
+            }
+            onSuccess(NetworkResult{
+                NetworkResult::NetworkError::NoError,
+                200,
+                std::move(data),
+            });
+        });
+    }
+    else
+    {
+        NetworkRequest(this->url().string)
+            .concurrent()
+            .cache()
+            .onSuccess(std::move(onSuccess))
+            .onError(std::move(onError))
+            .execute();
+    }
 }
 
 void Image::expireFrames()

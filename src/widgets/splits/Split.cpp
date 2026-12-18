@@ -12,6 +12,8 @@
 #include "controllers/commands/CommandController.hpp"
 #include "controllers/hotkeys/HotkeyController.hpp"
 #include "controllers/notifications/NotificationController.hpp"
+#include "providers/kick/KickAccount.hpp"
+#include "providers/kick/KickChannel.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
@@ -21,6 +23,8 @@
 #include "singletons/WindowManager.hpp"
 #include "util/CustomPlayer.hpp"
 #include "util/IncognitoBrowser.hpp"
+#include "util/MultiChannel.hpp"
+#include "util/QMagicEnumTagged.hpp"
 #include "util/StreamLink.hpp"
 #include "widgets/ChatterListWidget.hpp"
 #include "widgets/dialogs/SelectChannelDialog.hpp"
@@ -35,6 +39,7 @@
 #include "widgets/OverlayWindow.hpp"
 #include "widgets/Scrollbar.hpp"
 #include "widgets/splits/DraggedSplit.hpp"
+#include "widgets/splits/KickPredictionWidget.hpp"
 #include "widgets/splits/PinnedMessageWidget.hpp"
 #include "widgets/splits/SplitContainer.hpp"
 #include "widgets/splits/SplitHeader.hpp"
@@ -106,6 +111,7 @@ Split::Split(QWidget *parent)
     , vbox_(new QVBoxLayout(this))
     , header_(new SplitHeader(this))
     , pinnedBanner_(new PinnedMessageWidget(this))
+    , predictionBanner_(new KickPredictionWidget(this))
     , view_(new ChannelView(this, this, ChannelView::Context::None,
                             getSettings()->scrollbackSplitLimit))
     , input_(new SplitInput(this))
@@ -121,6 +127,7 @@ Split::Split(QWidget *parent)
 
     this->vbox_->addWidget(this->header_);
     this->vbox_->addWidget(this->pinnedBanner_);
+    this->vbox_->addWidget(this->predictionBanner_);
     this->vbox_->addWidget(this->view_, 1);
     this->vbox_->addWidget(this->input_);
 
@@ -134,6 +141,10 @@ Split::Split(QWidget *parent)
     this->signalHolder_.managedConnect(this->channelChanged, [this] {
         this->updateInputPlaceholder();
     });
+    this->signalHolder_.managedConnect(
+        getApp()->getAccounts()->kick.currentUserChanged, [this] {
+            this->updateInputPlaceholder();
+        });
     this->updateInputPlaceholder();
 
     // clear SplitInput selection when selecting in ChannelView
@@ -407,15 +418,15 @@ void Split::addShortcuts()
         {"createClip",
          [this](const std::vector<QString> &) -> QString {
              // Alt+X: create clip LUL
-             if (const auto type = this->getChannel()->getType();
+             auto channel = this->getSelectedChannel();
+             if (const auto type = channel->getType();
                  type != Channel::Type::Twitch &&
                  type != Channel::Type::TwitchWatching)
              {
                  return "Cannot create clips in a non-Twitch channel.";
              }
 
-             auto *twitchChannel =
-                 dynamic_cast<TwitchChannel *>(this->getChannel().get());
+             auto *twitchChannel = dynamic_cast<TwitchChannel *>(channel.get());
 
              twitchChannel->createClip({}, {});
              return "";
@@ -449,7 +460,7 @@ void Split::addShortcuts()
          }},
         {"setModerationMode",
          [this](const std::vector<QString> &arguments) -> QString {
-             if (!this->getChannel()->isTwitchChannel())
+             if (!this->getSelectedChannel()->isTwitchOrKickChannel())
              {
                  return "Cannot set moderation mode in a non-Twitch "
                         "channel.";
@@ -520,7 +531,8 @@ void Split::addShortcuts()
          }},
         {"setChannelNotification",
          [this](const std::vector<QString> &arguments) -> QString {
-             if (!this->getChannel()->isTwitchChannel())
+             auto channel = this->getSelectedChannel();
+             if (!channel->isTwitchChannel())
              {
                  return "Cannot set channel notifications for a non-Twitch "
                         "channel.";
@@ -543,7 +555,7 @@ void Split::addShortcuts()
              }
 
              auto *notifications = getApp()->getNotifications();
-             const QString channelName = this->getChannel()->getName();
+             const QString channelName = channel->getName();
              switch (mode)
              {
                  case 0:
@@ -603,7 +615,8 @@ void Split::addShortcuts()
          }},
         {"setHighlightSounds",
          [this](const std::vector<QString> &arguments) -> QString {
-             if (!this->getChannel()->isTwitchChannel())
+             auto channelPtr = this->getSelectedChannel();
+             if (!channelPtr->isTwitchChannel())
              {
                  return "Cannot set highlight sounds in a non-Twitch "
                         "channel.";
@@ -626,7 +639,7 @@ void Split::addShortcuts()
                  }
              }
 
-             const QString channel = this->getChannel()->getName();
+             const QString channel = channelPtr->getName();
 
              switch (mode)
              {
@@ -643,7 +656,7 @@ void Split::addShortcuts()
          }},
         {"openSubscriptionPage",
          [this](const auto &) -> QString {
-             if (!this->getChannel()->isTwitchChannel())
+             if (!this->getSelectedChannel()->isTwitchChannel())
              {
                  return "Cannot subscribe to a non-Twitch "
                         "channel.";
@@ -651,6 +664,50 @@ void Split::addShortcuts()
 
              this->openSubPage();
              return "";
+         }},
+        {"changeMultichannelContext",
+         [this](const std::vector<QString> &arguments) -> QString {
+             if (arguments.empty())
+             {
+                 return "Expected at least one argument";
+             }
+             auto *mc =
+                 dynamic_cast<MultiChannel *>(this->channel_.get().get());
+             if (!mc || mc->channels().empty())
+             {
+                 return {};
+             }
+
+             size_t nextIndex = mc->activeChannelIndex();
+             QStringView arg = arguments[0];
+             if (arg == u"next")
+             {
+                 nextIndex =
+                     (mc->activeChannelIndex() + 1) % mc->channels().size();
+             }
+             else if (arg == u"prev")
+             {
+                 if (mc->activeChannelIndex() == 0)
+                 {
+                     nextIndex = mc->channels().size() - 1;
+                 }
+                 else
+                 {
+                     nextIndex -= 1;
+                 }
+             }
+             else
+             {
+                 bool ok = false;
+                 nextIndex = arg.toULongLong(&ok);
+                 if (!ok)
+                 {
+                     return "Failed to parse argument as integer";
+                 }
+             }
+             mc->setActiveChannelIndex(nextIndex);
+             getApp()->getWindows()->forceLayoutChannelViews();
+             return {};
          }},
     };
 
@@ -681,8 +738,44 @@ PinnedMessageWidget *Split::getPinnedBanner() const
     return this->pinnedBanner_;
 }
 
+KickPredictionWidget *Split::getPredictionBanner() const
+{
+    return this->predictionBanner_;
+}
+
 void Split::updateInputPlaceholder()
 {
+    auto channel = this->getChannel();
+    if (auto *multiChannel = dynamic_cast<MultiChannel *>(channel.get()))
+    {
+        const auto *active = multiChannel->activeChannel();
+        if (!active)
+        {
+            this->input_->ui_.textEdit->setPlaceholderText({});
+        }
+        else
+        {
+            this->input_->ui_.textEdit->setPlaceholderText(
+                u"Send message in " % active->channel->getName() % u"...");
+        }
+        return;
+    }
+    if (this->getChannel()->isKickChannel())
+    {
+        auto user = getApp()->getAccounts()->kick.current();
+        QString placeholderText = [&] {
+            if (user->isAnonymous())
+            {
+                // FIXME: once we have a proper OAuth for Kick (device auth or similar),
+                // we can update this label to "Log in to send messages...".
+                return QString{};
+            }
+            return QString(u"Send message as " % user->username() % u"...");
+        }();
+        this->input_->ui_.textEdit->setPlaceholderText(placeholderText);
+        return;
+    }
+
     if (!this->getChannel()->isTwitchChannel())
     {
         return;
@@ -782,6 +875,21 @@ ChannelPtr Split::getChannel() const
     return this->channel_.get();
 }
 
+ChannelPtr Split::getSelectedChannel() const
+{
+    ChannelPtr chan = this->channel_.get();
+    auto *multiChannel = dynamic_cast<MultiChannel *>(chan.get());
+    if (multiChannel)
+    {
+        const auto *active = multiChannel->activeChannel();
+        if (active)
+        {
+            chan = active->channel;
+        }
+    }
+    return chan;
+}
+
 void Split::setChannel(IndirectChannel newChannel)
 {
     this->channelSignalHolder_.clear();
@@ -791,39 +899,20 @@ void Split::setChannel(IndirectChannel newChannel)
 
     this->view_->setChannel(newChannel.get());
 
-    this->usermodeChangedConnection_.disconnect();
-    this->roomModeChangedConnection_.disconnect();
     this->indirectChannelChangedConnection_.disconnect();
+    this->channelSignalHolder_.clear();
 
-    TwitchChannel *tc = dynamic_cast<TwitchChannel *>(newChannel.get().get());
+    auto *mc = dynamic_cast<MultiChannel *>(newChannel.get().get());
 
-    if (tc != nullptr)
+    if (mc)
     {
-        this->usermodeChangedConnection_ = tc->userStateChanged.connect([this] {
-            this->header_->updateIcons();
-            this->header_->updateRoomModes();
-        });
-
-        this->roomModeChangedConnection_ = tc->roomModesChanged.connect([this] {
-            this->header_->updateRoomModes();
-        });
-
         this->channelSignalHolder_.managedConnect(
-            tc->sendWaitUpdate, [this](const QString &text) {
-                this->getInput().setSendWaitStatus(text);
+            mc->activeChannelChanged, [this] {
+                this->updateInputPlaceholder();
+                this->updateChannelConnections();
             });
-
-        this->channelSignalHolder_.managedConnect(
-            tc->sharedChatStatusChanged,
-            [this](const std::vector<HelixMinimalUser> &) {
-                this->header_->updateChannelText();
-            });
-        this->pinnedBanner_->setChannel(tc);
     }
-    else
-    {
-        this->pinnedBanner_->setChannel(nullptr);
-    }
+    this->updateChannelConnections();
 
     this->indirectChannelChangedConnection_ =
         newChannel.getChannelChanged().connect([this] {
@@ -861,6 +950,74 @@ void Split::setChannel(IndirectChannel newChannel)
 
     // Queue up save because: Split channel changed
     getApp()->getWindows()->queueSave();
+}
+
+void Split::updateChannelConnections()
+{
+    this->usermodeChangedConnection_.disconnect();
+    this->roomModeChangedConnection_.disconnect();
+    this->sendWaitConnection_ = pajlada::Signals::ScopedConnection{};
+    this->sharedChatConnection_ = pajlada::Signals::ScopedConnection{};
+    this->getInput().setSendWaitStatus({});
+
+    auto *channel = this->channel_.get().get();
+    auto *mc = dynamic_cast<MultiChannel *>(channel);
+    if (mc)
+    {
+        if (const auto *active = mc->activeChannel())
+        {
+            channel = active->channel.get();
+        }
+    }
+
+    auto *tc = dynamic_cast<TwitchChannel *>(channel);
+    auto *kc = dynamic_cast<KickChannel *>(channel);
+    if (tc)
+    {
+        this->usermodeChangedConnection_ = tc->userStateChanged.connect([this] {
+            this->header_->updateIcons();
+            this->header_->updateRoomModes();
+        });
+
+        this->roomModeChangedConnection_ = tc->roomModesChanged.connect([this] {
+            this->header_->updateRoomModes();
+        });
+
+        this->sendWaitConnection_ =
+            tc->sendWaitUpdate.connect([this](const QString &text) {
+                this->getInput().setSendWaitStatus(text);
+            });
+
+        this->sharedChatConnection_ = tc->sharedChatStatusChanged.connect(
+            [this](const std::vector<HelixMinimalUser> &) {
+                this->header_->updateChannelText();
+            });
+        this->pinnedBanner_->setChannel(tc);
+        this->predictionBanner_->setChannel(nullptr);
+    }
+    else if (kc != nullptr)
+    {
+        this->usermodeChangedConnection_ = kc->userStateChanged.connect([this] {
+            this->header_->updateIcons();
+            this->header_->updateRoomModes();
+        });
+
+        this->roomModeChangedConnection_ = kc->roomModesChanged.connect([this] {
+            this->header_->updateRoomModes();
+        });
+
+        this->sendWaitConnection_ =
+            kc->sendWaitUpdate.connect([this](const QString &text) {
+                this->getInput().setSendWaitStatus(text);
+            });
+        this->pinnedBanner_->setChannel(nullptr);
+        this->predictionBanner_->setChannel(kc);
+    }
+    else
+    {
+        this->pinnedBanner_->setChannel(nullptr);
+        this->predictionBanner_->setChannel(nullptr);
+    }
 }
 
 void Split::setModerationMode(bool value)
@@ -1094,11 +1251,15 @@ void Split::clear()
 
 void Split::openInBrowser()
 {
-    auto channel = this->getChannel();
+    auto channel = this->getSelectedChannel();
 
     if (auto *twitchChannel = dynamic_cast<TwitchChannel *>(channel.get()))
     {
         openStreamUrl("https://www.twitch.tv/" + twitchChannel->getName());
+    }
+    else if (auto *kc = dynamic_cast<KickChannel *>(channel.get()))
+    {
+        QDesktopServices::openUrl("https://kick.com/" + kc->slug());
     }
 }
 
@@ -1111,37 +1272,53 @@ void Split::openWhispersInBrowser()
 
 void Split::openBrowserPlayer()
 {
-    this->openChannelInBrowserPlayer(this->getChannel());
+    this->openChannelInBrowserPlayer(this->getSelectedChannel());
 }
 
 void Split::openModViewInBrowser()
 {
-    auto channel = this->getChannel();
+    auto channel = this->getSelectedChannel();
 
     if (auto *twitchChannel = dynamic_cast<TwitchChannel *>(channel.get()))
     {
         QDesktopServices::openUrl("https://www.twitch.tv/moderator/" +
                                   twitchChannel->getName());
     }
+    else if (auto *kc = dynamic_cast<KickChannel *>(channel.get()))
+    {
+        QDesktopServices::openUrl("https://dashboard.kick.com/moderator/" +
+                                  kc->slug());
+    }
 }
 
 void Split::openInStreamlink()
 {
-    this->openChannelInStreamlink(this->getChannel()->getName());
+    auto chan = this->getSelectedChannel();
+    auto *kc = dynamic_cast<KickChannel *>(chan.get());
+    if (kc)
+    {
+        openStreamlinkForChannelOrUrl(kc->slug(), u"kick.com/");
+        return;
+    }
+    this->openChannelInStreamlink(chan->getName());
 }
 
 void Split::openWithCustomScheme()
 {
-    auto *const channel = this->getChannel().get();
+    auto *const channel = this->getSelectedChannel().get();
     if (auto *const twitchChannel = dynamic_cast<TwitchChannel *>(channel))
     {
         this->openChannelInCustomPlayer(twitchChannel->getName());
+    }
+    else if (auto *kc = dynamic_cast<KickChannel *>(channel))
+    {
+        openInCustomPlayer(kc->slug(), u"https://kick.com/");
     }
 }
 
 void Split::openChatterList()
 {
-    auto channel = this->getChannel();
+    auto channel = this->getSelectedChannel();
     if (!channel)
     {
         qCWarning(chatterinoWidget)
@@ -1165,7 +1342,8 @@ void Split::openChatterList()
 
     QObject::connect(chatterDock, &ChatterListWidget::userClicked,
                      [this](const QString &userLogin) {
-                         this->view_->showUserInfoPopup(userLogin);
+                         this->view_->showUserInfoPopup(
+                             userLogin, MessagePlatform::AnyOrTwitch);
                      });
 
     chatterDock->resize(chatterListWidth, chatterListHeight);
@@ -1176,7 +1354,7 @@ void Split::openChatterList()
 
 void Split::openSubPage()
 {
-    ChannelPtr channel = this->getChannel();
+    ChannelPtr channel = this->getSelectedChannel();
 
     if (auto *twitchChannel = dynamic_cast<TwitchChannel *>(channel.get()))
     {
@@ -1245,6 +1423,11 @@ void Split::togglePinnedBanner()
     this->pinnedBanner_->toggleUserPinned();
 }
 
+void Split::togglePredictionBanner()
+{
+    this->predictionBanner_->toggleUserShown();
+}
+
 void Split::dragEnterEvent(QDragEnterEvent *event)
 {
     if (getSettings()->imageUploaderEnabled &&
@@ -1301,9 +1484,10 @@ void Split::drag()
     stopDraggingSplit();
 }
 
-void Split::setInputReply(const MessagePtr &reply)
+void Split::setInputReply(const MessagePtr &reply,
+                          std::weak_ptr<Channel> channel)
 {
-    this->input_->setReply(reply);
+    this->input_->setReply(reply, std::move(channel));
 }
 
 SplitDescriptor Split::buildDescriptor() const

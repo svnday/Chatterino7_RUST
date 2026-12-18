@@ -12,6 +12,8 @@
 #include "controllers/spellcheck/SpellChecker.hpp"
 #include "messages/Emote.hpp"
 #include "providers/bttv/BttvEmotes.hpp"
+#include "providers/kick/KickChannel.hpp"
+#include "providers/kick/KickChatServer.hpp"
 #include "providers/seventv/SeventvEmotes.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
@@ -24,7 +26,7 @@ namespace {
 
 using namespace chatterino;
 
-bool isEmote(TwitchChannel *twitch, QStringView word)
+bool isEmote(TwitchChannel *twitch, KickChannel *kick, QStringView word)
 {
     EmoteNameView name{word};
     if (twitch)
@@ -40,6 +42,20 @@ bool isEmote(TwitchChannel *twitch, QStringView word)
             return true;
         }
     }
+    if (kick)
+    {
+        if (kick->seventvEmote(name))
+        {
+            return true;
+        }
+
+        auto globals = getApp()->getKickChatServer()->globalEmotes();
+        if (globals->contains(name))
+        {
+            return true;
+        }
+    }
+
     if (getApp()->getBttvEmotes()->emote(name) ||
         getApp()->getFfzEmotes()->emote(name) ||
         getApp()->getSeventvEmotes()->globalEmote(name))
@@ -59,13 +75,16 @@ bool isEmote(TwitchChannel *twitch, QStringView word)
     return false;
 }
 
-bool isChatter(TwitchChannel *twitch, const QString &word)
+bool isChatter(TwitchChannel *twitch, KickChannel *kick, const QString &word)
 {
-    if (twitch)
+    ChannelChatters *cc =
+        twitch ? static_cast<ChannelChatters *>(twitch) : kick;
+    Channel *c = twitch ? static_cast<Channel *>(twitch) : kick;
+    if (cc)
     {
-        if (twitch->accessChatters()->contains(word) ||
+        if (cc->accessChatters()->contains(word) ||
             (getSettings()->alwaysIncludeBroadcasterInUserCompletions &&
-             word.compare(twitch->getName(), Qt::CaseInsensitive) == 0))
+             word.compare(c->getName(), Qt::CaseInsensitive) == 0))
         {
             return true;
         }
@@ -80,14 +99,16 @@ bool isLink(const QString &token)
     return link.has_value();
 }
 
-bool isIgnoredWord(TwitchChannel *twitch, const QString &word)
+bool isIgnoredWord(TwitchChannel *twitch, KickChannel *kick,
+                   const QString &word)
 {
-    return isEmote(twitch, word) || isChatter(twitch, word);
+    return isEmote(twitch, kick, word) || isChatter(twitch, kick, word);
 }
 
-bool isIgnoredToken(TwitchChannel *twitch, const QString &token)
+bool isIgnoredToken(TwitchChannel *twitch, KickChannel *kick,
+                    const QString &token)
 {
-    return isEmote(twitch, token) || isLink(token);
+    return isEmote(twitch, kick, token) || isLink(token);
 }
 
 }  // namespace
@@ -125,6 +146,8 @@ void InputHighlighter::setChannel(const std::shared_ptr<Channel> &channel)
 {
     auto twitch = std::dynamic_pointer_cast<TwitchChannel>(channel);
     this->channel = twitch;
+    auto kick = std::dynamic_pointer_cast<KickChannel>(channel);
+    this->kickChannel = kick;
     this->rehighlight();
 }
 
@@ -194,6 +217,7 @@ void InputHighlighter::visitWords(
     std::invocable<const QString &, qsizetype, qsizetype> auto &&cb)
 {
     auto *channel = this->channel.lock().get();
+    auto *kick = this->kickChannel.lock().get();
 
     QStringView textView = text;
 
@@ -208,7 +232,7 @@ void InputHighlighter::visitWords(
     {
         auto tokenMatch = tokenIt.next();
         auto token = tokenMatch.captured();
-        if (isIgnoredToken(channel, token))
+        if (isIgnoredToken(channel, kick, token))
         {
             continue;
         }
@@ -220,7 +244,7 @@ void InputHighlighter::visitWords(
             auto wordMatch = wordIt.next();
             auto word = wordMatch.captured();
 
-            if (!isIgnoredWord(channel, word))
+            if (!isIgnoredWord(channel, kick, word))
             {
                 cb(word,
                    static_cast<int>(cmdTriggerLen + tokenMatch.capturedStart() +

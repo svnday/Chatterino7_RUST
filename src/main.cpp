@@ -29,12 +29,17 @@
 #include <QMessageBox>
 #include <QSslSocket>
 #include <QStringList>
+#include <QtCore/QtPlugin>
 #ifdef Q_OS_WIN
 #    include <shobjidl_core.h>
 #endif
 
 #include <iostream>
 #include <memory>
+
+#ifdef CHATTERINO_WITH_AVIF_PLUGIN
+Q_IMPORT_PLUGIN(QAVIFPlugin)
+#endif
 
 using namespace chatterino;
 

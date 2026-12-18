@@ -169,6 +169,15 @@ enum class MessageElementFlag : int64_t {
     /// Applied to all elements of watch streak headers
     WatchStreakHeader = (1LL << 41),
 
+    /// `Username` but the username comes from Kick
+    KickUsername = (1LL << 50),
+
+    /// Always show the platform badge.
+    PlatformBadgeAlways = (1LL << 51),
+    /// Show the platform badge if the selected channel's platform is different
+    /// from the message's.
+    PlatformBadgeIfUnselected = (1LL << 52),
+
     Default = Timestamp | Badges | Username | BitsStatic | EmoteImage |
         BitsAmount | Text | AlwaysShow,
 };
@@ -295,17 +304,19 @@ private:
 class TextElement : public MessageElement
 {
 protected:
-    struct CloneConstructorTag {};
+    struct CloneTag {};
 
 public:
     static constexpr std::string_view TYPE = "text";
+
+    static constexpr CloneTag CLONE{};
 
     TextElement(const QString &text, MessageElementFlags flags,
                 const MessageColor &color = MessageColor::Text,
                 FontStyle style = FontStyle::ChatMedium);
 
     /// This is intended only for cloning the element.
-    TextElement(TextElement::CloneConstructorTag, QStringList words,
+    TextElement(TextElement::CloneTag, QStringList words,
                 MessageElementFlags flags,
                 const MessageColor &color = MessageColor::Text,
                 FontStyle style = FontStyle::ChatMedium);
@@ -402,7 +413,7 @@ public:
                 FontStyle style = FontStyle::ChatMedium);
 
     /// This is intended only for cloning the element.
-    LinkElement(TextElement::CloneConstructorTag, QStringList lowercase,
+    LinkElement(TextElement::CloneTag, QStringList lowercase,
                 QStringList original, const QString &fullUrl,
                 MessageElementFlags flags,
                 const MessageColor &color = MessageColor::Text,
@@ -466,7 +477,7 @@ public:
             MessageElementFlag::Text, MessageElementFlag::Mention});
 
     /// This is intended only for cloning the element.
-    explicit MentionElement(TextElement::CloneConstructorTag, QStringList words,
+    explicit MentionElement(TextElement::CloneTag, QStringList words,
                             QString loginName_,
                             const MessageColor &fallbackColor_,
                             const MessageColor &userColor_,
@@ -508,6 +519,9 @@ public:
     std::unique_ptr<MessageElement> clone() const override;
 
 private:
+    MentionElement(QStringList &&words, MessageColor fallbackColor,
+                   MessageColor userColor);
+
     /**
      * The color of the element in case the "Colorize @usernames" is disabled
      **/
@@ -584,6 +598,7 @@ public:
     const std::vector<Emote> &getEmotes() const;
     std::vector<Emote> getUniqueEmotes() const;
     const std::vector<QString> &getEmoteTooltips() const;
+    const MessageColor &textElementColor() const;
 
     QJsonObject toJson() const override;
     std::string_view type() const override;
@@ -624,8 +639,6 @@ public:
 protected:
     virtual MessageLayoutElement *makeImageLayoutElement(const ImagePtr &image,
                                                          QSizeF size);
-
-private:
     EmotePtr emote_;
 };
 

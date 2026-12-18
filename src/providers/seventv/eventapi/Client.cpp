@@ -5,12 +5,17 @@
 #include "providers/seventv/eventapi/Client.hpp"
 
 #include "Application.hpp"
+#include "providers/chatterino/ChatterinoBadges.hpp"
 #include "providers/seventv/eventapi/Dispatch.hpp"
 #include "providers/seventv/eventapi/Message.hpp"
 #include "providers/seventv/eventapi/Subscription.hpp"
 #include "providers/seventv/SeventvBadges.hpp"
 #include "providers/seventv/SeventvEventAPI.hpp"
+#include "providers/seventv/SeventvPaints.hpp"
+#include "providers/seventv/SeventvPersonalEmotes.hpp"
+#include "util/PostToThread.hpp"
 #include "util/QMagicEnum.hpp"
+#include "util/Variant.hpp"
 
 #include <QJsonArray>
 
@@ -103,6 +108,10 @@ void Client::handleDispatch(const Dispatch &dispatch)
 {
     switch (dispatch.type)
     {
+        case SubscriptionType::CreateEmoteSet: {
+            this->onEmoteSetCreate(dispatch);
+        }
+        break;
         case SubscriptionType::UpdateEmoteSet: {
             this->onEmoteSetUpdate(dispatch);
         }
@@ -150,13 +159,8 @@ void Client::handleDispatch(const Dispatch &dispatch)
             }
         }
         break;
-        // NOLINTNEXTLINE(bugprone-branch-clone)
         case SubscriptionType::ResetEntitlement: {
             // unhandled (not clear what we'd do here yet)
-        }
-        break;
-        case SubscriptionType::CreateEmoteSet: {
-            // unhandled (c2 does not support custom emote sets)
         }
         break;
         default: {
@@ -176,7 +180,16 @@ void Client::onEmoteSetUpdate(const Dispatch &dispatch)
     //   pulled:  Array<{ key,        old_value }>,
     //   updated: Array<{ key, value, old_value }>,
     // }
-    for (const auto pushedRef : dispatch.body["pushed"].toArray())
+    auto pushedArray = dispatch.body["pushed"].toArray();
+    auto pulledArray = dispatch.body["pulled"].toArray();
+    auto updatedArray = dispatch.body["updated"].toArray();
+    qCDebug(chatterinoSeventvEventAPI).nospace()
+        << "Update emote set " << dispatch.id
+        << " added: " << pushedArray.count()
+        << ", removed: " << pulledArray.count()
+        << ", updated: " << updatedArray.count();
+
+    for (const auto pushedRef : pushedArray)
     {
         auto pushed = pushedRef.toObject();
         if (pushed["key"].toString() != "emotes")
@@ -196,7 +209,7 @@ void Client::onEmoteSetUpdate(const Dispatch &dispatch)
                 << "Invalid dispatch" << dispatch.body;
         }
     }
-    for (const auto updatedRef : dispatch.body["updated"].toArray())
+    for (const auto updatedRef : updatedArray)
     {
         auto updated = updatedRef.toObject();
         if (updated["key"].toString() != "emotes")
@@ -218,7 +231,7 @@ void Client::onEmoteSetUpdate(const Dispatch &dispatch)
                 << "Invalid dispatch" << dispatch.body;
         }
     }
-    for (const auto pulledRef : dispatch.body["pulled"].toArray())
+    for (const auto pulledRef : pulledArray)
     {
         auto pulled = pulledRef.toObject();
         if (pulled["key"].toString() != "emotes")
@@ -239,6 +252,31 @@ void Client::onEmoteSetUpdate(const Dispatch &dispatch)
                 << "Invalid dispatch" << dispatch.body;
         }
     }
+
+    if (!this->lastPersonalEmoteAssignment_)
+    {
+        return;
+    }
+
+    if (this->lastPersonalEmoteAssignment_->emoteSetID == dispatch.id)
+    {
+        auto *app = tryGetApp();
+        if (!app)
+        {
+            return;
+        }
+        auto emoteSet =
+            app->getSeventvPersonalEmotes()->getEmoteSetByID(dispatch.id);
+        if (emoteSet)
+        {
+            qCDebug(chatterinoSeventvEventAPI) << "Flushed last emote set";
+            this->manager_.signals_.personalEmoteSetAdded.invoke({
+                .connections = this->lastPersonalEmoteAssignment_->connections,
+                .emoteSet = *emoteSet,
+            });
+        }
+    }
+    this->lastPersonalEmoteAssignment_ = std::nullopt;
 }
 
 void Client::onUserUpdate(const Dispatch &dispatch)
@@ -278,7 +316,6 @@ void Client::onUserUpdate(const Dispatch &dispatch)
 }
 
 // NOLINTBEGIN(readability-convert-member-functions-to-static)
-
 void Client::onCosmeticCreate(const CosmeticCreateDispatch &cosmetic)
 {
     auto *app = tryGetApp();
@@ -292,6 +329,10 @@ void Client::onCosmeticCreate(const CosmeticCreateDispatch &cosmetic)
     {
         case CosmeticKind::Badge: {
             badges->registerBadge(cosmetic.data);
+        }
+        break;
+        case CosmeticKind::Paint: {
+            app->getSeventvPaints()->addPaint(cosmetic.data);
         }
         break;
         default:
@@ -308,12 +349,76 @@ void Client::onEntitlementCreate(
         return;  // shutting down
     }
 
+    if (entitlement.connections.size() >= 2)
+    {
+        QString twitchID;
+        uint64_t kickID = 0;
+        for (const auto &conn : entitlement.connections)
+        {
+            std::visit(variant::Overloaded{
+                           [&](const KickUser &kick) {
+                               kickID = kick.id;
+                           },
+                           [&](const TwitchUser &twitch) {
+                               twitchID = twitch.id;
+                           },
+                       },
+                       conn);
+        }
+        if (!twitchID.isEmpty() && kickID != 0)
+        {
+            postToThread([twitchID, kickID] {
+                auto *app = tryGetApp();
+                if (app)
+                {
+                    app->getChatterinoBadges()->setKickMapping(twitchID,
+                                                               kickID);
+                }
+            });
+        }
+    }
+
     auto *badges = app->getSeventvBadges();
     switch (entitlement.kind)
     {
         case CosmeticKind::Badge: {
-            badges->assignBadgeToUser(entitlement.refID,
-                                      UserId{entitlement.userID});
+            badges->assignBadgeToUsers(entitlement.refID,
+                                       entitlement.connections);
+        }
+        break;
+        case CosmeticKind::Paint: {
+            app->getSeventvPaints()->assignPaintToUsers(
+                entitlement.refID, entitlement.connections);
+        }
+        break;
+        case CosmeticKind::EmoteSet: {
+            qCDebug(chatterinoSeventvEventAPI)
+                << "Assign user" << entitlement.seventvUsername
+                << "to emote set" << entitlement.refID;
+            if (auto set =
+                    app->getSeventvPersonalEmotes()->assignUsersToEmoteSet(
+                        entitlement.refID, entitlement.connections))
+            {
+                if ((*set)->empty())
+                {
+                    qCDebug(chatterinoSeventvEventAPI)
+                        << "Saving emote set as it's empty to wait for further "
+                           "updates";
+                    this->lastPersonalEmoteAssignment_ =
+                        LastPersonalEmoteAssignment{
+                            .connections = entitlement.connections,
+                            .emoteSetID = entitlement.refID,
+                    };
+                }
+                else
+                {
+                    this->lastPersonalEmoteAssignment_ = std::nullopt;
+                    this->manager_.signals_.personalEmoteSetAdded.invoke({
+                        .connections = entitlement.connections,
+                        .emoteSet = *set,
+                    });
+                }
+            }
         }
         break;
         default:
@@ -334,12 +439,49 @@ void Client::onEntitlementDelete(
     switch (entitlement.kind)
     {
         case CosmeticKind::Badge: {
-            badges->clearBadgeFromUser(entitlement.refID,
-                                       UserId{entitlement.userID});
+            badges->clearBadgeFromUsers(entitlement.refID,
+                                        entitlement.connections);
+        }
+        break;
+        case CosmeticKind::Paint: {
+            app->getSeventvPaints()->clearPaintFromUsers(
+                entitlement.refID, entitlement.connections);
         }
         break;
         default:
             break;
+    }
+}
+
+void Client::onEmoteSetCreate(const Dispatch &dispatch)
+{
+    EmoteSetCreateDispatch createDispatch(dispatch.body["object"].toObject());
+    if (!createDispatch.validate())
+    {
+        qCDebug(chatterinoSeventvEventAPI)
+            << "Invalid dispatch" << dispatch.body;
+        return;
+    }
+
+    auto *app = tryGetApp();
+    if (!app)
+    {
+        return;  // shutting down
+    }
+
+    // other flags are "immutable" and "privileged"
+    if (createDispatch.isPersonalOrCommercial)
+    {
+        qCDebug(chatterinoSeventvEventAPI)
+            << "Create emote set" << createDispatch.emoteSetID;
+        app->getSeventvPersonalEmotes()->createEmoteSet(
+            createDispatch.emoteSetID);
+    }
+    else
+    {
+        qCDebug(chatterinoSeventvEventAPI)
+            << "Ignoring emote set" << createDispatch.emoteSetID
+            << "because it doesn't have the expected flags";
     }
 }
 // NOLINTEND(readability-convert-member-functions-to-static)

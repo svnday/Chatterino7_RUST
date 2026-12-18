@@ -7,9 +7,9 @@
 #include <QFileInfo>
 #include <QStringBuilder>
 
-using namespace Qt::StringLiterals;
-
 namespace chatterino {
+
+using namespace Qt::Literals;
 
 Version::Version()
     : version_(CHATTERINO_VERSION)
@@ -18,7 +18,7 @@ Version::Version()
     , dateOfBuild_(QStringLiteral(CHATTERINO_CMAKE_GEN_DATE))
     , isNightly_(CHATTERINO_NIGHTLY_BUILD == 1)
 {
-    this->fullVersion_ = "Chatterino ";
+    this->fullVersion_ = "Chatterino 7TV ";
     if (this->isNightly())
     {
         this->fullVersion_ += "Nightly ";
@@ -42,7 +42,7 @@ Version::Version()
 
 #ifdef Q_OS_WIN
     // keep in sync with .CI/chatterino-installer.iss
-    this->appUserModelID_ = L"ChatterinoTeam.Chatterino";
+    this->appUserModelID_ = L"SevenTV.Chatterino7TV";
 #endif
 }
 
@@ -140,7 +140,7 @@ void Version::generateBuildString()
     // Add commit information
     s +=
         QString(
-            R"( (commit <a href="https://github.com/Chatterino/chatterino2/commit/%1">%1</a>)")
+            R"( (commit <a href="https://github.com/SevenTV/chatterino7/commit/%1">%1</a>)")
             .arg(this->commitHash());
     if (this->isModified())
     {

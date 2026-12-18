@@ -1163,6 +1163,15 @@ Settings::Settings(const Modes &modes, const Args &args,
         },
         false);
 #endif
+
+    // migration for `/emotes/showUnlistedEmotes` -> `/emotes/showUnlistedSevenTVEmotes`
+    if (this->showUnlistedEmotesDontUse && !this->showUnlistedSevenTVEmotes)
+    {
+        this->showUnlistedSevenTVEmotes.setValue(true);
+        // reset to default, so it doesn't appear in the config
+        settingsInstance->removeSetting(
+            this->showUnlistedEmotesDontUse.getPath());
+    }
 }
 
 Settings::~Settings()

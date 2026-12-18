@@ -4,13 +4,19 @@
 
 #pragma once
 
+#include "singletons/Paths.hpp"
+#include "widgets/BaseWindow.hpp"
 #include "widgets/DraggablePopup.hpp"
 
 #include <pajlada/signals/scoped-connection.hpp>
 #include <pajlada/signals/signal.hpp>
+#include <QPixmap>
 #include <QPointer>
 
+#include <chrono>
+
 class QCheckBox;
+class QMovie;
 
 namespace chatterino {
 
@@ -21,6 +27,7 @@ class MarkdownLabel;
 class EditUserNotesDialog;
 class ChannelView;
 class Split;
+struct HelixUser;
 class LabelButton;
 class PixmapButton;
 class LiveIndicator;
@@ -52,7 +59,25 @@ private:
     void updateLatestMessages();
     void updateNotes();
 
-    void loadAvatar(const QUrl &url);
+    void loadAvatar(const QString &userID, const QString &pictureURL,
+                    bool isKick);
+    void loadCurrentAvatar();
+
+    void loadSevenTVAvatar(const QString &userID, bool isKick);
+    void setSevenTVAvatar(const QString &filename, const QByteArray &format);
+
+    void saveCacheAvatar(const QByteArray &avatar,
+                         const QString &filename) const;
+
+    void updateAvatarUrl();
+
+    void updateKickUserData();
+    void onKickProfilePictureClick(Qt::MouseButton button);
+
+    QStringView platformName() const;
+
+    void appendCommonProfileActions(QMenu *menu);
+
     bool isMod_{};
     bool isBroadcaster_{};
 
@@ -61,6 +86,11 @@ private:
     QString userName_;
     QString userId_;
     QString avatarUrl_;
+    QString helixAvatarUrl_;
+    QString seventvAvatarUrl_;
+    QString seventvUserID_;
+
+    QString kickUserSlug_;
 
     // The channel the popup was opened from (e.g. /mentions or #forsen). Can be a special channel.
     ChannelPtr channel_;
@@ -80,6 +110,7 @@ private:
     // Pinned status is tracked in DraggablePopup::isPinned_.
     const bool closeAutomatically_;
 
+    class TimeoutWidget;
     struct {
         PixmapButton *avatarButton = nullptr;
         PixmapButton *localizedNameCopyButton = nullptr;
@@ -104,9 +135,18 @@ private:
         ChannelView *latestMessages = nullptr;
 
         LabelButton *usercardLabel = nullptr;
+        LabelButton *switchAvatars = nullptr;
+
+        TimeoutWidget *timeoutWidget = nullptr;
     } ui_;
 
+    QMovie *seventvAvatar_ = nullptr;
+    bool isTwitchAvatarShown_ = true;
+    QPixmap avatarPixmap_;
     QPointer<EditUserNotesDialog> editUserNotesDialog_;
+
+    bool isKick_ = false;
+    uint64_t kickUserID_ = 0;
 
     class TimeoutWidget : public BaseWidget
     {
@@ -117,8 +157,13 @@ private:
 
         pajlada::Signals::Signal<std::pair<Action, int>> buttonClicked;
 
+        void setMinTimeout(int minSecs);
+
     protected:
         void paintEvent(QPaintEvent *event) override;
+
+    private:
+        std::vector<std::pair<QWidget *, int>> timeoutButtons;
     };
 };
 

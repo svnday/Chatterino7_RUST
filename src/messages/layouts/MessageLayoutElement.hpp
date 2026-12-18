@@ -6,6 +6,7 @@
 
 #include "common/FlagsEnum.hpp"
 #include "messages/Link.hpp"
+#include "messages/MessageColor.hpp"
 
 #include <pajlada/signals/signalholder.hpp>
 #include <QPen>
@@ -172,7 +173,9 @@ class TextLayoutElement : public MessageLayoutElement
 {
 public:
     TextLayoutElement(MessageElement &creator_, QString &text, QSizeF size,
-                      QColor color_, FontStyle style_, float scale_);
+                      QColor color_, FontStyle style_,
+                      MessageColor::Type messageColor, float scale_,
+                      float dpr = 1.0F);
 
 protected:
     void addCopyTextToString(QString &str, uint32_t from = 0,
@@ -185,7 +188,11 @@ protected:
 
     QColor color_;
     FontStyle style_;
+    // 7tv: this is used to check for system messages - it doesn't take extra
+    // space (fits in the padding of `style_`)
+    MessageColor::Type messageColor_;
     float scale_;
+    float dpr_ = 1.0F;  // for 7tv paints
 };
 
 // TEXT ICON

@@ -46,6 +46,27 @@ const QString CHATTERINO_OS = u"freebsd"_s;
 const QString CHATTERINO_OS = u"unknown"_s;
 #endif
 
+QJsonValue getForArchitecture(const QJsonObject &obj, const QString &key)
+{
+    auto val = obj[key];
+
+#ifdef Q_PROCESSOR_ARM
+    QString armKey = key % u"_arm";
+    if (obj[armKey].isString())
+    {
+        val = obj[armKey];
+    }
+#elifdef Q_PROCESSOR_X86
+    QString x86Key = key % u"_x86";
+    if (obj[x86Key].isString())
+    {
+        val = obj[x86Key];
+    }
+#endif
+
+    return val;
+}
+
 }  // namespace
 
 namespace chatterino {
@@ -82,6 +103,11 @@ bool Updates::isDowngradeOf(const QString &online, const QString &current)
         qCWarning(chatterinoUpdate) << "Unable to parse current version"
                                     << current << "into a proper semver string";
         return false;
+    }
+
+    if (onlineVersion.major == 7)
+    {
+        onlineVersion.major = 2;
     }
 
     return onlineVersion < currentVersion;
@@ -128,7 +154,8 @@ void Updates::installUpdates()
     if (Version::instance().isNightly())
     {
         // Since Nightly builds can be installed in many different ways, we ask the user to download the update manually.
-        QDesktopServices::openUrl(QUrl("https://chatterino.com/#downloads"));
+        QDesktopServices::openUrl(
+            QUrl("https://github.com/SevenTV/chatterino7/releases"));
         return;
     }
 
@@ -160,6 +187,7 @@ void Updates::installUpdates()
 
         NetworkRequest(this->updatePortable_)
             .timeout(600000)
+            .followRedirects(true)
             .onError([this](NetworkResult) {
                 this->setStatus_(DownloadFailed);
 
@@ -237,6 +265,7 @@ void Updates::installUpdates()
 
         NetworkRequest(this->updateExe_)
             .timeout(600000)
+            .followRedirects(true)
             .onError([this](NetworkResult) {
                 this->setStatus_(DownloadFailed);
 
@@ -331,76 +360,125 @@ void Updates::checkForUpdates()
         return;
     }
 
-    QString url = "https://notitia.chatterino.com/version/chatterino/" %
-                  CHATTERINO_OS % "/" % currentBranch();
+    // See https://github.com/SevenTV/SevenTV/issues/48#issue-2193272289
+    // for the proposed structure of the response.
+    auto onSuccess = [this](const NetworkResult &result) {
+        const auto object = result.parseJson();
+        if (object.empty())
+        {
+            return;  // this should only happen on the v4 url as it's not really mapped
+        }
 
-    NetworkRequest(url)
-        .timeout(60000)
-        .onSuccess([this](auto result) {
-            const auto object = result.parseJson();
-            /// Version available on every platform
-            auto version = object["version"];
+        /// Version available on every platform
+        auto version = object["version"];
+        if (object["v2_version"_L1].isString())
+        {
+            version = object["v2_version"_L1].toString();
+        }
 
-            if (!version.isString())
-            {
-                this->setStatus_(SearchFailed);
-                qCDebug(chatterinoUpdate)
-                    << "error checking version - missing 'version'" << object;
-                return;
-            }
+        if (!version.isString())
+        {
+            this->setStatus_(SearchFailed);
+            qCDebug(chatterinoUpdate)
+                << "error checking version - missing 'version'" << object;
+            return;
+        }
 
-#    if defined Q_OS_WIN || defined Q_OS_MACOS
-            /// Downloads an installer for the new version
-            auto updateExeUrl = object["updateexe"];
-            if (!updateExeUrl.isString())
-            {
-                this->setStatus_(SearchFailed);
-                qCDebug(chatterinoUpdate)
-                    << "error checking version - missing 'updateexe'" << object;
-                return;
-            }
-            this->updateExe_ = updateExeUrl.toString();
+#    if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+        /// Downloads an installer for the new version
+        auto updateExeUrl = getForArchitecture(object, u"updateexe"_s);
+        if (!updateExeUrl.isString())
+        {
+            this->setStatus_(SearchFailed);
+            qCDebug(chatterinoUpdate)
+                << "error checking version - missing 'updateexe'" << object;
+            return;
+        }
+
+        this->updateExe_ = updateExeUrl.toString();
 
 #        ifdef Q_OS_WIN
-            /// Windows portable
-            auto portableUrl = object["portable_download"];
-            if (!portableUrl.isString())
-            {
-                this->setStatus_(SearchFailed);
-                qCDebug(chatterinoUpdate)
-                    << "error checking version - missing 'portable_download'"
-                    << object;
-                return;
-            }
-            this->updatePortable_ = portableUrl.toString();
+        /// Windows portable
+        auto portableUrl = getForArchitecture(object, "portable_download");
+        if (!portableUrl.isString())
+        {
+            this->setStatus_(SearchFailed);
+            qCDebug(chatterinoUpdate)
+                << "error checking version - missing 'portable_download'"
+                << object;
+            return;
+        }
+        this->updatePortable_ = portableUrl.toString();
 #        endif
 
-#    elif defined Q_OS_LINUX
-            QJsonValue updateGuide = object.value("updateguide");
-            if (updateGuide.isString())
-            {
-                this->updateGuideLink_ = updateGuide.toString();
-            }
+#    elif defined(Q_OS_LINUX)
+        QJsonValue updateGuide = object.value("updateguide");
+        if (updateGuide.isString())
+        {
+            this->updateGuideLink_ = updateGuide.toString();
+        }
 #    else
-            return;
+        return;
 #    endif
 
-            /// Current version
-            this->onlineVersion_ = version.toString();
+        /// Current version
+        this->onlineVersion_ = version.toString();
 
-            /// Update available :)
-            if (this->currentVersion_ != this->onlineVersion_)
-            {
-                this->setStatus_(UpdateAvailable);
-                this->isDowngrade_ = Updates::isDowngradeOf(
-                    this->onlineVersion_, this->currentVersion_);
-            }
-            else
-            {
-                this->setStatus_(NoUpdateAvailable);
-            }
-        })
-        .execute();
+        /// Update available :)
+        // 7TV: Don't treat downgrades as updates.
+        if (this->currentVersion_ != this->onlineVersion_ &&
+            !Updates::isDowngradeOf(this->onlineVersion_,
+                                    this->currentVersion_))
+        {
+            this->setStatus_(UpdateAvailable);
+        }
+        else
+        {
+            this->setStatus_(NoUpdateAvailable);
+        }
+    };
+
+    // We're trying v3, ~~and v4~~ to get updates.
+    // The first successful one will be used
+    auto apiVersion = std::make_shared<uint8_t>(3);
+    constexpr auto maxApiVersion =
+        3;  // don't try v4 yet (we don't know the API scheme yet)
+    auto fmtUrl = [apiVersion]() -> QString {
+        return u"https://7tv.io/v" % QString::number(*apiVersion) %
+               "/chatterino/version/" % CHATTERINO_OS % "/" % currentBranch();
+    };
+
+    auto onError = std::make_shared<std::function<void(NetworkResult)>>();
+    // We need to avoid cyclic ownership, so we pass onError as a weak pointer.
+    // During the request, it's kept alive by the finally handler, which will
+    // always be called after onError and onSuccess.
+    auto makeRequest = [onSuccess,
+                        onErrorWeak = std::weak_ptr(onError)](auto url) {
+        auto onError = onErrorWeak.lock();
+        if (!onError)
+        {
+            return;
+        }
+        qCDebug(chatterinoUpdate) << "Requesting updates from" << url;
+        NetworkRequest(url)
+            .timeout(60000)
+            .followRedirects(true)
+            .onSuccess(onSuccess)
+            .onError(*onError)
+            .finally([onError]() {})
+            .execute();
+    };
+
+    *onError = [apiVersion, fmtUrl, makeRequest](const auto &) mutable {
+        if (*apiVersion >= maxApiVersion)
+        {
+            return;  // nothing returned a response, we're done
+        }
+        (*apiVersion)++;
+        makeRequest(fmtUrl());
+    };
+    makeRequest(fmtUrl());
+
     this->setStatus_(Searching);
 #endif
 }
@@ -462,15 +540,17 @@ QString Updates::buildUpdateAvailableText() const
         // Since Nightly builds can be installed in many different ways, we ask the user to download the update manually.
         if (this->isDowngrade())
         {
-            return QString("The version online (%1) seems to be lower than the "
-                           "current (%2).\nEither a version was reverted or "
-                           "you are running a newer build.\n\nDo you want to "
-                           "head to Chatterino.com to download it?")
+            return QString(
+                       "The version online (%1) seems to be lower than the "
+                       "current (%2).\nEither a version was reverted or "
+                       "you are running a newer build.\n\nDo you want to "
+                       "head to github.com/SevenTV/chatterino7 to download it?")
                 .arg(this->getOnlineVersion(), this->getCurrentVersion());
         }
 
-        return QString("An update (%1) is available.\n\nDo you want to head to "
-                       "Chatterino.com to download the new update?")
+        return QString(
+                   "An update (%1) is available.\n\nDo you want to head to "
+                   "github.com/SevenTV/chatterino7 to download the new update?")
             .arg(this->getOnlineVersion());
     }
 

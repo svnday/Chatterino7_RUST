@@ -6,6 +6,7 @@
 
 #include "common/Channel.hpp"
 #include "common/QLogging.hpp"
+#include "controllers/commands/builtin/kick/ModerationActions.hpp"
 #include "controllers/commands/CommandContext.hpp"
 #include "controllers/commands/common/ChannelAction.hpp"
 #include "providers/twitch/api/Helix.hpp"
@@ -87,6 +88,10 @@ namespace chatterino::commands {
 
 QString unbanUser(const CommandContext &ctx)
 {
+    if (ctx.kickChannel)
+    {
+        return doKickUnban(ctx);
+    }
     const auto command = ctx.words.at(0).toLower();
     const auto usage =
         QStringLiteral(

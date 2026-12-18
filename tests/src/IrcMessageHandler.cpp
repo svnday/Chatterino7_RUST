@@ -25,6 +25,7 @@
 #include "providers/bttv/BttvBadges.hpp"
 #include "providers/ffz/FfzBadges.hpp"
 #include "providers/seventv/SeventvBadges.hpp"
+#include "providers/seventv/SeventvPersonalEmotes.hpp"
 #include "providers/twitch/api/Helix.hpp"
 #include "providers/twitch/ChannelPointReward.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
@@ -120,6 +121,11 @@ public:
         return &this->highlights;
     }
 
+    SeventvPersonalEmotes *getSeventvPersonalEmotes() override
+    {
+        return &this->personalEmotes;
+    }
+
     BttvEmotes *getBttvEmotes() override
     {
         return &this->bttvEmotes;
@@ -166,6 +172,7 @@ public:
     BttvBadges bttvBadges;
     SeventvBadges seventvBadges;
     HighlightController highlights;
+    SeventvPersonalEmotes personalEmotes;
     BttvEmotes bttvEmotes;
     FfzEmotes ffzEmotes;
     SeventvEmotes seventvEmotes;

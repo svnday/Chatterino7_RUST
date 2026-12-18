@@ -12,10 +12,15 @@ namespace chatterino {
 struct MessageColors;
 
 struct MessageColor {
-    enum Type { Custom, Text, Link, System };
+    enum Type : uint8_t { Custom, Text, Link, System };
 
     MessageColor(const QColor &color);
     MessageColor(Type type_ = Text);
+
+    Type type() const
+    {
+        return this->type_;
+    }
 
     const QColor &getColor(const MessageColors &colors) const;
 

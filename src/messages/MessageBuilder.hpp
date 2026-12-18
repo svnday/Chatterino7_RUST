@@ -36,6 +36,7 @@ using EmotePtr = std::shared_ptr<const Emote>;
 
 class Channel;
 class TwitchChannel;
+class ChannelChatters;
 class MessageThread;
 class IgnorePhrase;
 struct HelixMinimalUser;
@@ -154,6 +155,13 @@ public:
     TextElement *emplaceSystemTextAndUpdate(const QString &text,
                                             QString &toUpdate);
 
+    void addWordFromUserMessage(QStringView string,
+                                ChannelChatters *chatters = nullptr);
+
+    void appendEmote(const EmotePtr &emote);
+
+    MessageColor textColor() const;
+
     static void triggerHighlights(const Channel *channel,
                                   const HighlightAlert &alert);
 
@@ -249,6 +257,7 @@ public:
 private:
     struct TextState {
         TwitchChannel *twitchChannel = nullptr;
+        QString userID;  // 7TV: used for personal emotes
         bool hasBits = false;
         bool bitsStacked = false;
         int bitsLeft = 0;
@@ -262,7 +271,8 @@ private:
     void addTwitchGif(const QString &id, QStringView originalText);
 
     Outcome tryAppendCheermote(TextState &state, const QString &string);
-    Outcome tryAppendEmote(TwitchChannel *twitchChannel, EmoteNameView name);
+    Outcome tryAppendEmote(TwitchChannel *twitchChannel, const QString &userID,
+                           EmoteNameView name);
 
     bool isEmpty() const;
     MessageElement &back();

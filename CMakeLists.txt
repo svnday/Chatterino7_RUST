@@ -36,6 +36,7 @@ option(CHATTERINO_LTO "Enable LTO for all targets" OFF)
 # CMake doesn't detect LTO for some compilers (e.g. clang-cl: https://gitlab.kitware.com/cmake/cmake/-/issues/21635),
 # so this skips the check and assumes LTO works.
 cmake_dependent_option(CHATTERINO_FORCE_LTO "Skip check if LTO is supported" OFF CHATTERINO_LTO OFF)
+option(CHATTERINO_NO_AVIF_PLUGIN "Disable AVIF plugin" OFF)
 option(CHATTERINO_FORCE_LTO "Don't check if LTO is supported" OFF)
 option(CHATTERINO_PLUGINS "Enable ALPHA plugin support in Chatterino" ON)
 option(CHATTERINO_USE_GDI_FONTENGINE "Use the legacy GDI fontengine instead of the new DirectWrite one on Windows (Qt 6.8.0 and later)" ON)
@@ -74,6 +75,7 @@ endif()
 if(BUILD_TESTS)
     list(APPEND VCPKG_MANIFEST_FEATURES "tests")
 endif()
+
 if(BUILD_BENCHMARKS)
     list(APPEND VCPKG_MANIFEST_FEATURES "benchmarks")
 endif()
@@ -107,20 +109,22 @@ else()
     message(STATUS "LTO: Disabled")
 endif()
 
-if (BUILD_WITH_QT6)
+if(BUILD_WITH_QT6)
     set(MAJOR_QT_VERSION "6")
 else()
     message(WARNING "Qt5 is not supported, continue building at your own risk")
     set(MAJOR_QT_VERSION "5")
 endif()
 
-find_program(CCACHE_PROGRAM ccache)
 find_program(SCCACHE_PROGRAM sccache)
-if (SCCACHE_PROGRAM)
+if(SCCACHE_PROGRAM)
     set(_compiler_launcher ${SCCACHE_PROGRAM})
-elseif (CCACHE_PROGRAM)
-    set(_compiler_launcher ${CCACHE_PROGRAM})
-endif ()
+else()
+    find_program(CCACHE_PROGRAM ccache)
+    if(CCACHE_PROGRAM)
+        set(_compiler_launcher ${CCACHE_PROGRAM})
+    endif()
+endif()
 
 if(USE_ALTERNATE_LINKER)
     find_program(LINKER_EXECUTABLE ld.${USE_ALTERNATE_LINKER} ${USE_ALTERNATE_LINKER})
@@ -132,11 +136,11 @@ if(USE_ALTERNATE_LINKER)
     endif()
 endif()
 
-if (_compiler_launcher)
+if(_compiler_launcher)
     set(CMAKE_CXX_COMPILER_LAUNCHER "${_compiler_launcher}" CACHE STRING "CXX compiler launcher")
     message(STATUS "Using ${_compiler_launcher} for speeding up build")
 
-    if (MSVC)
+    if(MSVC)
         # /Zi can't be used with (s)ccache
         # Use /Z7 instead (debug info in object files)
         if(CMAKE_BUILD_TYPE STREQUAL "Debug")
@@ -159,7 +163,10 @@ find_package(Qt${MAJOR_QT_VERSION} REQUIRED
     Network
     Svg
     Concurrent
-    )
+)
+
+find_package(Qt${MAJOR_QT_VERSION} COMPONENTS WidgetsPrivate)
+find_package(Qt${MAJOR_QT_VERSION} COMPONENTS NetworkPrivate)
 if(CHATTERINO_ALLOW_PRIVATE_QT_API)
     # Only exists since 6.10 and prints a warning regarding private headers
     find_package(Qt${MAJOR_QT_VERSION} COMPONENTS GuiPrivate)
@@ -167,9 +174,9 @@ endif()
 
 message(STATUS "Qt version: ${Qt${MAJOR_QT_VERSION}_VERSION}")
 
-if (WIN32)
+if(WIN32)
     add_subdirectory(lib/WinToast EXCLUDE_FROM_ALL)
-endif ()
+endif()
 
 # Find boost on the system
 set(BOOST_REQUIRED_COMPONENTS "")
@@ -195,11 +202,12 @@ endif()
 
 find_library(LIBRT rt)
 
-if (USE_SYSTEM_LIBCOMMUNI)
+if(USE_SYSTEM_LIBCOMMUNI)
     find_package(LibCommuni REQUIRED)
 else()
     set(LIBCOMMUNI_ROOT_LIB_FOLDER "${CMAKE_SOURCE_DIR}/lib/libcommuni")
-    if (NOT EXISTS "${LIBCOMMUNI_ROOT_LIB_FOLDER}/CMakeLists.txt")
+
+    if(NOT EXISTS "${LIBCOMMUNI_ROOT_LIB_FOLDER}/CMakeLists.txt")
         message(FATAL_ERROR "Submodules probably not loaded, unable to find lib/libcommuni/CMakeLists.txt")
     endif()
 
@@ -208,6 +216,7 @@ endif()
 
 if (BUILD_TESTS)
     include(GoogleTest)
+
     # For MSVC: Prevent overriding the parent project's compiler/linker settings
     # See https://github.com/google/googletest/blob/main/googletest/README.md#visual-studio-dynamic-vs-static-runtimes
     set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
@@ -216,21 +225,21 @@ if (BUILD_TESTS)
                      EXCLUDE_FROM_ALL)
 
     mark_as_advanced(
-            BUILD_GMOCK BUILD_GTEST BUILD_SHARED_LIBS
-            gmock_build_tests gtest_build_samples gtest_build_tests
-            gtest_disable_pthreads gtest_force_shared_crt gtest_hide_internal_symbols
+        BUILD_GMOCK BUILD_GTEST BUILD_SHARED_LIBS
+        gmock_build_tests gtest_build_samples gtest_build_tests
+        gtest_disable_pthreads gtest_force_shared_crt gtest_hide_internal_symbols
     )
 
     set_target_properties(gtest PROPERTIES FOLDER lib)
     set_target_properties(gtest_main PROPERTIES FOLDER lib)
     set_target_properties(gmock PROPERTIES FOLDER lib)
     set_target_properties(gmock_main PROPERTIES FOLDER lib)
-endif ()
+endif()
 
-if (BUILD_BENCHMARKS)
+if(BUILD_BENCHMARKS)
     # Include system benchmark (Google Benchmark)
     find_package(benchmark REQUIRED)
-endif ()
+endif()
 
 FetchContent_Declare(
     RapidJSON
@@ -274,8 +283,17 @@ if (CHATTERINO_PLUGINS)
     find_package(Sol2 REQUIRED)
 endif()
 
-if (BUILD_WITH_CRASHPAD)
+if(BUILD_WITH_CRASHPAD)
     add_subdirectory("${CMAKE_SOURCE_DIR}/tools/crash-handler")
+endif()
+
+if(NOT CHATTERINO_NO_AVIF_PLUGIN)
+    include(${CMAKE_SOURCE_DIR}/cmake/AVIF.cmake)
+endif()
+
+if(libavif_FOUND AND NOT CHATTERINO_NO_AVIF_PLUGIN)
+    message(STATUS "Adding AVIF plugin")
+    set(CHATTERINO_WITH_AVIF_PLUGIN ON)
 endif()
 
 add_subdirectory(lib/twitch-eventsub-ws)
@@ -284,11 +302,11 @@ add_subdirectory(lib/twitch-eventsub-ws)
 # compilation in CMake is a more involved, as documented in https://stackoverflow.com/q/24292898.
 # For CI runs, however, the date of build file generation should be consistent with the date of
 # compilation so this approximation is "good enough" for our purpose.
-if (DEFINED ENV{CHATTERINO_SKIP_DATE_GEN})
+if(DEFINED ENV{CHATTERINO_SKIP_DATE_GEN})
     set(cmake_gen_date "1970-01-01")
-else ()
+else()
     string(TIMESTAMP cmake_gen_date "%Y-%m-%d")
-endif ()
+endif()
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -298,18 +316,18 @@ include(cmake/resources/generate_resources.cmake)
 
 add_subdirectory(src)
 
-if (BUILD_TESTS OR BUILD_BENCHMARKS)
+if(BUILD_TESTS OR BUILD_BENCHMARKS)
     add_subdirectory(mocks)
-endif ()
+endif()
 
-if (BUILD_TESTS)
+if(BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
-endif ()
+endif()
 
-if (BUILD_BENCHMARKS)
+if(BUILD_BENCHMARKS)
     add_subdirectory(benchmarks)
-endif ()
+endif()
 
 if (BUILD_EMBED)
     add_subdirectory(tools/chatterino-embed)

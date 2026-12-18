@@ -92,6 +92,7 @@ AboutPage::AboutPage()
             l.emplace<QLabel>("Chatterino Wiki can be found <a href=\"" % LINK_CHATTERINO_WIKI % "\">here</a>")->setOpenExternalLinks(true);
             l.emplace<QLabel>("All about Chatterino's <a href=\"" % LINK_CHATTERINO_FEATURES % "\">features</a>")->setOpenExternalLinks(true);
             l.emplace<QLabel>("Join the official Chatterino <a href=\"" % LINK_CHATTERINO_DISCORD % "\">Discord</a>")->setOpenExternalLinks(true);
+            l.emplace<QLabel>("Join the official 7TV <a href=\"" % LINK_SEVENTV_DISCORD % "\">Discord</a>")->setOpenExternalLinks(true);
             // clang-format on
         }
 
@@ -145,6 +146,9 @@ AboutPage::AboutPage()
             addLicense(form.getElement(), "Fluent icons",
                        "https://github.com/microsoft/fluentui-system-icons",
                        ":/licenses/fluenticons.txt");
+            addLicense(form.getElement(), "KImageFormats",
+                       "https://invent.kde.org/frameworks/kimageformats",
+                       ":/licenses/kimageformats.txt");
 #ifdef CHATTERINO_USING_NONSTD_EXPECTED
             addLicense(form.getElement(), "expected-lite",
                        "https://github.com/martinmoene/expected-lite",

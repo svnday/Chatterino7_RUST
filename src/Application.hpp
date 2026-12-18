@@ -43,9 +43,11 @@ class Fonts;
 class Toasts;
 class IChatterinoBadges;
 class ChatterinoBadges;
+class SeventvPaints;
 class FfzBadges;
 class BttvBadges;
 class SeventvBadges;
+class SeventvPersonalEmotes;
 class ImageUploader;
 class SeventvAPI;
 class CrashHandler;
@@ -65,6 +67,8 @@ namespace eventsub {
 class IController;
 }  // namespace eventsub
 class SpellChecker;
+
+class KickChatServer;
 
 class IApplication
 {
@@ -103,6 +107,9 @@ public:
     virtual IUserDataController *getUserData() = 0;
     virtual ISoundController *getSound() = 0;
     virtual ITwitchLiveController *getTwitchLiveController() = 0;
+
+    virtual SeventvPersonalEmotes *getSeventvPersonalEmotes() = 0;
+    virtual SeventvPaints *getSeventvPaints() = 0;
     virtual TwitchBadges *getTwitchBadges() = 0;
     virtual ImageUploader *getImageUploader() = 0;
     virtual SeventvAPI *getSeventvAPI() = 0;
@@ -121,6 +128,7 @@ public:
     virtual pronouns::Pronouns *getPronouns() = 0;
     virtual eventsub::IController *getEventSub() = 0;
     virtual SpellChecker *getSpellChecker() = 0;
+    virtual KickChatServer *getKickChatServer() = 0;
 };
 
 class Application : public IApplication
@@ -177,6 +185,8 @@ private:
     std::unique_ptr<FfzBadges> ffzBadges;
     std::unique_ptr<BttvBadges> bttvBadges;
     std::unique_ptr<SeventvBadges> seventvBadges;
+    std::unique_ptr<SeventvPaints> seventvPaints;
+    std::unique_ptr<SeventvPersonalEmotes> seventvPersonalEmotes;
     std::unique_ptr<UserDataController> userData;
     std::unique_ptr<ISoundController> sound;
     std::unique_ptr<TwitchLiveController> twitchLiveController;
@@ -193,6 +203,7 @@ private:
     std::unique_ptr<ITwitchUsers> twitchUsers;
     std::unique_ptr<pronouns::Pronouns> pronouns;
     std::unique_ptr<SpellChecker> spellChecker;
+    std::unique_ptr<KickChatServer> kickChatServer;
 #ifdef CHATTERINO_HAVE_PLUGINS
     std::unique_ptr<PluginController> plugins;
 #endif
@@ -239,6 +250,9 @@ public:
 #endif
     Updates &getUpdates() override;
 
+    SeventvPersonalEmotes *getSeventvPersonalEmotes() override;
+    SeventvPaints *getSeventvPaints() override;
+
     BttvEmotes *getBttvEmotes() override;
     BttvLiveUpdates *getBttvLiveUpdates() override;
     FfzEmotes *getFfzEmotes() override;
@@ -251,6 +265,7 @@ public:
     IStreamerMode *getStreamerMode() override;
     ITwitchUsers *getTwitchUsers() override;
     SpellChecker *getSpellChecker() override;
+    KickChatServer *getKickChatServer() override;
 
 private:
     void initNm(const Modes &modes, const Paths &paths);

@@ -766,9 +766,17 @@ void GeneralPage::initLayout(GeneralPageView &layout)
                             s.enableSevenTVChannelEmotes)
         ->addKeywords({"seventv"})
         ->addTo(layout);
+    SettingWidget::checkbox("Show 7TV channel emotes",
+                            s.enableSevenTVPersonalEmotes)
+        ->addKeywords({"seventv"})
+        ->setTooltip("This requires '7TV live updates' to work.")
+        ->addTo(layout);
     SettingWidget::checkbox("Enable 7TV live emote updates (requires restart)",
                             s.enableSevenTVEventAPI)
         ->addKeywords({"seventv"})
+        ->setTooltip("When enabled, channel emotes will get updated "
+                     "automatically (no reload required) and cosmetics "
+                     "(badges/paints/personal emotes) will get updated.")
         ->addTo(layout);
     SettingWidget::checkbox("Send activity to 7TV", s.sendSevenTVActivity)
         ->setTooltip("When enabled, Chatterino will signal an activity to 7TV "
@@ -1279,6 +1287,9 @@ void GeneralPage::initLayout(GeneralPageView &layout)
         ->addKeywords({"ffz"})
         ->addTo(layout);
 
+    SettingWidget::checkbox("Animate 7TV badges", s.animateSevenTVBadges)
+        ->addTo(layout);
+
     layout.addSubtitle("Overlay");
     layout.addDropdown<float>(
         "Zoom factor", ZOOM_LEVELS, s.overlayScaleFactor,
@@ -1461,6 +1472,15 @@ void GeneralPage::initLayout(GeneralPageView &layout)
         ->setTooltip("When possible, restart Chatterino if the program crashes")
         ->addTo(layout);
 
+    SettingWidget::checkbox("Show 7TV Animated Profile Picture",
+                            s.displaySevenTVAnimatedProfile)
+        ->addTo(layout);
+    SettingWidget::checkbox("Load AVIF images", s.allowAvifImages)
+        ->setTooltip(
+            "When enabled and an AVIF decoder is found, AVIF images will be "
+            "preferred over WEBP on 7TV. This saves bandwidth.")
+        ->addTo(layout);
+
     SettingWidget::inverseCheckbox("Show moderation messages",
                                    s.hideModerationActions)
         ->setTooltip(
@@ -1514,6 +1534,25 @@ void GeneralPage::initLayout(GeneralPageView &layout)
             "When enabled, pinned messages will stay visible instead of "
             "automatically hiding after a few seconds.")
         ->addTo(layout);
+
+    SettingWidget::checkbox("Display 7TV Paints", s.displaySevenTVPaints)
+        ->addTo(layout);
+    SettingWidget::checkbox("Display 7TV Paint Shadows",
+                            s.displaySevenTVPaintShadows)
+        ->addTo(layout);
+    SettingWidget::checkbox("Use larger 7TV Paint Shadows",
+                            s.largeSevenTVPaintShadows)
+        ->setDescription(
+            "This aims to match the appearance of paints in the browser.")
+        ->addTo(layout);
+    {
+        auto cb = [] {
+            getApp()->getWindows()->invalidateChannelViewBuffers();
+        };
+        s.displaySevenTVPaints.connect(cb, false);
+        s.displaySevenTVPaintShadows.connect(cb, false);
+        s.largeSevenTVPaintShadows.connect(cb, false);
+    }
 
     SettingWidget::checkbox("Lowercase domains (anti-phishing)",
                             s.lowercaseDomains)
@@ -1746,6 +1785,31 @@ void GeneralPage::initLayout(GeneralPageView &layout)
         ->setTooltip(
             "If turned off, only messages from other participants have a "
             "shared chat badge")
+        ->addTo(layout);
+
+    SettingWidget::dropdown("Twitch read connection mode (requires restart)",
+                            s.twitchReadConnectionMode)
+        ->setTooltip("The read connection is the one where Chatterino joins a "
+                     "channel and listens to the messages.\n"
+                     "- Authenticated: Join as your logged in user.\n"
+                     "- Anonymous: Join as an anonymous user. This causes to "
+                     "you not show up in the viewer list.\n"
+                     "- Anonymous (parallel): Join as an anonymous user on "
+                     "multiple connections at once. This speeds up the "
+                     "connection phase when joining many channels. The other "
+                     "modes will join in delayed batches.")
+        ->addTo(layout);
+
+    SettingWidget::dropdown("Kick connection preference (requires restart)",
+                            s.kickConnectionPreference)
+        ->setTooltip("The transport to use for receiving Kick messages.\n"
+                     "- Default: Use Pusher.\n"
+                     "- Pusher: Use Kick's Pusher app. This was historically "
+                     "the default, but the web app has moved on.\n"
+                     "- Centrifugo: Use Kick's centrifugo instance. This is "
+                     "usually used by default on the web.\n"
+                     "- Any: Advertise support for both Pusher and Centrifugo. "
+                     "This matches the behaviour on the web.\n")
         ->addTo(layout);
 
     layout.addStretch();

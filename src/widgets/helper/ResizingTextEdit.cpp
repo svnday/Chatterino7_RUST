@@ -249,6 +249,7 @@ void ResizingTextEdit::setCompleter(QCompleter *c)
     if (this->completer_)
     {
         QObject::disconnect(this->completer_, nullptr, this, nullptr);
+        this->completer_->deleteLater();
     }
 
     this->completer_ = c;

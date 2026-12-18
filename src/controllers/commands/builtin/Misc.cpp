@@ -8,6 +8,8 @@
 #include "common/Channel.hpp"
 #include "controllers/commands/CommandContext.hpp"
 #include "controllers/userdata/UserDataController.hpp"
+#include "providers/kick/KickChannel.hpp"
+#include "providers/kick/KickChatServer.hpp"
 #include "providers/twitch/api/Helix.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
@@ -336,6 +338,10 @@ QString streamlink(const CommandContext &ctx)
         {
             target = ctx.channel->getName();
         }
+        else if (ctx.kickChannel)
+        {
+            target = ctx.kickChannel->slug();
+        }
         else
         {
             ctx.channel->addSystemMessage(
@@ -347,7 +353,14 @@ QString streamlink(const CommandContext &ctx)
     }
 
     stripChannelName(target);
-    openStreamlinkForChannelOrUrl(target);
+    if (ctx.kickChannel)
+    {
+        openStreamlinkForChannelOrUrl(target, u"kick.com/");
+    }
+    else
+    {
+        openStreamlinkForChannelOrUrl(target);
+    }
 
     return "";
 }
@@ -698,8 +711,13 @@ QString openUsercard(const CommandContext &ctx)
         QString channelName = ctx.words[2];
         stripChannelName(channelName);
 
-        ChannelPtr channelTemp =
-            getApp()->getTwitch()->getChannelOrEmpty(channelName);
+        auto channelTemp = [&]() -> ChannelPtr {
+            if (channel->isKickChannel())
+            {
+                return getApp()->getKickChatServer()->findBySlug(channelName);
+            }
+            return getApp()->getTwitch()->getChannelOrEmpty(channelName);
+        }();
 
         if (channelTemp->isEmpty())
         {

@@ -7,6 +7,8 @@
 #include "Application.hpp"
 #include "common/Channel.hpp"
 #include "common/Literals.hpp"
+#include "common/network/NetworkRequest.hpp"
+#include "common/network/NetworkResult.hpp"
 #include "common/QLogging.hpp"
 #include "controllers/accounts/AccountController.hpp"
 #include "controllers/commands/CommandController.hpp"
@@ -16,6 +18,9 @@
 #include "messages/Message.hpp"
 #include "messages/MessageBuilder.hpp"
 #include "providers/IvrApi.hpp"
+#include "providers/kick/KickAccount.hpp"
+#include "providers/kick/KickApi.hpp"
+#include "providers/kick/KickChatServer.hpp"
 #include "providers/pronouns/Pronouns.hpp"
 #include "providers/twitch/api/Helix.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
@@ -49,8 +54,10 @@
 
 #include <QCheckBox>
 #include <QDesktopServices>
+#include <QFile>
 #include <QMessageBox>
 #include <QMetaEnum>
+#include <QMovie>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QPointer>
@@ -65,6 +72,12 @@ constexpr QStringView TEXT_UNAVAILABLE = u"(not available)";
 constexpr QStringView TEXT_PRONOUNS = u"Pronouns: %1";
 constexpr QStringView TEXT_UNSPECIFIED = u"(unspecified)";
 constexpr QStringView TEXT_LOADING = u"(loading...)";
+
+constexpr QStringView SEVENTV_TWITCH_USER_API =
+    u"https://7tv.io/v3/users/twitch/%1";
+constexpr QStringView SEVENTV_KICK_USER_API =
+    u"https://7tv.io/v3/users/kick/%1";
+constexpr QStringView SEVENTV_USER_PAGE = u"https://7tv.app/users/";
 
 using namespace chatterino;
 
@@ -146,6 +159,17 @@ int calculateTimeoutDuration(TimeoutButton timeout)
         {"s", 1}, {"m", 60}, {"h", 3600}, {"d", 86400}, {"w", 604800},
     };
     return timeout.second * durations[timeout.first];
+}
+
+QString hashUrl(const QString &url)
+{
+    QByteArray bytes;
+
+    bytes.append(url.toUtf8());
+    QByteArray hashBytes(
+        QCryptographicHash::hash(bytes, QCryptographicHash::Sha256));
+
+    return hashBytes.toHex();
 }
 
 }  // namespace
@@ -276,20 +300,28 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
     // first line
     auto head = layout.emplace<QHBoxLayout>().withoutMargin();
     {
+        auto avatarBox = head.emplace<QVBoxLayout>().withoutMargin();
         // avatar
-        auto avatar =
-            head.emplace<PixmapButton>(nullptr).assign(&this->ui_.avatarButton);
+        auto avatar = avatarBox.emplace<PixmapButton>(nullptr).assign(
+            &this->ui_.avatarButton);
         avatar->setScaleIndependentSize(100, 100);
         avatar->setDim(DimButton::Dim::None);
         QObject::connect(
             avatar.getElement(), &Button::clicked,
             [this](Qt::MouseButton button) {
+                if (this->isKick_)
+                {
+                    this->onKickProfilePictureClick(button);
+                    return;
+                }
+
+                QUrl channelURL("https://www.twitch.tv/" +
+                                this->userName_.toLower());
+
                 switch (button)
                 {
                     case Qt::LeftButton: {
-                        QDesktopServices::openUrl(
-                            QUrl("https://www.twitch.tv/" +
-                                 this->userName_.toLower()));
+                        QDesktopServices::openUrl(channelURL);
                     }
                     break;
 
@@ -344,6 +376,14 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
                                 split->setChannel(channel);
                                 container->insertSplit(split);
                             });
+
+                        menu->addAction(
+                            "Open channel in browser", this, [channelURL] {
+                                QDesktopServices::openUrl(channelURL);
+                            });
+
+                        this->appendCommonProfileActions(menu);
+
                         menu->popup(QCursor::pos());
                         menu->raise();
                     }
@@ -351,6 +391,34 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
 
                     default:;
                 }
+            });
+        auto switchAv =
+            avatarBox.emplace<LabelButton>(QString{}, nullptr, QSize{2, 2})
+                .assign(&this->ui_.switchAvatars);
+        switchAv->hide();
+        QObject::connect(
+            switchAv.getElement(), &LabelButton::leftClicked, [this] {
+                if (!this->seventvAvatar_)
+                {
+                    this->ui_.switchAvatars->hide();
+                    return;
+                }
+                this->isTwitchAvatarShown_ = !this->isTwitchAvatarShown_;
+                if (this->isTwitchAvatarShown_)
+                {
+                    this->seventvAvatar_->stop();
+                    this->ui_.avatarButton->setPixmap(this->avatarPixmap_);
+                    this->ui_.switchAvatars->setText("Show 7TV");
+                }
+                else
+                {
+                    this->ui_.avatarButton->setPixmap(
+                        this->seventvAvatar_->currentPixmap());
+                    this->seventvAvatar_->start();
+                    this->ui_.switchAvatars->setText(u"Show " %
+                                                     this->platformName());
+                }
+                this->updateAvatarUrl();
             });
 
         auto vbox = head.emplace<QVBoxLayout>();
@@ -525,30 +593,39 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
     // third line
     auto moderation = layout.emplace<QHBoxLayout>().withoutMargin();
     {
-        auto timeout = moderation.emplace<TimeoutWidget>();
+        auto timeout = moderation.emplace<TimeoutWidget>().assign(
+            &this->ui_.timeoutWidget);
 
         // We can safely ignore this signal connection since this is a private signal, and
         // we only connect once
-        std::ignore =
-            this->userStateChanged_.connect([this, lineMod, timeout]() mutable {
-                TwitchChannel *twitchChannel = dynamic_cast<TwitchChannel *>(
-                    this->underlyingChannel_.get());
+        std::ignore = this->userStateChanged_.connect([this, lineMod,
+                                                       timeout]() mutable {
+            TwitchChannel *twitchChannel =
+                dynamic_cast<TwitchChannel *>(this->underlyingChannel_.get());
 
-                bool visible = false;
-                if (twitchChannel)
-                {
-                    bool isMyself =
-                        getApp()
-                            ->getAccounts()
-                            ->twitch.getCurrent()
-                            ->getUserName()
-                            .compare(this->userName_, Qt::CaseInsensitive) == 0;
-                    bool hasModRights = twitchChannel->hasModRights();
-                    visible = hasModRights && !isMyself;
-                }
-                lineMod->setVisible(visible);
-                timeout->setVisible(visible);
-            });
+            bool visible = false;
+            if (twitchChannel)
+            {
+                bool isMyself =
+                    getApp()
+                        ->getAccounts()
+                        ->twitch.getCurrent()
+                        ->getUserName()
+                        .compare(this->userName_, Qt::CaseInsensitive) == 0;
+                bool hasModRights = twitchChannel->hasModRights();
+                visible = hasModRights && !isMyself;
+            }
+            else if (auto *kickChannel = dynamic_cast<KickChannel *>(
+                         this->underlyingChannel_.get()))
+            {
+                bool isMyself =
+                    getApp()->getAccounts()->kick.current()->username().compare(
+                        this->userName_, Qt::CaseInsensitive) == 0;
+                visible = kickChannel->hasModRights() && !isMyself;
+            }
+            lineMod->setVisible(visible);
+            timeout->setVisible(visible);
+        });
 
         // We can safely ignore this signal connection since we own the button, and
         // the button will always be destroyed before the UserInfoPopup
@@ -585,7 +662,7 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
                     if (this->underlyingChannel_)
                     {
                         QString value = "/timeout " + this->userName_ + " " +
-                                        QString::number(arg);
+                                        QString::number(arg) + 's';
 
                         value = getApp()->getCommands()->execCommand(
                             value, this->underlyingChannel_, false);
@@ -672,6 +749,11 @@ void UserInfoPopup::installEvents()
     QObject::connect(
         this->ui_.block, &QCheckBox::stateChanged,
         [this](int newState) mutable {
+            if (this->isKick_)
+            {
+                return;
+            }
+
             auto currentUser = getApp()->getAccounts()->twitch.getCurrent();
 
             const auto reenableBlockCheckbox = [this] {
@@ -844,6 +926,7 @@ void UserInfoPopup::setData(const QString &name,
     else
     {
         this->userName_ = name;
+        this->kickUserSlug_ = name;
     }
 
     this->channel_ = openingChannel;
@@ -859,11 +942,27 @@ void UserInfoPopup::setData(const QString &name,
 
     this->setWindowTitle(
         TEXT_TITLE.arg(name, this->underlyingChannel_->getName()));
+    this->isKick_ = this->underlyingChannel_->getType() == Channel::Type::Kick;
+    if (this->isKick_)
+    {
+        this->ui_.timeoutWidget->setMinTimeout(60);
+    }
 
     this->ui_.nameLabel->setText(name);
     this->ui_.nameLabel->setProperty("copy-text", name);
 
-    this->updateUserData();
+    if (this->isKick_)
+    {
+        this->updateKickUserData();
+        if (this->ui_.pronounsLabel)
+        {
+            this->ui_.pronounsLabel->hide();
+        }
+    }
+    else
+    {
+        this->updateUserData();
+    }
 
     this->userStateChanged_.invoke();
 
@@ -875,7 +974,8 @@ void UserInfoPopup::setData(const QString &name,
 
     auto type = this->channel_->getType();
     if (type == Channel::Type::TwitchLive ||
-        type == Channel::Type::TwitchWhispers || type == Channel::Type::Misc)
+        type == Channel::Type::TwitchWhispers || type == Channel::Type::Misc ||
+        type == Channel::Type::Kick)
     {
         // not a normal twitch channel, the url opened by the button will be invalid, so hide the button
         this->ui_.usercardLabel->hide();
@@ -978,8 +1078,9 @@ void UserInfoPopup::updateUserData()
         }
 
         this->userId_ = user.id;
+        this->helixAvatarUrl_ = user.profileImageUrl;
+        this->updateAvatarUrl();
         this->updateNotes();
-        this->avatarUrl_ = user.profileImageUrl;
 
         // copyable button for login name of users with a localized username
         if (user.displayName.toLower() != user.login)
@@ -1010,15 +1111,7 @@ void UserInfoPopup::updateUserData()
         this->ui_.userIDLabel->setText(TEXT_USER_ID % user.id);
         this->ui_.userIDLabel->setProperty("copy-text", user.id);
 
-        if (getApp()->getStreamerMode()->isEnabled() &&
-            getSettings()->streamerModeHideUsercardAvatars)
-        {
-            this->ui_.avatarButton->setPixmap(getResources().streamerMode);
-        }
-        else
-        {
-            this->loadAvatar(user.profileImageUrl);
-        }
+        this->loadCurrentAvatar();
 
         getHelix()->getChannelFollowers(
             user.id, {},
@@ -1216,29 +1309,182 @@ void UserInfoPopup::updateUserData()
     this->ui_.ignoreHighlights->setVisible(!isMyself);
 }
 
-void UserInfoPopup::loadAvatar(const QUrl &url)
+void UserInfoPopup::loadAvatar(const QString &userID, const QString &pictureURL,
+                               bool isKick)
 {
-    QNetworkRequest req(url);
-    static auto *manager = new QNetworkAccessManager();
-    auto *reply = manager->get(req);
+    auto filename =
+        getApp()->getPaths().cacheDirectory() + "/" + hashUrl(pictureURL);
+    QFile cacheFile(filename);
+    if (cacheFile.exists())
+    {
+        // In this case, readAll will just return empty data.
+        std::ignore = cacheFile.open(QIODevice::ReadOnly);
+        QPixmap avatar{};
 
-    QObject::connect(reply, &QNetworkReply::finished, this, [=, this] {
-        if (reply->error() == QNetworkReply::NoError)
-        {
-            const auto data = reply->readAll();
+        avatar.loadFromData(cacheFile.readAll());
+        this->ui_.avatarButton->setPixmap(avatar);
+        this->avatarPixmap_ = std::move(avatar);
+    }
+    else
+    {
+        QNetworkRequest req(pictureURL);
+        req.setHeader(QNetworkRequest::UserAgentHeader, "Chatterino");
+        static auto *manager = new QNetworkAccessManager();
+        auto *reply = manager->get(req);
 
-            // might want to cache the avatar image
-            QPixmap avatar;
-            avatar.loadFromData(data);
-            this->ui_.avatarButton->setPixmap(avatar);
-        }
-        else
+        QObject::connect(reply, &QNetworkReply::finished, this,
+                         [this, reply, filename] {
+                             if (reply->error() == QNetworkReply::NoError)
+                             {
+                                 const auto data = reply->readAll();
+
+                                 QPixmap avatar;
+                                 avatar.loadFromData(data);
+                                 this->ui_.avatarButton->setPixmap(avatar);
+                                 this->saveCacheAvatar(data, filename);
+                                 this->avatarPixmap_ = std::move(avatar);
+                             }
+                             else
+                             {
+                                 this->ui_.avatarButton->setPixmap(QPixmap());
+                             }
+                         });
+    }
+
+    this->helixAvatarUrl_ = pictureURL;
+    this->updateAvatarUrl();
+
+    if (getSettings()->displaySevenTVAnimatedProfile)
+    {
+        this->loadSevenTVAvatar(userID, isKick);
+    }
+}
+
+void UserInfoPopup::loadSevenTVAvatar(const QString &userID, bool isKick)
+{
+    auto fmt = isKick ? SEVENTV_KICK_USER_API : SEVENTV_TWITCH_USER_API;
+    NetworkRequest(fmt.arg(userID))
+        .timeout(20000)
+        .onSuccess([this, hack = std::weak_ptr<bool>(this->lifetimeHack_)](
+                       const NetworkResult &result) {
+            if (!hack.lock())
+            {
+                return;
+            }
+
+            const auto root = result.parseJson();
+            const auto userObj = root["user"].toObject();
+            this->seventvUserID_ = userObj["id"].toString();
+            auto url = userObj["avatar_url"].toString();
+
+            if (url.isEmpty())
+            {
+                return;
+            }
+            if (!url.startsWith(u"https:"))
+            {
+                url.prepend(u"https:");
+            }
+            this->seventvAvatarUrl_ = url;
+            if (this->helixAvatarUrl_ == this->seventvAvatarUrl_)
+            {
+                return;
+            }
+
+            auto dotIdx = url.lastIndexOf('.') + 1;
+            QByteArray format;
+            if (dotIdx > 0)
+            {
+                auto end = url.size();
+                auto queryIdx = url.lastIndexOf('?');
+                if (queryIdx > dotIdx)
+                {
+                    end = queryIdx;
+                }
+                format = QStringView(url).sliced(dotIdx, end - dotIdx).toUtf8();
+            }
+
+            // We're implementing custom caching here,
+            // because we need the cached file path.
+            auto hash = hashUrl(url);
+            auto filename = getApp()->getPaths().cacheDirectory() + "/" + hash;
+
+            QFile cacheFile(filename);
+            if (cacheFile.exists())
+            {
+                this->setSevenTVAvatar(filename, format);
+                return;
+            }
+
+            QNetworkRequest req(url);
+
+            // We're using this manager instead of the one provided
+            // in NetworkManager, because we're on a different thread.
+            static auto *manager = new QNetworkAccessManager();
+            auto *reply = manager->get(req);
+
+            QObject::connect(reply, &QNetworkReply::finished, this,
+                             [this, reply, url, filename, format] {
+                                 if (reply->error() == QNetworkReply::NoError)
+                                 {
+                                     this->saveCacheAvatar(reply->readAll(),
+                                                           filename);
+                                     this->setSevenTVAvatar(filename, format);
+                                 }
+                                 else
+                                 {
+                                     qCWarning(chatterinoSeventv)
+                                         << "Error fetching Profile Picture:"
+                                         << reply->error();
+                                 }
+                                 reply->deleteLater();
+                             });
+
+            return;
+        })
+        .execute();
+}
+
+void UserInfoPopup::setSevenTVAvatar(const QString &filename,
+                                     const QByteArray &format)
+{
+    auto *movie = new QMovie(filename, format, this);
+    if (!movie->isValid())
+    {
+        qCWarning(chatterinoSeventv)
+            << "Error reading Profile Picture, " << movie->lastErrorString();
+        return;
+    }
+
+    QObject::connect(movie, &QMovie::frameChanged, this, [this, movie] {
+        this->ui_.avatarButton->setPixmap(movie->currentPixmap());
+    });
+
+    movie->start();
+    this->seventvAvatar_ = movie;
+    this->ui_.switchAvatars->show();
+    this->ui_.switchAvatars->setText(u"Show " % this->platformName());
+    this->isTwitchAvatarShown_ = false;
+    this->updateAvatarUrl();
+}
+
+void UserInfoPopup::saveCacheAvatar(const QByteArray &avatar,
+                                    const QString &filename) const
+{
+    QFile outfile(filename);
+    if (outfile.open(QIODevice::WriteOnly))
+    {
+        if (outfile.write(avatar) == -1)
         {
+            qCWarning(chatterinoImage) << "Error writing to cache" << filename;
             this->ui_.avatarButton->setPixmap(QPixmap());
         }
-    });
-    QObject::connect(reply, &QNetworkReply::finished, reply,
-                     &QObject::deleteLater);
+    }
+    else
+    {
+        qCWarning(chatterinoImage) << "Error writing to cache" << filename;
+        this->ui_.avatarButton->setPixmap(QPixmap());
+    }
 }
 
 void UserInfoPopup::updateNotes()
@@ -1262,6 +1508,304 @@ void UserInfoPopup::updateNotes()
     }
     this->ui_.notesPreview->setText(userData->notes);
     this->ui_.notesPreview->setVisible(true);
+}
+
+void UserInfoPopup::updateKickUserData()
+{
+    assert(this->isKick_);
+
+    auto onChannelFetchFailed = [](UserInfoPopup *self) {
+        // this can occur when the account doesn't exist.
+        self->ui_.followerCountLabel->setText(
+            TEXT_FOLLOWERS.arg(TEXT_UNAVAILABLE));
+        self->ui_.createdDateLabel->setText(TEXT_CREATED.arg(TEXT_UNAVAILABLE));
+
+        self->ui_.nameLabel->setText(self->userName_);
+
+        self->ui_.userIDLabel->setText(u"ID " % TEXT_UNAVAILABLE);
+        self->ui_.userIDLabel->setProperty("copy-text",
+                                           TEXT_UNAVAILABLE.toString());
+    };
+    auto fetchDefaultAvatar = [](UserInfoPopup *self) {
+        // The "full" channel info doesn't include the profile picture.
+        KickApi::privateChannelInfoSmall(
+            self->userName_, [self = QPointer(self)](const auto &res) {
+                if (!self || !res)
+                {
+                    return;
+                }
+                const auto &url = res->user.profilePictureURL;
+                if (!url || *url == self->helixAvatarUrl_ ||
+                    !self->helixAvatarUrl_.startsWith(u"https://kick.com"))
+                {
+                    return;
+                }
+                self->helixAvatarUrl_ = *url;
+                self->updateAvatarUrl();
+                self->loadCurrentAvatar();
+            });
+    };
+    auto onChannelFetched = [fetchDefaultAvatar](
+                                UserInfoPopup *self,
+                                const KickPrivateChannelInfo &channel) {
+        // Correct for when being opened with ID or slug/username mismatch.
+        self->kickUserSlug_ = channel.slug;
+        self->userName_ = channel.user.username;
+        self->ui_.nameLabel->setText(channel.user.username);
+        if (self->userName_.compare(self->kickUserSlug_, Qt::CaseInsensitive) !=
+            0)
+        {
+            self->ui_.localizedNameLabel->setText(self->kickUserSlug_);
+            self->ui_.localizedNameLabel->setProperty("copy-text",
+                                                      self->kickUserSlug_);
+            self->ui_.localizedNameLabel->setVisible(true);
+            self->ui_.localizedNameCopyButton->setVisible(true);
+        }
+
+        // Ensure recent messages are shown
+        self->updateLatestMessages();
+
+        self->kickUserID_ = channel.user.userID;
+        auto userIDStr = QString::number(self->kickUserID_);
+        self->userId_ = u"kick:" % userIDStr;
+        self->helixAvatarUrl_ = channel.user.profilePictureURL.value_or(
+            u"https://kick.com/img/default-profile-pictures/default-avatar-2.webp"_s);
+        self->updateAvatarUrl();
+        self->loadCurrentAvatar();
+        self->updateNotes();
+
+        if (!channel.user.profilePictureURL.has_value())
+        {
+            fetchDefaultAvatar(self);
+        }
+
+        self->ui_.nameLabel->setText(channel.user.username);
+        self->ui_.nameLabel->setProperty("copy-text", channel.user.username);
+
+        self->setWindowTitle(TEXT_TITLE.arg(
+            channel.user.username, self->underlyingChannel_->getName()));
+        self->ui_.createdDateLabel->setText(TEXT_CREATED.arg(
+            channel.chatroom.createdAt.date().toString(Qt::ISODate)));
+        self->ui_.createdDateLabel->setToolTip(
+            formatLongFriendlyDuration(channel.chatroom.createdAt,
+                                       QDateTime::currentDateTimeUtc()) +
+            u" ago"_s);
+        self->ui_.createdDateLabel->setMouseTracking(true);
+        self->ui_.userIDLabel->setText(TEXT_USER_ID % userIDStr);
+        self->ui_.userIDLabel->setProperty("copy-text", userIDStr);
+
+        self->ui_.followerCountLabel->setText(
+            TEXT_FOLLOWERS.arg(localizeNumbers(channel.followersCount)));
+
+        // get ignoreHighlights state
+        bool isIgnoringHighlights = false;
+        const auto &vector = getSettings()->blacklistedUsers.raw();
+        for (const auto &blockedUser : vector)
+        {
+            if (self->userName_ == blockedUser.getPattern())
+            {
+                isIgnoringHighlights = true;
+                break;
+            }
+        }
+        if (getSettings()->isBlacklistedUser(self->userName_) &&
+            !isIgnoringHighlights)
+        {
+            self->ui_.ignoreHighlights->setToolTip("Name matched by regex");
+        }
+        else
+        {
+            self->ui_.ignoreHighlights->setEnabled(true);
+        }
+        self->ui_.block->setChecked(/*is_ignoring=*/false);
+        self->ui_.block->setEnabled(true);
+        self->ui_.ignoreHighlights->setChecked(isIgnoringHighlights);
+        self->ui_.notesAdd->setEnabled(true);
+    };
+
+    auto fetchChannelInfo = [self = QPointer(this), onChannelFetched,
+                             onChannelFetchFailed](const QString &userName) {
+        KickApi::privateChannelInfo(
+            userName,
+            [self, onChannelFetched, onChannelFetchFailed](const auto &res) {
+                if (!self)
+                {
+                    return;
+                }
+                if (res)
+                {
+                    onChannelFetched(self.get(), *res);
+                }
+                else
+                {
+                    qCDebug(chatterinoKick)
+                        << "Channel fetch failed" << res.error();
+                    onChannelFetchFailed(self.get());
+                }
+            });
+    };
+    auto fetchUserInChannelInfo =
+        [self = QPointer(this),
+         channelName =
+             this->underlyingChannel_->getName()](const QString &userName) {
+            KickApi::privateUserInChannelInfo(
+                userName, channelName, [self](const auto &res) {
+                    if (!self || !res)
+                    {
+                        return;
+                    }
+
+                    if (res->followingSince)
+                    {
+                        QString followingSince =
+                            res->followingSince->date().toString(Qt::ISODate);
+                        self->ui_.followageLabel->setText("❤ Following since " +
+                                                          followingSince);
+                        self->ui_.followageLabel->setToolTip(
+                            formatLongFriendlyDuration(
+                                *res->followingSince,
+                                QDateTime::currentDateTimeUtc()) +
+                            u" ago"_s);
+                        self->ui_.followageLabel->setMouseTracking(true);
+                    }
+
+                    if (res->subscriptionMonths)
+                    {
+                        self->ui_.subageLabel->setText(
+                            QString("★ Subscribed for %2 months")
+                                .arg(*res->subscriptionMonths));
+                    }
+                });
+        };
+
+    if (!this->userId_.isEmpty() && this->userName_.isEmpty())
+    {
+        std::array ids{static_cast<uint64_t>(this->userId_.toULongLong())};
+        getKickApi()->getChannels(
+            ids, [self = QPointer(this), onChannelFetchFailed, fetchChannelInfo,
+                  fetchUserInChannelInfo](const auto &res) {
+                if (!self)
+                {
+                    return;
+                }
+                if (!res || res->size() != 1)
+                {
+                    onChannelFetchFailed(self);
+                    return;
+                }
+                fetchChannelInfo((*res)[0].slug);
+                fetchUserInChannelInfo((*res)[0].slug);
+            });
+    }
+    else
+    {
+        fetchChannelInfo(this->userName_);
+        fetchUserInChannelInfo(this->userName_);
+    }
+
+    this->ui_.block->setEnabled(false);
+    this->ui_.ignoreHighlights->setEnabled(false);
+    this->ui_.notesAdd->setEnabled(false);
+
+    bool isMyself = false;  // FIXME: kick account
+    this->ui_.block->setVisible(!isMyself);
+    this->ui_.ignoreHighlights->setVisible(!isMyself);
+}
+
+void UserInfoPopup::onKickProfilePictureClick(Qt::MouseButton button)
+{
+    assert(this->isKick_);
+    auto channelURL = QUrl("https://kick.com/" + this->kickUserSlug_);
+
+    switch (button)
+    {
+        case Qt::LeftButton: {
+            QDesktopServices::openUrl(channelURL);
+        }
+        break;
+
+        // largely the same as on Twitch
+        case Qt::RightButton: {
+            if (this->avatarUrl_.isEmpty())
+            {
+                return;
+            }
+
+            auto *menu = new QMenu(this);
+            menu->setAttribute(Qt::WA_DeleteOnClose);
+
+            auto avatarUrl = this->avatarUrl_;
+
+            // add context menu actions
+            menu->addAction("Open avatar in browser", this, [avatarUrl] {
+                QDesktopServices::openUrl(QUrl(avatarUrl));
+            });
+
+            menu->addAction("Copy avatar link", this, [avatarUrl] {
+                crossPlatformCopy(avatarUrl);
+            });
+
+            // we need to assign login name for msvc compilation
+            auto username = this->userName_.toLower();
+            menu->addAction(
+                "Open channel in a new popup window", this, [username] {
+                    auto *app = getApp();
+                    auto *split =
+                        app->getWindows()
+                            ->createWindow(WindowType::Popup, {.show = true})
+                            .getNotebook()
+                            .getOrAddSelectedPage()
+                            ->appendNewSplit(false);
+                    split->setChannel(
+                        app->getKickChatServer()->getOrCreate(username));
+                });
+
+            menu->addAction("Open channel in a new tab", this, [username] {
+                SplitContainer *container = getApp()
+                                                ->getWindows()
+                                                ->getMainWindow()
+                                                .getNotebook()
+                                                .addPage(true);
+                auto *split = new Split(container);
+                split->setChannel(
+                    getApp()->getKickChatServer()->getOrCreate(username));
+                container->insertSplit(split);
+            });
+
+            menu->addAction("Open channel in browser", this, [channelURL] {
+                QDesktopServices::openUrl(channelURL);
+            });
+
+            this->appendCommonProfileActions(menu);
+
+            menu->popup(QCursor::pos());
+            menu->raise();
+        }
+        break;
+
+        default:
+            break;
+    }
+}
+
+QStringView UserInfoPopup::platformName() const
+{
+    if (this->isKick_)
+    {
+        return u"Kick";
+    }
+    return u"Twitch";
+}
+
+void UserInfoPopup::appendCommonProfileActions(QMenu *menu)
+{
+    if (!this->seventvUserID_.isEmpty())
+    {
+        menu->addAction(
+            "Open 7TV user in browser", this, [id = this->seventvUserID_] {
+                QDesktopServices::openUrl(QUrl(SEVENTV_USER_PAGE % id));
+            });
+    }
 }
 
 //
@@ -1320,6 +1864,7 @@ UserInfoPopup::TimeoutWidget::TimeoutWidget()
 
             const auto pair =
                 std::make_pair(Action::Timeout, calculateTimeoutDuration(item));
+            this->timeoutButtons.emplace_back(a.getElement(), pair.second);
 
             QObject::connect(a.getElement(), &LabelButton::leftClicked,
                              [this, pair] {
@@ -1341,6 +1886,44 @@ void UserInfoPopup::TimeoutWidget::paintEvent(QPaintEvent *)
 
     //    painter.drawLine(0, this->height() / 2, this->width(), this->height()
     //    / 2);
+}
+
+void UserInfoPopup::TimeoutWidget::setMinTimeout(int minSecs)
+{
+    for (auto &[widget, dur] : this->timeoutButtons)
+    {
+        widget->setVisible(dur >= minSecs);
+    }
+}
+
+void UserInfoPopup::updateAvatarUrl()
+{
+    if (this->isTwitchAvatarShown_)
+    {
+        this->avatarUrl_ = this->helixAvatarUrl_;
+    }
+    else
+    {
+        this->avatarUrl_ = this->seventvAvatarUrl_;
+    }
+}
+
+void UserInfoPopup::loadCurrentAvatar()
+{
+    if (getApp()->getStreamerMode()->isEnabled() &&
+        getSettings()->streamerModeHideUsercardAvatars)
+    {
+        this->ui_.avatarButton->setPixmap(getResources().streamerMode);
+    }
+    else
+    {
+        auto uid = this->userId_;
+        if (uid.startsWith(u"kick:"))
+        {
+            uid.slice(5);
+        }
+        this->loadAvatar(uid, this->helixAvatarUrl_, this->isKick_);
+    }
 }
 
 }  // namespace chatterino
