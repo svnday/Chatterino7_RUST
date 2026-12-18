@@ -1069,7 +1069,6 @@ dependencies = [
  "fastrand",
  "fontdb 0.24.0",
  "image",
- "mime_guess",
  "reqwest",
  "rfd",
  "serde",
@@ -1200,6 +1199,7 @@ dependencies = [
 name = "chatterino-session"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "chatterino-core",
  "chatterino-eventsub",
  "chatterino-helix",
@@ -1208,7 +1208,9 @@ dependencies = [
  "chatterino-settings",
  "chatterino-twitch",
  "chrono",
+ "image",
  "keyring",
+ "mime_guess",
  "reqwest",
  "rodio",
  "serde",

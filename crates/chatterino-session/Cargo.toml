@@ -9,6 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+arboard.workspace = true
 chatterino-core.workspace = true
 chatterino-eventsub.workspace = true
 chatterino-helix.workspace = true
@@ -17,7 +18,9 @@ chatterino-providers.workspace = true
 chatterino-settings.workspace = true
 chatterino-twitch.workspace = true
 chrono.workspace = true
+image.workspace = true
 keyring.workspace = true
+mime_guess.workspace = true
 reqwest.workspace = true
 rodio.workspace = true
 serde.workspace = true

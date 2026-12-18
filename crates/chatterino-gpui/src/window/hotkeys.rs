@@ -65,6 +65,16 @@ impl ChatWindow {
         cx: &mut Context<Self>,
     ) {
         let keystroke = &event.keystroke;
+        // The upload question: Enter says yes, Escape cancels.
+        if self.uploads.asking() {
+            match keystroke.key.as_str() {
+                "enter" => self.upload_answer(Some(false), cx),
+                "escape" => self.upload_answer(None, cx),
+                _ => return,
+            }
+            cx.stop_propagation();
+            return;
+        }
         // The message menu is open: Escape closes it, other keys wait.
         if self.menu.is_some() {
             if keystroke.key == "escape" {
@@ -149,7 +159,9 @@ impl ChatWindow {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(popup) = self.streamlink_popups.first() {
+        if self.uploads.asking() {
+            self.upload_answer(Some(false), cx);
+        } else if let Some(popup) = self.streamlink_popups.first() {
             if let chatterino_session::streamlink::Popup::Qualities { url, options } = popup
                 && let Some(quality) = options.first()
             {
@@ -174,7 +186,9 @@ impl ChatWindow {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.streamlink_popups.is_empty() {
+        if self.uploads.asking() {
+            self.upload_answer(None, cx);
+        } else if !self.streamlink_popups.is_empty() {
             self.streamlink_popups.remove(0);
         } else if self.split_menu.take().is_none() && self.menu.take().is_none() {
             return;

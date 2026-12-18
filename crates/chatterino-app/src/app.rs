@@ -470,7 +470,7 @@ impl ChatterinoApp {
         let uploader = crate::image_uploader::ImageUploader::new(
             runtime.clone(),
             http.clone(),
-            cc.egui_ctx.clone(),
+            session.repaint.clone(),
         );
         let mut app = Self {
             uploader,
@@ -3064,18 +3064,6 @@ fn migrate_highlight_settings(settings: &mut Settings, storage: Option<&dyn efra
     });
 }
 
-/// The `/external/imageUploader/*` settings for an upload.
-fn uploader_settings(settings: &Settings) -> crate::image_uploader::UploaderSettings {
-    crate::image_uploader::UploaderSettings {
-        url: settings.get(&keys::IMAGE_UPLOADER_URL),
-        form_field: settings.get(&keys::IMAGE_UPLOADER_FORM_FIELD),
-        headers: settings.get(&keys::IMAGE_UPLOADER_HEADERS),
-        link: settings.get(&keys::IMAGE_UPLOADER_LINK),
-        deletion_link: settings.get(&keys::IMAGE_UPLOADER_DELETION_LINK),
-        log_dir: crate::settings_dialog::moderation::logs_dir(settings),
-    }
-}
-
 impl ChatterinoApp {
     /// `SplitInput::handleImagePaste`: reports a bad file, asks first
     /// with `askOnImageUpload`, then uploads.
@@ -3112,7 +3100,7 @@ impl ChatterinoApp {
             pending.files,
             pending.split,
             pending.channel,
-            uploader_settings(&self.session.settings),
+            crate::image_uploader::uploader_settings(&self.session.settings),
         );
     }
 

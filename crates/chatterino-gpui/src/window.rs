@@ -11,6 +11,7 @@ mod split_menu;
 mod streamlink;
 mod typing;
 mod updates;
+mod uploads;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -170,6 +171,8 @@ pub struct ChatWindow {
     pinned_banners: HashMap<SplitId, chatterino_core::pinned::PinnedBanner>,
     /// The update button's popup is open.
     update_popup: bool,
+    /// Pasted and dropped files going to the image host.
+    uploads: uploads::Uploads,
     _wakes: Task<()>,
 }
 
@@ -189,6 +192,7 @@ impl ChatWindow {
             repaint.clone(),
             Paths::new(None).ok().map(|p| p.misc),
         );
+        let uploads = uploads::Uploads::new(runtime.clone(), http.clone(), repaint.clone());
         let session = Session::new(runtime, repaint, http, extra_channels, &Legacy::default());
         // Background work asks to draw through `repaint`; catch up here,
         // on the UI thread.
@@ -233,6 +237,7 @@ impl ChatWindow {
             window_handle: None,
             pinned_banners: HashMap::new(),
             update_popup: false,
+            uploads,
             _wakes: wakes,
         };
         window.session.sync_channels(std::iter::empty());
@@ -272,6 +277,7 @@ impl ChatWindow {
         self.poll_streamlink();
         self.update_pinned_banners();
         self.updater_tick(cx);
+        self.poll_uploads(cx);
         self.sync_views(cx);
         cx.notify();
     }
@@ -715,6 +721,10 @@ impl ChatWindow {
             .flex_col()
             .overflow_hidden()
             .bg(theme_color(self.theme.messages.backgrounds.regular))
+            .on_drop(cx.listener({
+                let id = split.id;
+                move |this, paths: &gpui::ExternalPaths, _, cx| this.files_dropped(id, paths, cx)
+            }))
             .child(header)
             .children(self.pinned_banner(split, cx))
             .child(chat)
@@ -784,12 +794,14 @@ impl Render for ChatWindow {
             .capture_key_down(cx.listener(Self::hotkey_down))
             .capture_action(cx.listener(Self::modal_send))
             .capture_action(cx.listener(Self::modal_cancel))
+            .capture_action(cx.listener(Self::paste_upload))
             .child(self.tab_bar(cx))
             .child(body)
             .children(self.prompt_overlay(cx))
             .children(self.streamlink_overlay(cx))
             .children(self.split_menu_overlay(cx))
             .children(self.update_overlay(cx))
+            .children(self.upload_prompt_overlay(cx))
             .children(self.menu_overlay(window, cx))
     }
 }
