@@ -30,6 +30,9 @@ fastrand = "2"
 # System fonts by family, weight and style, for the chat font settings.
 fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "memmap"] }
 # Emote and badge images: PNG and JPEG, plus animated GIF and WebP.
+# Pure-Rust AVIF decoder (no dav1d/libavif to build on Windows); animated
+# 7TV emotes ship as AVIF.
+avif-rust = "0.3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 keyring = "4"
 regex = "1"

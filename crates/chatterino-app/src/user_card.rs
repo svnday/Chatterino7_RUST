@@ -79,6 +79,8 @@ pub struct CardEnv<'a> {
     pub hide_notes: bool,
     /// `/misc/showPronouns`
     pub show_pronouns: bool,
+    /// `/misc/displaySevenTVAnimatedProfile`
+    pub show_seventv_avatar: bool,
 }
 
 enum Loaded {
@@ -244,6 +246,7 @@ impl UserCards {
             self.ctx.clone(),
         );
         let pronouns = env.show_pronouns.then(|| self.pronouns.clone());
+        let seventv_avatar = env.show_seventv_avatar;
         self.runtime.spawn(async move {
             let send = |loaded| {
                 let _ = tx.send((card, loaded));
@@ -264,7 +267,12 @@ impl UserCards {
             };
             send(Loaded::User(Some(user.clone())));
 
-            match seventv::fetch_avatar_url(&http, &user.id).await {
+            let avatar = if seventv_avatar {
+                seventv::fetch_avatar_url(&http, &user.id).await
+            } else {
+                Ok(None)
+            };
+            match avatar {
                 Ok(Some(url)) if url != user.profile_image_url => {
                     send(Loaded::SeventvAvatar(url));
                 }

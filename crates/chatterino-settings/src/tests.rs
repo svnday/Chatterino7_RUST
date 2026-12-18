@@ -65,8 +65,8 @@ fn paths_are_unique() {
     }
     // Every typed setting from Settings.hpp (231), plus the five from other
     // C++ classes, plus chatterino7's animateSevenTVBadges,
-    // enableSevenTVPersonalEmotes and three paint settings.
-    assert_eq!(keys::ALL_PATHS.len(), 241);
+    // enableSevenTVPersonalEmotes and three paint settings, displaySevenTVAnimatedProfile and allowAvifImages.
+    assert_eq!(keys::ALL_PATHS.len(), 243);
 }
 
 #[test]

@@ -576,6 +576,7 @@ impl ChatterinoApp {
             self.load_theme();
         }
         self.load_appearance();
+        chatterino_providers::seventv::set_allow_avif(self.settings.get(&keys::ALLOW_AVIF_IMAGES));
         // `Emojis::loadEmojiSet`: the image set for emojis in new messages.
         if let Some(style) =
             chatterino_core::emoji::Style::from_name(self.settings.get(&keys::EMOJI_SET).name())
@@ -1450,6 +1451,7 @@ impl ChatterinoApp {
             user_data: &self.user_data,
             hide_notes: self.hide_user_notes(),
             show_pronouns: self.settings.get(&keys::SHOW_PRONOUNS),
+            show_seventv_avatar: self.settings.get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
         };
         let actions = self.user_cards.show(
             ctx,
@@ -1676,6 +1678,9 @@ impl ChatterinoApp {
                     user_data: &self.user_data,
                     hide_notes: false,
                     show_pronouns: self.settings.get(&keys::SHOW_PRONOUNS),
+                    show_seventv_avatar: self
+                        .settings
+                        .get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
                 };
                 self.user_cards.open(&user, &channel, split, &env);
             }

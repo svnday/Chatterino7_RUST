@@ -1202,6 +1202,20 @@ pub fn layout() -> Vec<Item> {
         .tooltip("When possible, restart Chatterino if the program crashes"),
     );
     l.add(
+        Widget::checkbox(
+            "Show 7TV Animated Profile Picture",
+            &keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE,
+        )
+        .keywords(&["seventv"]),
+    );
+    l.add(
+        Widget::checkbox("Load AVIF images", &keys::ALLOW_AVIF_IMAGES)
+            .keywords(&["seventv", "avif"])
+            .tooltip(
+                "When enabled and an AVIF decoder is found, AVIF images will be preferred over WEBP on 7TV. This saves bandwidth.",
+            ),
+    );
+    l.add(
         Widget::inverse_checkbox("Show moderation messages", &keys::HIDE_MODERATION_ACTIONS)
             .tooltip("Show messages for timeouts, bans, and other moderator actions."),
     );

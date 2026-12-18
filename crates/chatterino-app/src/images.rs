@@ -346,6 +346,9 @@ impl ImageStore {
 /// one that can't be read as an animation at all falls back to its first
 /// frame, so a picky file still shows something.
 fn decode(bytes: &[u8], preview: &mut dyn FnMut(Decoded)) -> Result<Decoded, String> {
+    if is_avif(bytes) {
+        return decode_avif(bytes, preview);
+    }
     let format = image::guess_format(bytes).map_err(|e| e.to_string())?;
     let animated = match format {
         ImageFormat::Gif => image::codecs::gif::GifDecoder::new(Cursor::new(bytes))
@@ -384,6 +387,60 @@ fn decode(bytes: &[u8], preview: &mut dyn FnMut(Decoded)) -> Result<Decoded, Str
     };
     if frames.is_empty() {
         return Err("no frames".into());
+    }
+    Ok(to_decoded(frames))
+}
+
+/// An ISO BMFF `ftyp` box naming the `avif` or `avis` brand. (`image` only
+/// knows the first, and animated 7TV emotes are the second.)
+fn is_avif(bytes: &[u8]) -> bool {
+    bytes.get(4..8) == Some(b"ftyp")
+        && bytes
+            .get(8..bytes.len().min(32))
+            .is_some_and(|b| b.windows(4).any(|w| w == b"avif" || w == b"avis"))
+}
+
+/// AVIF: animated sequences keep every frame (up to a RAM limit); a still,
+/// or a sequence the decoder can't follow, becomes one frame.
+fn decode_avif(bytes: &[u8], preview: &mut dyn FnMut(Decoded)) -> Result<Decoded, String> {
+    use avif_rust::{AvifSequenceDecoder, image_from_bytes};
+
+    let rgba_frame = |image: avif_rust::ImageBuffer, delay: Duration| {
+        let buffer =
+            image::RgbaImage::from_raw(image.width as u32, image.height as u32, image.rgba)
+                .ok_or_else(|| "AVIF buffer has the wrong size".to_owned())?;
+        Ok::<_, String>(image::Frame::from_parts(
+            buffer,
+            0,
+            0,
+            image::Delay::from_saturating_duration(delay),
+        ))
+    };
+    let mut frames = Vec::new();
+    let mut ram = 0;
+    if let Ok(mut decoder) = AvifSequenceDecoder::new(bytes) {
+        while let Ok(Some(next)) = decoder.next_frame() {
+            let Ok(image) = next.frame.to_rgba8() else {
+                break;
+            };
+            ram += image.rgba.len();
+            if ram > MAX_BYTES_RAM {
+                return Err(TOO_LARGE.into());
+            }
+            let delay = Duration::from_millis(next.timing.duration_ms);
+            let frame = rgba_frame(image, delay)?;
+            if frames.is_empty() {
+                preview(to_decoded(vec![frame.clone()]));
+            }
+            frames.push(frame);
+        }
+    }
+    if frames.is_empty() {
+        let image = image_from_bytes(bytes).map_err(|e| e.to_string())?;
+        if image.rgba.len() > MAX_BYTES_RAM {
+            return Err(TOO_LARGE.into());
+        }
+        frames.push(rgba_frame(image, Duration::ZERO)?);
     }
     Ok(to_decoded(frames))
 }
@@ -520,6 +577,29 @@ mod tests {
             }
         }
         assert_eq!(decode(&gif, &mut |_| {}).err().as_deref(), Some(TOO_LARGE));
+    }
+
+    #[test]
+    fn decodes_an_animated_avif() {
+        let bytes = include_bytes!("../testdata/animated.avif");
+        let mut previews = 0;
+        let decoded = decode(bytes, &mut |_| previews += 1).unwrap();
+        assert_eq!(decoded.size, [64, 64]);
+        assert_eq!(decoded.frames.len(), 60);
+        assert_eq!(previews, 1);
+        assert!(
+            decoded
+                .frames
+                .iter()
+                .all(|(_, d)| *d >= Duration::from_millis(20))
+        );
+    }
+
+    #[test]
+    fn decodes_a_still_avif() {
+        let decoded = decode(include_bytes!("../testdata/still.avif"), &mut |_| {}).unwrap();
+        assert_eq!(decoded.size, [64, 64]);
+        assert_eq!(decoded.frames.len(), 1);
     }
 
     #[test]
