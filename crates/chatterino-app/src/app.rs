@@ -2315,6 +2315,8 @@ impl ChatterinoApp {
             blocked_user_logins: old.blocked_user_logins.clone(),
         });
         self.state.inline_whispers = s.get(&keys::INLINE_WHISPERS);
+        self.state
+            .set_find_all_usernames(s.get(&keys::FIND_ALL_USERNAMES));
         self.filter_records = chatterino_core::filters::records_from_json(
             s.get_raw(chatterino_core::filters::FILTERS_PATH),
         );

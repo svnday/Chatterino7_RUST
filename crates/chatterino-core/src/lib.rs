@@ -203,6 +203,8 @@ pub struct Channel {
     pub history: recent_messages::HistoryState,
     /// Name colors of users seen here (`ChannelChatters::getUserColor`).
     pub user_colors: std::collections::HashMap<String, Rgb>,
+    /// `findAllUsernames`: mention names written without an `@`.
+    pub find_all_usernames: bool,
     /// Reply threads by root message id (`TwitchChannel::threads_`).
     pub threads: std::collections::HashMap<String, threads::MessageThread>,
     /// Numbers messages so views can cache their layout. Appended
@@ -272,6 +274,7 @@ impl Channel {
             live: live::LiveState::default(),
             history: recent_messages::HistoryState::default(),
             user_colors: std::collections::HashMap::new(),
+            find_all_usernames: false,
             threads: std::collections::HashMap::new(),
             next_seq: FIRST_SEQ,
             prev_seq: FIRST_SEQ,
@@ -283,6 +286,16 @@ impl Channel {
     /// The third-party badges a message from its sender gets now.
     pub fn external_badges(&self, msg: &Message) -> Vec<Arc<ExternalBadge>> {
         badges_for(&self.badges, msg, Some(&self.ffz_badges))
+    }
+
+    /// A chat message from this channel, with `@name` mentions colored.
+    pub fn build_chat(&self, m: &ChatMessage) -> Message {
+        let ctx = words::MentionCtx {
+            colors: &self.user_colors,
+            chatters: &self.chatters,
+            find_all: self.find_all_usernames,
+        };
+        Message::from_chat_with(m, &self.emotes, &self.global_emotes, Some(&ctx))
     }
 
     pub fn push(&mut self, mut message: Message) {
@@ -496,7 +509,7 @@ impl Channel {
                 threads::strip_leading_reply_mention(highlighter.replies, &mut m);
                 let m = &m;
                 let thread = self.reply_thread(m, highlighter);
-                let mut msg = Message::from_chat(m, &self.emotes, &self.global_emotes);
+                let mut msg = self.build_chat(m);
                 msg.external_badges = self.external_badges(&msg).into();
                 let mut traits = chat_traits(m);
                 msg.reply = self
@@ -545,7 +558,7 @@ impl Channel {
                 }
                 if let Some(m) = &n.message {
                     let m = &process_ignores(highlighter.ignores, m);
-                    let mut msg = Message::from_chat(m, &self.emotes, &self.global_emotes);
+                    let mut msg = self.build_chat(m);
                     msg.external_badges = self.external_badges(&msg).into();
                     let mut traits = traits;
                     traits.first_message = m.first_message;
@@ -678,6 +691,8 @@ pub struct ChatState {
     /// `/whispers/enableInlineWhispers`: also show whispers in every
     /// open channel.
     pub inline_whispers: bool,
+    /// `findAllUsernames`, copied to every channel.
+    find_all_usernames: bool,
     /// The logged-in login, `None` when anonymous.
     login: Option<String>,
     highlight_settings: HighlightSettings,
@@ -703,6 +718,7 @@ impl Default for ChatState {
             alerts: Vec::new(),
             last_user_that_whispered_me: None,
             inline_whispers: true,
+            find_all_usernames: false,
             login: None,
             highlight_settings: HighlightSettings::default(),
             highlights: HighlightController::new(&HighlightSettings::default(), None),
@@ -758,6 +774,14 @@ impl ChatState {
         self.highlights = HighlightController::new(&self.highlight_settings, self.login.as_deref());
     }
 
+    /// `findAllUsernames`, for new messages in every channel.
+    pub fn set_find_all_usernames(&mut self, on: bool) {
+        self.find_all_usernames = on;
+        for channel in &mut self.channels {
+            channel.find_all_usernames = on;
+        }
+    }
+
     /// Sets the global emotes for every channel, now and later.
     pub fn set_global_emotes(&mut self, emotes: EmoteSets) {
         for channel in &mut self.channels {
@@ -784,6 +808,7 @@ impl ChatState {
         }
         channel.global_emotes = self.global_emotes.clone();
         channel.badges = self.badges.clone();
+        channel.find_all_usernames = self.find_all_usernames;
         if let Some(i) = self.channels.iter().position(|c| c.name == channel.name) {
             return i;
         }
