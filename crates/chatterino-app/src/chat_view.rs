@@ -106,6 +106,8 @@ pub enum ElementLink {
     ViewThread(String),
     /// `Link::ReplyToMessage` with the message id.
     ReplyToMessage(String),
+    /// `Link::JumpToOrCreateChannel` (Technorino's `#channel` links).
+    JumpToChannel(String),
 }
 
 /// An emote's or badge's images for "Open" and "Copy" in the context menu
@@ -163,6 +165,9 @@ pub enum ChatAction {
     Reply { message_id: String },
     /// Open a reply thread (`ChannelView::showReplyThreadPopup`).
     ViewThread { root_id: String },
+    /// `Link::JumpToOrCreateChannel`: select the split showing the
+    /// channel, or open it in a new tab.
+    JumpToChannel(String),
 }
 
 /// How a view shows replies, from the settings.
@@ -1137,6 +1142,9 @@ impl ChatView {
                         Some(ElementLink::ViewThread(root_id)) => {
                             actions.push(ChatAction::ViewThread { root_id });
                         }
+                        Some(ElementLink::JumpToChannel(name)) => {
+                            actions.push(ChatAction::JumpToChannel(name));
+                        }
                         Some(ElementLink::ReplyToMessage(id)) => {
                             let msg = hovered.and_then(|(seq, _)| {
                                 channel.messages.iter().find(|m| m.seq == seq)
@@ -1991,6 +1999,7 @@ impl LayoutCtx<'_> {
             | Word::Span { .. }
             | Word::Link(_)
             | Word::LinkSpan { .. }
+            | Word::ChannelLink { .. }
             | Word::Emote { .. }
             | Word::Cheer(_) => {}
         }
@@ -2217,6 +2226,7 @@ impl LayoutCtx<'_> {
                             self.link(&mut lines, &link, colors.system);
                         }
                     }
+                    Word::ChannelLink { .. } => self.channel_link(&mut lines, word, &msg.text),
                     Word::Emote { .. } => {}
                     other => self.special_word(&mut lines, other),
                 }
@@ -2447,6 +2457,16 @@ impl LayoutCtx<'_> {
         }
     }
 
+    /// `#name` in the link color, opening the channel
+    /// (`MessageBuilder::addWordFromUserMessage` with `channelLinks`).
+    fn channel_link(&self, lines: &mut Lines, word: &Word, text: &str) {
+        if let Some((text, name)) = word.channel_link(text) {
+            let link = Some(ElementLink::JumpToChannel(name));
+            let font = self.fonts.medium.clone();
+            self.text_with_link(lines, text, self.colors.link, true, link, &font);
+        }
+    }
+
     fn words(&mut self, lines: &mut Lines, msg: &Message, color: Color32, dim: bool) {
         for word in &msg.words {
             match word {
@@ -2460,6 +2480,7 @@ impl LayoutCtx<'_> {
                         self.link(lines, &link, color);
                     }
                 }
+                Word::ChannelLink { .. } => self.channel_link(lines, word, &msg.text),
                 Word::Mention { .. }
                 | Word::Button { .. }
                 | Word::LineBreak
