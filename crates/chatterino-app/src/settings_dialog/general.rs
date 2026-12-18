@@ -584,6 +584,38 @@ pub fn layout() -> Vec<Item> {
     ));
     l.add(Widget::color("Line color", &keys::LAST_MESSAGE_COLOR));
 
+    // Technorino's client detection, from the `client-nonce` tag.
+    l.subtitle("Client detection");
+    l.add(
+        Widget::checkbox("Enable client detection", &keys::CLIENT_DETECTION).tooltip(
+            "Technorino: guess the client each message was sent from. \
+             Required for the options below.",
+        ),
+    );
+    let on = |s: &Settings| s.get(&keys::CLIENT_DETECTION);
+    l.add(
+        Widget::checkbox(
+            "Client detection highlights",
+            &keys::CLIENT_DETECTION_HIGHLIGHTS,
+        )
+        .tooltip("Highlights messages sent from specified clients using the specified color below.")
+        .enabled_if(on),
+    );
+    l.add(Widget::color("Webchat color", &keys::WEBCHAT_COLOR).enabled_if(on));
+    l.add(Widget::color("Android color", &keys::ANDROID_COLOR).enabled_if(on));
+    l.add(Widget::color("iOS color", &keys::IOS_COLOR).enabled_if(on));
+    l.add(Widget::color("Mobile (new) color", &keys::MOBILE_NEW_COLOR).enabled_if(on));
+    l.add(
+        Widget::checkbox("Client detection icons", &keys::CLIENT_DETECTION_ICON)
+            .tooltip("Displays client icons beside messages")
+            .enabled_if(on),
+    );
+    l.add(
+        Widget::checkbox("Abnormal nonce detection", &keys::ABNORMAL_NONCE_DETECTION)
+            .tooltip("Adds an \"Abnormal nonce\" line above messages whose nonce no official client sends, e.g. from bots and scripts.")
+            .enabled_if(on),
+    );
+
     l.title("Emotes");
     l.add(Widget::checkbox("Enable", &keys::ENABLE_EMOTE_IMAGES));
     l.add(Widget::checkbox("Animate", &keys::ANIMATE_EMOTES));
@@ -1209,6 +1241,11 @@ pub fn layout() -> Vec<Item> {
         .keywords(&["seventv"]),
     );
     l.add(
+        Widget::checkbox("\"7TV User\" usercard button", &keys::STV_USERCARD_BUTTON)
+            .tooltip("Add \"7TV User\" button to usercard directly (needs the 7TV profile picture setting, which loads the 7TV user)")
+            .keywords(&["seventv"]),
+    );
+    l.add(
         Widget::checkbox("Load AVIF images", &keys::ALLOW_AVIF_IMAGES)
             .keywords(&["seventv", "avif"])
             .tooltip(
@@ -1306,6 +1343,19 @@ pub fn layout() -> Vec<Item> {
         )
         .tooltip("Find mentions of users in chat without the @ prefix."),
     );
+    l.add(
+        Widget::checkbox("Convert #text to channel links", &keys::CHANNEL_LINKS)
+            .tooltip("Technorino: clicking #name in chat opens that channel."),
+    );
+    l.add(Widget::checkbox(
+        "Show placeholder in text input box",
+        &keys::SHOW_TEXT_INPUT_PLACEHOLDER,
+    ));
+    l.add(
+        Widget::checkbox("Markdown parsing (Experimental)", &keys::MARKDOWN_PARSING).tooltip(
+            "Technorino: show **bold**, *italic*, ~~strikethrough~~ and `code` in new messages.",
+        ),
+    );
     l.add(Widget::checkbox(
         "Show username autocompletion popup menu",
         &keys::SHOW_USERNAME_COMPLETION_MENU,
@@ -1395,11 +1445,17 @@ pub fn layout() -> Vec<Item> {
                 "Use %1 where the channel name should be inserted, for example: {DEFAULT_MESSAGE_HISTORY_URL}"
             )),
     );
+    l.add(
+        Widget::line_edit("Logs URL", &keys::LOGS_URL, keys::DEFAULT_LOGS_URL).tooltip(
+            "Technorino: the page /logs and the user card's Logs button open. Use {channel} and {user}.",
+        ),
+    );
     l.add(Widget::int_input(
         "Max number of history messages to load on connect",
         &keys::TWITCH_MESSAGE_HISTORY_LIMIT,
         10,
-        800,
+        // Technorino raises chatterino7's 800.
+        10_000,
         10,
         "",
     ));

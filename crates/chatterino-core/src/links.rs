@@ -81,6 +81,10 @@ impl Link {
 
 /// `linkparser::parse`: finds a link in `source`, a single word.
 pub fn parse(source: &str) -> Option<Parsed> {
+    // Every link has a dot in its host; most words have none.
+    if !source.as_bytes().contains(&b'.') {
+        return None;
+    }
     let link = strip(source);
     let mut remaining = link.clone();
     let mut protocol = link.start..link.start;

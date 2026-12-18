@@ -70,12 +70,12 @@ pub fn estimate_height(msg: &Message, width: f32, measure: &dyn TextMeasure) -> 
     }
     for word in &msg.words {
         match word {
-            Word::Text(_) | Word::Span { .. } => {
+            Word::Text(_) | Word::Span { .. } | Word::Styled { .. } => {
                 for w in word.plain_words(&msg.text) {
                     flow.add(measure.text_width(w), line);
                 }
             }
-            Word::LinkSpan { start, end } => {
+            Word::LinkSpan { start, end } | Word::ChannelLink { start, end } => {
                 let link = msg.text.get(*start as usize..*end as usize).unwrap_or("");
                 flow.add(measure.text_width(link), line)
             }

@@ -141,6 +141,10 @@ pub struct Emojis {
     emojis: Vec<EmojiData>,
     /// First character -> emojis starting with it, longest first.
     first_char: HashMap<char, Vec<usize>>,
+    /// The ASCII characters in `first_char` (keycaps start with `#`, `*`
+    /// or a digit), one bit each: most chat is ASCII that starts no emoji,
+    /// and this answers that without hashing.
+    ascii_first: u128,
     short_code_map: HashMap<String, usize>,
     /// Categories in name order, "Component" last (the picker's order).
     categories: Vec<(String, Vec<usize>)>,
@@ -174,6 +178,7 @@ impl Emojis {
         let mut out = Self {
             emojis: Vec::new(),
             first_char: HashMap::new(),
+            ascii_first: 0,
             short_code_map: HashMap::new(),
             categories: Vec::new(),
         };
@@ -221,6 +226,9 @@ impl Emojis {
         }
         if let Some(first) = value.chars().next() {
             self.first_char.entry(first).or_default().push(index);
+            if first.is_ascii() {
+                self.ascii_first |= 1 << (first as u32);
+            }
         }
         self.emojis.push(EmojiData {
             value,
@@ -253,49 +261,62 @@ impl Emojis {
         self.short_code_map.get(code).map(|i| &self.emojis[*i])
     }
 
+    /// The emojis that start with `c`, longest first.
+    fn starting_with(&self, c: char) -> Option<&[usize]> {
+        if c.is_ascii() && self.ascii_first & (1 << (c as u32)) == 0 {
+            return None;
+        }
+        self.first_char.get(&c).map(Vec::as_slice)
+    }
+
+    /// Whether a character of `text` starts some emoji. When none does,
+    /// [`Self::parse`] gives the text back whole, so callers can skip it.
+    pub fn may_contain_emoji(&self, text: &str) -> bool {
+        text.bytes()
+            .any(|b| !b.is_ascii() || self.ascii_first & (1 << b) != 0)
+    }
+
     /// `Emojis::parse`: splits `text` into plain text and emojis.
     pub fn parse<'a>(&self, text: &'a str) -> Vec<Piece<'a>> {
         let style = style();
-        let chars: Vec<(usize, char)> = text.char_indices().collect();
         let mut out = Vec::new();
-        let mut last_end = 0; // char index
-        let byte = |i: usize| chars.get(i).map_or(text.len(), |(b, _)| *b);
-        let matches_at = |i: usize, s: &str| {
-            let mut it = s.chars();
-            let mut j = i;
-            loop {
-                match (it.next(), chars.get(j)) {
-                    (None, _) => return Some(j - i),
-                    (Some(a), Some((_, b))) if a == *b => j += 1,
-                    _ => return None,
-                }
-            }
-        };
+        // Byte offsets: where the text after the last emoji starts, and
+        // where we are.
+        let mut last_end = 0;
         let mut i = 0;
-        while i < chars.len() {
-            let Some(candidates) = self.first_char.get(&chars[i].1) else {
+        while let Some(&first) = text.as_bytes().get(i) {
+            // Most of chat: an ASCII character that starts no emoji.
+            if first.is_ascii() && self.ascii_first & (1 << first) == 0 {
                 i += 1;
                 continue;
+            }
+            let rest = &text[i..];
+            let Some(c) = rest.chars().next() else {
+                break;
             };
-            let found = candidates.iter().find_map(|&c| {
-                let e = &self.emojis[c];
-                matches_at(i, &e.value)
-                    .or_else(|| e.non_qualified.as_deref().and_then(|n| matches_at(i, n)))
-                    .map(|len| (c, len))
+            let found = self.starting_with(c).and_then(|candidates| {
+                candidates.iter().find_map(|&index| {
+                    let e = &self.emojis[index];
+                    [Some(e.value.as_str()), e.non_qualified.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .find(|s| !s.is_empty() && rest.starts_with(s))
+                        .map(|s| (index, s.len()))
+                })
             });
             let Some((index, len)) = found else {
-                i += 1;
+                i += c.len_utf8();
                 continue;
             };
             if i > last_end {
-                out.push(Piece::Text(&text[byte(last_end)..byte(i)]));
+                out.push(Piece::Text(&text[last_end..i]));
             }
             out.push(Piece::Emoji(self.emojis[index].emote(style)));
             i += len;
             last_end = i;
         }
-        if last_end < chars.len() {
-            out.push(Piece::Text(&text[byte(last_end)..]));
+        if last_end < text.len() {
+            out.push(Piece::Text(&text[last_end..]));
         }
         out
     }
@@ -328,6 +349,7 @@ pub fn emojis() -> &'static Emojis {
             Emojis {
                 emojis: Vec::new(),
                 first_char: HashMap::new(),
+                ascii_first: 0,
                 short_code_map: HashMap::new(),
                 categories: Vec::new(),
             }
@@ -366,6 +388,98 @@ mod tests {
         assert_eq!(tone.value, "👍🏼");
         assert_eq!(tone.category, e.by_short_code("+1").unwrap().category);
         assert_eq!(e.categories().last().map(|c| c.0), Some("Component"));
+    }
+
+    /// The parser as first ported, by character index: the reference the
+    /// byte-offset one must agree with.
+    fn parse_by_chars<'a>(e: &Emojis, text: &'a str) -> Vec<Piece<'a>> {
+        let style = style();
+        let chars: Vec<(usize, char)> = text.char_indices().collect();
+        let mut out = Vec::new();
+        let mut last_end = 0;
+        let byte = |i: usize| chars.get(i).map_or(text.len(), |(b, _)| *b);
+        let matches_at = |i: usize, s: &str| {
+            let mut it = s.chars();
+            let mut j = i;
+            loop {
+                match (it.next(), chars.get(j)) {
+                    (None, _) => return Some(j - i),
+                    (Some(a), Some((_, b))) if a == *b => j += 1,
+                    _ => return None,
+                }
+            }
+        };
+        let mut i = 0;
+        while i < chars.len() {
+            let Some(candidates) = e.first_char.get(&chars[i].1) else {
+                i += 1;
+                continue;
+            };
+            let found = candidates.iter().find_map(|&c| {
+                let d = &e.emojis[c];
+                matches_at(i, &d.value)
+                    .or_else(|| d.non_qualified.as_deref().and_then(|n| matches_at(i, n)))
+                    .map(|len| (c, len))
+            });
+            let Some((index, len)) = found else {
+                i += 1;
+                continue;
+            };
+            if i > last_end {
+                out.push(Piece::Text(&text[byte(last_end)..byte(i)]));
+            }
+            out.push(Piece::Emoji(e.emojis[index].emote(style)));
+            i += len;
+            last_end = i;
+        }
+        if last_end < chars.len() {
+            out.push(Piece::Text(&text[byte(last_end)..]));
+        }
+        out
+    }
+
+    #[test]
+    fn parsing_matches_the_reference() {
+        let e = emojis();
+        let mut texts: Vec<String> = [
+            "",
+            "hi",
+            "user123",
+            "#1 *2* 0️⃣ 9",
+            "#️⃣x*️⃣",
+            "привет мир",
+            "日本語😀テキスト",
+            "a👍🏼b👍c",
+            "©️ and © ™",
+            "\u{fe0f}\u{200d}",
+            "👨‍👩‍👧‍👦👨‍👩‍👧",
+            "🇩🇪🇫🇷🇩",
+        ]
+        .map(str::to_owned)
+        .into();
+        // Every emoji, alone, glued to text, and cut short.
+        for d in e.emojis() {
+            for value in [Some(&d.value), d.non_qualified.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                texts.push(value.clone());
+                texts.push(format!("x{value}7{value}{value}#"));
+                let mut cut: String = value.chars().collect();
+                cut.pop();
+                texts.push(format!("{cut}z"));
+            }
+        }
+        for text in &texts {
+            let pieces = e.parse(text);
+            assert_eq!(pieces, parse_by_chars(e, text), "{text:?}");
+            if !e.may_contain_emoji(text) && !text.is_empty() {
+                assert_eq!(pieces, [Piece::Text(text)], "{text:?}");
+            }
+        }
+        assert!(!e.may_contain_emoji("plain words, (punctuation)! ~ @x"));
+        assert!(e.may_contain_emoji("route 66"));
+        assert!(e.may_contain_emoji("😀"));
     }
 
     #[test]

@@ -17,10 +17,12 @@ use chatterino_helix::{Error, ErrorKind, Helix};
 use super::CommandContext;
 use crate::app::ChatterinoApp;
 
-const MISSING_SCOPE: &str = "Missing required scope. Re-login with your account and try again.";
-const NOT_AUTHORIZED: &str = "You don't have permission to perform that action.";
-const RATELIMITED: &str = "You are being ratelimited by Twitch. Try again in a few seconds.";
-const UNKNOWN: &str = "An unknown error has occurred.";
+pub(super) const MISSING_SCOPE: &str =
+    "Missing required scope. Re-login with your account and try again.";
+pub(super) const NOT_AUTHORIZED: &str = "You don't have permission to perform that action.";
+pub(super) const RATELIMITED: &str =
+    "You are being ratelimited by Twitch. Try again in a few seconds.";
+pub(super) const UNKNOWN: &str = "An unknown error has occurred.";
 
 /// `formatBanTimeoutError`.
 pub fn format_ban_timeout_error(operation: &str, error: &Error, user_target: &str) -> String {
@@ -255,7 +257,11 @@ fn channel_context(app: &ChatterinoApp, name: &str) -> Option<Option<IncompleteU
 
 /// The current channel's room ID, or `None` (after saying so) when it
 /// isn't a Twitch channel.
-fn twitch_room_id(app: &mut ChatterinoApp, ctx: &CommandContext, command: &str) -> Option<String> {
+pub(super) fn twitch_room_id(
+    app: &mut ChatterinoApp,
+    ctx: &CommandContext,
+    command: &str,
+) -> Option<String> {
     match channel_context(app, &ctx.channel) {
         None => None,
         Some(None) => {
@@ -271,7 +277,7 @@ fn twitch_room_id(app: &mut ChatterinoApp, ctx: &CommandContext, command: &str) 
 
 /// [`twitch_room_id`] with the whole "only works in Twitch channels"
 /// line given, for commands whose wording differs.
-fn twitch_room_id_named(
+pub(super) fn twitch_room_id_named(
     app: &mut ChatterinoApp,
     ctx: &CommandContext,
     not_twitch: &str,
@@ -286,7 +292,7 @@ fn twitch_room_id_named(
     }
 }
 
-fn my_user_id(app: &ChatterinoApp) -> Option<String> {
+pub(super) fn my_user_id(app: &ChatterinoApp) -> Option<String> {
     app.account.as_ref().map(|a| a.user_id.clone())
 }
 
@@ -661,60 +667,6 @@ pub fn delete_one_message(app: &mut ChatterinoApp, ctx: &CommandContext) -> Stri
         }
     }
     delete_messages(app, ctx, room_id, Some(message_id));
-    String::new()
-}
-
-/// `/mods`.
-pub fn get_moderators(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
-    let Some(room_id) =
-        twitch_room_id_named(app, ctx, "The /mods command only works in Twitch Channels.")
-    else {
-        return String::new();
-    };
-    let helix = app.helix.clone();
-    app.services
-        .spawn_user_list(ctx.channel.clone(), async move {
-            match helix.get_moderators(&room_id, 500).await {
-                Ok(mods) if mods.is_empty() => {
-                    Err("This channel does not have any moderators.".to_owned())
-                }
-                Ok(mods) => Ok((
-                    "The moderators of this channel are".to_owned(),
-                    mods.into_iter()
-                        .map(|u| (u.user_name, u.user_login))
-                        .collect(),
-                )),
-                Err(error) => Err(format_mods_error(&error)),
-            }
-        });
-    String::new()
-}
-
-/// `/vips`.
-pub fn get_vips(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
-    let Some(room_id) = twitch_room_id(app, ctx, "/vips") else {
-        return String::new();
-    };
-    if app.account.is_none() {
-        app.add_system_message(&ctx.channel, VIPS_BROADCASTER_ONLY);
-        return String::new();
-    }
-    let helix = app.helix.clone();
-    app.services
-        .spawn_user_list(ctx.channel.clone(), async move {
-            match helix.get_channel_vips(&room_id).await {
-                Ok(vips) if vips.is_empty() => {
-                    Err("This channel does not have any VIPs.".to_owned())
-                }
-                Ok(vips) => Ok((
-                    "The VIPs of this channel are".to_owned(),
-                    vips.into_iter()
-                        .map(|u| (u.user_name, u.user_login))
-                        .collect(),
-                )),
-                Err(error) => Err(format_vips_error(&error)),
-            }
-        });
     String::new()
 }
 

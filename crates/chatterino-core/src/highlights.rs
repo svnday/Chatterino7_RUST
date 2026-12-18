@@ -647,11 +647,18 @@ pub struct BlacklistUser {
 impl BlacklistUser {
     pub fn is_match(&self, login: &str) -> bool {
         if self.regex {
-            return RegexBuilder::new(&format!("(?i){}", self.pattern))
-                .build()
-                .is_ok_and(|r| r.is_match(login).unwrap_or(false));
+            return self
+                .compiled()
+                .is_some_and(|r| r.is_match(login).unwrap_or(false));
         }
         login.to_lowercase() == self.pattern.to_lowercase()
+    }
+
+    /// The pattern as a case-insensitive regex; `None` when invalid.
+    fn compiled(&self) -> Option<Regex> {
+        RegexBuilder::new(&format!("(?i){}", self.pattern))
+            .build()
+            .ok()
     }
 }
 
@@ -1123,7 +1130,9 @@ struct Check {
 #[derive(Default)]
 pub struct HighlightController {
     checks: Vec<Check>,
-    blacklist: Vec<BlacklistUser>,
+    /// The excluded users, with regex patterns compiled once (`None` for
+    /// one that doesn't compile, which matches nobody).
+    blacklist: Vec<(BlacklistUser, Option<Regex>)>,
 }
 
 impl fmt::Debug for HighlightController {
@@ -1231,13 +1240,25 @@ impl HighlightController {
             .collect();
         Self {
             checks,
-            blacklist: settings.blacklist.clone(),
+            blacklist: settings
+                .blacklist
+                .iter()
+                .map(|b| (b.clone(), b.regex.then(|| b.compiled()).flatten()))
+                .collect(),
         }
     }
 
     /// `Settings::isBlacklistedUser`.
     pub fn is_blacklisted(&self, login: &str) -> bool {
-        self.blacklist.iter().any(|b| b.is_match(login))
+        self.blacklist.iter().any(|(b, regex)| {
+            if b.regex {
+                regex
+                    .as_ref()
+                    .is_some_and(|r| r.is_match(login).unwrap_or(false))
+            } else {
+                b.is_match(login)
+            }
+        })
     }
 
     /// `MessageBuilder::parseHighlights` + `HighlightController::check`.

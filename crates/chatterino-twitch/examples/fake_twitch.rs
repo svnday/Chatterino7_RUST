@@ -40,8 +40,8 @@ const USERS: [(&str, &str, &str); 6] = [
 
 const LINES: [&str; 11] = [
     "links: (chatterino.com/Download), and https://www.twitch.tv/forsen",
-    "hello chat",
-    "this is the Rust rebuild of Chatterino",
+    "hello chat, also see #forsen",
+    "this is the **Rust rebuild** of *Chatterino*, ~~not C++~~ `cargo run`",
     "\u{1}ACTION waves\u{1}",
     "long message to check wrapping: Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua.",
     "Kappa Keepo",
@@ -254,10 +254,21 @@ async fn play(channel: String, nick: String, out: tokio::sync::mpsc::UnboundedSe
                     now_ms()
                 ))
             }
-            _ => send(format!(
-                "@id=m{i};user-id={user_id};display-name={name};color={color};badges={badges};badge-info=subscriber/14;emotes={emotes};tmi-sent-ts={} :{login}!{login}@{login}.tmi.twitch.tv PRIVMSG #{channel} :{text}",
-                now_ms()
-            )),
+            _ => {
+                // A client-nonce from each kind of client, for Technorino's
+                // client detection.
+                let nonce = match i % 5 {
+                    0 => "0123456789abcdef0123456789abcdef",
+                    1 => "3f2a9c1e-7b4d-4e8f-9a1b-2c3d4e5f6a7b",
+                    2 => "3F2A9C1E-7B4D-4E8F-9A1B-2C3D4E5F6A7B",
+                    3 => "k3j9x0a2b",
+                    _ => "totally-legit-nonce",
+                };
+                send(format!(
+                    "@id=m{i};user-id={user_id};display-name={name};color={color};badges={badges};badge-info=subscriber/14;emotes={emotes};client-nonce={nonce};tmi-sent-ts={} :{login}!{login}@{login}.tmi.twitch.tv PRIVMSG #{channel} :{text}",
+                    now_ms()
+                ))
+            }
         };
         // Chat messages that later ones can reply to.
         match i % 13 {
@@ -433,6 +444,17 @@ mod mirror {
             ),
             "/api.pronouns.alejo.io/v1/users/chatter" => json(
                 r#"{"channel_id":"4242","channel_login":"chatter","pronoun_id":"sheher","alt_pronoun_id":"theythem"}"#.into(),
+            ),
+            // Technorino's IVR lookups: /mods, /vips, /founders and the
+            // user card's roles line.
+            p if p.starts_with("/api.ivr.fi/v2/twitch/modvip/") => json(
+                r#"{"mods":[{"id":"2","login":"modguy","displayName":"ModGuy","grantedAt":"2020-01-01T00:00:00Z"}],"vips":[{"id":"3","login":"vipfriend","displayName":"VipFriend","grantedAt":"2020-01-01T00:00:00Z"},{"id":"6","login":"chatter","displayName":"Chatter","grantedAt":"2020-01-01T00:00:00Z"}]}"#.into(),
+            ),
+            p if p.starts_with("/api.ivr.fi/v2/twitch/founders/") => json(
+                r#"{"founders":[{"id":"5","login":"darkbluename","displayName":"DarkBlueName","entitlementStart":"2020-01-01T00:00:00Z","isSubscribed":true}]}"#.into(),
+            ),
+            p if p.starts_with("/api.ivr.fi/v2/twitch/user?") => json(
+                r#"[{"login":"x","verifiedBot":false,"roles":{"isAffiliate":false,"isPartner":true,"isStaff":null}}]"#.into(),
             ),
             p if p.starts_with("/api.ivr.fi/v2/twitch/subage/") => json(
                 r#"{"statusHidden":false,"followedAt":null,"meta":{"type":"paid","tier":"1","endsAt":null,"renewsAt":null,"giftMeta":null},"cumulative":{"months":14,"start":null,"end":null},"streak":null}"#.into(),

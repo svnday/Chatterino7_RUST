@@ -20,6 +20,9 @@ pub const DEFAULT_FONT_FAMILY: &str = "Helvetica Neue";
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub const DEFAULT_FONT_FAMILY: &str = "Arial";
 
+/// Technorino's logs page (`openLogs`), used when [`LOGS_URL`] is empty.
+pub const DEFAULT_LOGS_URL: &str = "https://lurkology.com/logs?c={channel}&u={user}";
+
 /// `DEFAULT_FONT_SIZE` in `Settings.hpp`.
 #[cfg(target_os = "windows")]
 pub const DEFAULT_FONT_SIZE: i32 = 10;
@@ -159,6 +162,27 @@ settings! {
     COLOR_USERNAMES: bool = "/appearance/messages/colorUsernames", true;
     /// C++ `findAllUsernames`.
     FIND_ALL_USERNAMES: bool = "/appearance/messages/findAllUsernames", false;
+    /// Technorino `channelLinks`: `#name` in chat opens that channel.
+    CHANNEL_LINKS: bool = "/appearance/messages/channelLinks", false;
+    /// Technorino `showTextInputPlaceholder`: the input box hint names the
+    /// account and channel.
+    SHOW_TEXT_INPUT_PLACEHOLDER: bool = "/appearance/showTextInputPlaceholder", true;
+    /// Technorino `nonceFuckeryEnabled`: client detection on at all.
+    CLIENT_DETECTION: bool = "/misc/nonceFuckeryEnabled", false;
+    /// Technorino `normalNonceDetection`: backgrounds by client.
+    CLIENT_DETECTION_HIGHLIGHTS: bool = "/misc/normalNonceDetection", false;
+    /// Technorino `clientDetectionIcon`: an icon at the right of each message.
+    CLIENT_DETECTION_ICON: bool = "/misc/clientDetectionIcon", false;
+    /// Technorino `abnormalNonceDetection`: "Abnormal nonce: x" lines.
+    ABNORMAL_NONCE_DETECTION: bool = "/misc/abnormalNonceDetection", false;
+    /// Technorino's client detection colors (`#AARRGGBB`).
+    WEBCHAT_COLOR: String = "/misc/webchatColor", "#3FFFA30B".to_owned();
+    ANDROID_COLOR: String = "/misc/androidColor", "#3F25D300".to_owned();
+    IOS_COLOR: String = "/misc/iosColor", "#3FFF69B4".to_owned();
+    MOBILE_NEW_COLOR: String = "/misc/mobileNewColor", "#3F25D300".to_owned();
+    /// Technorino `markdownParsing`: bold, italic, strikethrough and code
+    /// in chat (experimental).
+    MARKDOWN_PARSING: bool = "/misc/markdownParsing", false;
     /// C++ `headerViewerCount`.
     HEADER_VIEWER_COUNT: bool = "/appearance/splitheader/showViewerCount", false;
     /// C++ `headerStreamTitle`.
@@ -457,6 +481,11 @@ settings! {
     LOAD_TWITCH_MESSAGE_HISTORY_ON_CONNECT: bool = "/misc/twitch/loadMessageHistoryOnConnect", true;
     /// C++ `messageHistoryUrl`.
     MESSAGE_HISTORY_URL: String = "/misc/twitch/messageHistoryUrl", String::new();
+    /// The `/logs` command's and the user card Logs button's page, with
+    /// `{channel}` and `{user}`; empty uses Technorino's lurkology.com.
+    LOGS_URL: String = "/misc/logsUrl", String::new();
+    /// Technorino `stvUsercardButton`: the "7TV User" button on user cards.
+    STV_USERCARD_BUTTON: bool = "/misc/stvUsercardButton", true;
     /// C++ `twitchMessageHistoryLimit`.
     TWITCH_MESSAGE_HISTORY_LIMIT: i32 = "/misc/twitch/messageHistoryLimit", 800;
     /// C++ `scrollbackSplitLimit`.

@@ -1,0 +1,1106 @@
+//! The tab bar (`Notebook`, `SplitNotebook`, `NotebookTab`): drawing the
+//! tabs, their right-click menu, renaming, closing with confirmation,
+//! dragging to reorder, and the tab hotkeys. The rules live in
+//! `chatterino_core::notebook`.
+
+use chatterino_core::layout::{Rect as CoreRect, SplitTree, Tab};
+use chatterino_core::notebook::{self as nb, CloseScope, LiveStatus, Visibility};
+use chatterino_core::notebook_layout::{self as nl, TAB_HEIGHT, TabLocation};
+use chatterino_core::tab_highlight::HighlightState;
+use chatterino_settings::enums::{NotebookTabLocation, NotebookTabVisibility, TabStyle};
+use chatterino_settings::hotkeys::Category;
+use chatterino_settings::keys;
+use eframe::egui::{self, Color32, Rect, Sense, Stroke, pos2, vec2};
+
+use super::{ChatterinoApp, rgba, split_channel_names};
+use crate::settings_dialog::Preference;
+
+/// Wheel movement, in points, that switches one tab (a trackpad's small
+/// deltas add up to it, like Qt's 120 per notch).
+const WHEEL_STEP: f32 = 40.0;
+
+/// The tab bar's state between frames.
+#[derive(Default)]
+pub struct NotebookUi {
+    rename: Option<Rename>,
+    confirm: Option<Confirm>,
+    /// The tab being dragged to a new place, and its size.
+    dragging: Option<(u64, egui::Vec2)>,
+    /// The tab whose X the last press was on (`mouseDownX_`).
+    pressed_x: Option<u64>,
+    /// Wheel movement not yet turned into a tab switch (`mouseWheelDelta_`).
+    wheel_delta: f32,
+    /// "Hide all tabs" (`showTabs_`), until the app restarts.
+    tabs_hidden: bool,
+    /// The "You've just hidden your tabs." message is open.
+    hidden_info: bool,
+}
+
+/// The "Rename Tab" dialog (`NotebookTab::showRenameDialog`).
+struct Rename {
+    tab: u64,
+    text: String,
+    placeholder: String,
+    focus: bool,
+}
+
+/// A `QMessageBox::question` before tabs are closed.
+struct Confirm {
+    title: String,
+    text: String,
+    close: Close,
+}
+
+enum Close {
+    One(u64),
+    Many(u64, CloseScope),
+}
+
+/// What a tab bar interaction asked for, run once drawing is done.
+enum Event {
+    Select(usize),
+    Rename(u64),
+    Close(u64),
+    /// "Close Tab" in the menu closes without asking.
+    CloseNow(u64),
+    CloseMany(u64, CloseScope),
+    Duplicate(u64),
+    /// "Popup Tab" (`SplitContainer::popup`).
+    Popup(u64),
+    Highlights(u64, bool),
+    AlwaysShow(u64, bool),
+    Visibility(VisibilityChoice),
+    Lock(bool),
+    TopMost(bool),
+    Sort,
+    Move(u64, usize),
+    Add,
+    Settings,
+    /// The streamer mode icon opens its settings page.
+    StreamerModeSettings,
+}
+
+/// What a tab shows, gathered before drawing.
+struct TabInfo {
+    uid: u64,
+    title: String,
+    selected: bool,
+    highlight: HighlightState,
+    live: LiveStatus,
+    highlights_enabled: bool,
+    always_show: bool,
+}
+
+/// The "Tab visibility" entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum VisibilityChoice {
+    /// "Show all tabs".
+    All,
+    /// "Only show live tabs".
+    LiveOnly,
+    /// "Hide all tabs".
+    Hidden,
+}
+
+/// What the tab and notebook menus show.
+struct MenuInfo {
+    close_shortcut: String,
+    popup_shortcut: String,
+    locked: bool,
+    top_most: bool,
+    visibility: Visibility,
+    /// The `setTabVisibility` shortcuts for on, liveOnly and off.
+    visibility_shortcuts: [String; 3],
+    /// Tabs on a side: "Top"/"Bottom" instead of "Left"/"Right".
+    vertical: bool,
+}
+
+impl ChatterinoApp {
+    /// `/appearance/tabVisibility` plus "Hide all tabs".
+    fn tab_visibility(&self) -> Visibility {
+        if self.notebook.tabs_hidden {
+            Visibility::Hidden
+        } else {
+            self.filter_visibility()
+        }
+    }
+
+    /// The setting alone, which picks the `tabVisibilityFilter_`.
+    fn filter_visibility(&self) -> Visibility {
+        match self.settings.get(&keys::TAB_VISIBILITY) {
+            NotebookTabVisibility::LiveOnly => Visibility::LiveOnly,
+            _ => Visibility::All,
+        }
+    }
+
+    /// `Notebook::getVisibleTabCount` and friends: the tabs the filter
+    /// shows (the selected one always). Hidden tabs still count here,
+    /// like in the C++.
+    fn visible_tabs_of(&self, tabs: &[TabInfo]) -> Vec<bool> {
+        let visibility = self.filter_visibility();
+        tabs.iter()
+            .map(|t| nb::is_tab_shown(visibility, t.selected, t.always_show, t.live.live))
+            .collect()
+    }
+
+    fn visible_tabs(&self) -> Vec<bool> {
+        self.visible_tabs_of(&self.tab_infos())
+    }
+
+    /// `selectNextTab` / `selectPreviousTab`, skipping tabs the filter
+    /// hides.
+    pub(super) fn select_neighbor_tab(&mut self, forward: bool) {
+        let passes = self.filter_passes();
+        if let Some(i) = nb::neighbor(&passes, self.selected_tab_index(), forward) {
+            self.select_tab(i);
+        }
+    }
+
+    /// Which tabs the `tabVisibilityFilter_` lets through.
+    pub(super) fn filter_passes(&self) -> Vec<bool> {
+        let visibility = self.filter_visibility();
+        self.tab_infos()
+            .iter()
+            .map(|t| nb::passes_filter(visibility, t.always_show, t.live.live))
+            .collect()
+    }
+
+    /// The "Tab visibility" entries and the `setTabVisibility` hotkey.
+    pub(super) fn set_tab_visibility(&mut self, choice: VisibilityChoice) {
+        let hide = choice == VisibilityChoice::Hidden;
+        self.settings.set(
+            &keys::TAB_VISIBILITY,
+            if choice == VisibilityChoice::LiveOnly {
+                NotebookTabVisibility::LiveOnly
+            } else {
+                NotebookTabVisibility::AllTabs
+            },
+        );
+        // SplitNotebook::setShowTabs: a message when tabs get hidden.
+        if hide && self.settings.get(&keys::INFORM_ON_TAB_VISIBILITY_TOGGLE) {
+            self.notebook.hidden_info = true;
+        }
+        self.notebook.tabs_hidden = hide;
+    }
+
+    /// The `setTabVisibility` hotkey: `on`, `off`, `toggle` (the
+    /// default) or `liveOnly`.
+    pub(super) fn tab_visibility_hotkey(&mut self, arg: Option<&str>) {
+        let choice = match arg.unwrap_or("toggle") {
+            "on" => VisibilityChoice::All,
+            "off" => VisibilityChoice::Hidden,
+            "liveOnly" => VisibilityChoice::LiveOnly,
+            // SplitNotebook::toggleTabVisibility.
+            "toggle" if self.notebook.tabs_hidden => VisibilityChoice::All,
+            "toggle" => VisibilityChoice::Hidden,
+            "toggleLiveOnly" => {
+                tracing::warn!("toggleLiveOnly is no longer a valid argument for setTabVisibility");
+                return;
+            }
+            other => {
+                tracing::warn!(
+                    "Invalid argument for setTabVisibility hotkey: {other}. Use \"on\", \"off\", \"toggle\", or \"liveOnly\"."
+                );
+                return;
+            }
+        };
+        self.set_tab_visibility(choice);
+    }
+
+    fn tab_infos(&self) -> Vec<TabInfo> {
+        self.window()
+            .tabs
+            .iter()
+            .map(|tab| {
+                let names = tab
+                    .splits
+                    .splits()
+                    .into_iter()
+                    .flat_map(split_channel_names);
+                let live = LiveStatus::of(names.filter_map(|name| {
+                    self.state
+                        .channel(&name)
+                        .map(|c| (c.live.status.live, c.live.status.rerun))
+                }));
+                TabInfo {
+                    uid: tab.uid.0,
+                    title: tab.title(),
+                    selected: tab.selected,
+                    highlight: self.tab_highlights.state(tab.uid.0),
+                    live,
+                    highlights_enabled: tab.highlights_enabled,
+                    always_show: tab.always_show,
+                }
+            })
+            .collect()
+    }
+
+    /// The notebook: the tabs on their side of the window, the settings
+    /// and account buttons, the divider line, and the selected tab's
+    /// splits in the rest (`Notebook::performLayout`).
+    pub(super) fn notebook_ui(&mut self, ui: &mut egui::Ui) {
+        let area = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(area, 0.0, ui.visuals().panel_fill);
+        let location = tab_location(self.settings.get(&keys::TAB_DIRECTION));
+        let tabs = self.tab_infos();
+        let visible = self.visible_tabs_of(&tabs);
+        let menu = MenuInfo {
+            close_shortcut: self
+                .hotkeys
+                .display_sequence(Category::Window, "removeTab", None)
+                .to_string(),
+            popup_shortcut: self
+                .hotkeys
+                .display_sequence(Category::Window, "popup", Some(&["window"]))
+                .to_string(),
+            locked: self.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT),
+            top_most: self.settings.get(&keys::WINDOW_TOP_MOST),
+            visibility: self.tab_visibility(),
+            visibility_shortcuts: ["on", "liveOnly", "off"].map(|arg| {
+                self.hotkeys
+                    .display_sequence(Category::Window, "setTabVisibility", Some(&[arg]))
+                    .to_string()
+            }),
+            vertical: location.is_vertical(),
+        };
+        let style = TabStyleInfo {
+            location,
+            show_x: self.settings.get(&keys::SHOW_TAB_CLOSE_BUTTON),
+            show_live: self.settings.get(&keys::SHOW_TAB_LIVE),
+            compact: self.settings.get(&keys::TAB_STYLE) == TabStyle::Compact,
+            focused: ui.input(|i| i.viewport().focused.unwrap_or(true)),
+            font: egui::TextStyle::Body.resolve(ui.style()),
+        };
+        let rename_on_click = !self.settings.get(&keys::DISABLE_TAB_RENAMING_ON_CLICK);
+        let dragging_split = self.dragging_split_here();
+
+        // The shown tabs, measured (`minimumTabWidth`).
+        let shown: Vec<usize> = (0..tabs.len()).filter(|&i| visible[i]).collect();
+        let divider = if style.compact { 1.5 } else { 1.0 };
+        let extra = if style.show_x { 32.0 } else { 16.0 } / divider;
+        let galleys: Vec<_> = shown
+            .iter()
+            .map(|&i| {
+                ui.painter().layout_no_wrap(
+                    tabs[i].title.clone(),
+                    style.font.clone(),
+                    Color32::PLACEHOLDER,
+                )
+            })
+            .collect();
+        let widths: Vec<f32> = galleys
+            .iter()
+            .map(|g| (g.size().x + extra).floor().clamp(TAB_HEIGHT, 150.0))
+            .collect();
+        // The notebook's own buttons: settings, then the account. Only the
+        // main window has them (`Window::addCustomTitlebarButtons`).
+        let main = self.window().main;
+        let show_settings = main && !self.settings.get(&keys::HIDE_PREFERENCES_BUTTON);
+        let show_user = main && !self.settings.get(&keys::HIDE_USER_BUTTON);
+        let mut buttons = Vec::new();
+        if show_user {
+            let label = self
+                .account
+                .as_ref()
+                .map_or("Log in".to_owned(), |a| a.login.clone());
+            let text = ui
+                .painter()
+                .layout_no_wrap(label, style.font.clone(), Color32::PLACEHOLDER);
+            buttons.push((text.size().x + 2.0 * ui.spacing().button_padding.x + 4.0).ceil());
+        }
+        if show_settings {
+            buttons.push(TAB_HEIGHT);
+        }
+        // SplitNotebook's streamer mode icon, shown while streamer mode is
+        // on (`updateStreamerModeIcon`).
+        let show_streamer = main && crate::streamer_mode::is_active(&self.settings);
+        if show_streamer {
+            buttons.push(TAB_HEIGHT);
+        }
+        let layout = nl::layout(&nl::LayoutInput {
+            location,
+            width: area.width(),
+            height: area.height(),
+            tab_widths: &widths,
+            buttons: &buttons,
+            show_tabs: !self.notebook.tabs_hidden,
+            grow_lines: self.settings.get(&keys::GROW_WRAPPED_NOTEBOOK_LINES),
+        });
+        let to_egui = |r: CoreRect| {
+            Rect::from_min_size(pos2(area.left() + r.x, area.top() + r.y), vec2(r.w, r.h))
+        };
+        let page = to_egui(layout.page);
+        let strip = match location {
+            TabLocation::Top => area.with_max_y(page.top()),
+            TabLocation::Bottom => area.with_min_y(page.bottom()),
+            TabLocation::Left => area.with_max_x(page.left()),
+            TabLocation::Right => area.with_min_x(page.right()),
+        };
+        let mut events = Vec::new();
+
+        // The notebook's own menu, for a right click between the tabs
+        // (`Notebook::mousePressEvent`). Registered first so the tabs
+        // on top of it win.
+        let response = ui.interact(strip, ui.scope_id().with("notebook-bg"), Sense::click());
+        response.context_menu(|ui| notebook_menu_ui(ui, &menu, &mut events));
+        // `Notebook::wheelEvent`: the wheel over the tabs switches tabs.
+        if response.contains_pointer() {
+            self.notebook.wheel_delta += ui.input(|i| {
+                i.events
+                    .iter()
+                    .map(|e| match e {
+                        // A mouse wheel notch is a whole step.
+                        egui::Event::MouseWheel { unit, delta, .. } => match unit {
+                            egui::MouseWheelUnit::Point => delta.y,
+                            _ => delta.y * WHEEL_STEP,
+                        },
+                        _ => 0.0,
+                    })
+                    .sum::<f32>()
+            });
+        }
+
+        // The buttons, in the order they were measured.
+        let mut button_rects = layout.buttons.iter().map(|r| to_egui(*r));
+        if show_user && let Some(rect) = button_rects.next() {
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(egui::Layout::centered_and_justified(
+                        egui::Direction::LeftToRight,
+                    )),
+                |ui| self.account_button(ui),
+            );
+        }
+        if show_settings && let Some(rect) = button_rects.next() {
+            let response = ui
+                .put(
+                    rect,
+                    egui::Button::image(egui::include_image!(
+                        "../../../../resources/buttons/settings-darkMode.svg"
+                    ))
+                    .frame(false),
+                )
+                .on_hover_text("Settings");
+            if response.clicked() {
+                events.push(Event::Settings);
+            }
+            response.context_menu(|ui| notebook_menu_ui(ui, &menu, &mut events));
+        }
+        if show_streamer && let Some(rect) = button_rects.next() {
+            let response = ui
+                .put(
+                    rect,
+                    egui::Button::image(egui::include_image!(
+                        "../../../../resources/buttons/streamerModeEnabledDark.svg"
+                    ))
+                    .frame(false),
+                )
+                .on_hover_text("Streamer Mode");
+            if response.clicked() {
+                events.push(Event::StreamerModeSettings);
+            }
+        }
+
+        for ((&i, rect), galley) in shown.iter().zip(&layout.tabs).zip(galleys) {
+            let tab = &tabs[i];
+            let rect = to_egui(*rect);
+            let response = self.tab_ui(ui, tab, rect, galley, &style, &mut events);
+            // mousePressEvent: a press selects the tab.
+            let pressed = response.hovered() && ui.input(|i| i.pointer.primary_pressed());
+            // NotebookTab::dragEnterEvent: dragging a split over a tab
+            // opens it.
+            if pressed || (dragging_split && response.contains_pointer()) {
+                events.push(Event::Select(i));
+            }
+            if response.double_clicked() && rename_on_click {
+                events.push(Event::Rename(tab.uid));
+            }
+            if response.middle_clicked() {
+                events.push(Event::Close(tab.uid));
+            }
+            // NotebookTab::mouseMoveEvent: a dragged tab takes the place of
+            // the tab under the mouse. Only the dragged tab's size of the
+            // target counts (`Notebook::tabAt`), so a small tab over a big
+            // one doesn't swap back and forth.
+            if let Some((dragged, size)) = self.notebook.dragging
+                && dragged != tab.uid
+                && !menu.locked
+                && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| {
+                    Rect::from_min_size(rect.min, rect.size().min(size)).contains(p)
+                })
+            {
+                events.push(Event::Move(dragged, i));
+            }
+            response.context_menu(|ui| {
+                tab_menu_ui(ui, tab, i, &visible, &menu, &mut events);
+            });
+        }
+        if let Some(rect) = layout.add_button
+            && add_button(ui, to_egui(rect), &self.theme.tabs).clicked()
+        {
+            events.push(Event::Add);
+        }
+        // Notebook::paintEvent: the divider lines.
+        for line in &layout.lines {
+            ui.painter()
+                .rect_filled(to_egui(*line), 0.0, rgba(self.theme.tabs.divider_line));
+        }
+        if !ui.input(|i| i.pointer.primary_down()) {
+            self.notebook.dragging = None;
+            self.notebook.pressed_x = None;
+        }
+
+        // Notebook::scrollTabs: one tab per wheel notch.
+        if self.notebook.wheel_delta.abs() >= WHEEL_STEP {
+            let up = self.notebook.wheel_delta > 0.0;
+            self.notebook.wheel_delta = 0.0;
+            self.select_neighbor_tab(!up);
+        }
+
+        for event in events {
+            self.tab_event(event);
+        }
+
+        ui.scope_builder(egui::UiBuilder::new().max_rect(page), |ui| {
+            self.split_container(ui);
+        });
+    }
+
+    /// One `NotebookTab`, drawn like `NotebookTab::paintEvent`.
+    fn tab_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        tab: &TabInfo,
+        rect: Rect,
+        galley: std::sync::Arc<egui::Galley>,
+        style: &TabStyleInfo,
+        events: &mut Vec<Event>,
+    ) -> egui::Response {
+        let theme = &self.theme.tabs;
+        let location = style.location;
+        let colors = if tab.selected {
+            theme.selected
+        } else {
+            match tab.highlight {
+                HighlightState::Highlighted => theme.highlighted,
+                HighlightState::NewMessage => theme.new_message,
+                HighlightState::None => theme.regular,
+            }
+        };
+        let text_color = rgba(colors.text);
+        let divider: f32 = if style.compact { 1.5 } else { 1.0 };
+        let response = ui.interact(
+            rect,
+            ui.scope_id().with(("notebook-tab", tab.uid)),
+            Sense::click_and_drag(),
+        );
+        let hovered = response.contains_pointer();
+
+        // getXRect.
+        let x_size: f32 = 16.0;
+        let reducer = if style.compact { 4.0 } else { 0.0 };
+        let center_adjustment = if location == TabLocation::Top {
+            (x_size / 3.0).floor()
+        } else {
+            (x_size / 2.0).floor()
+        };
+        let mut x_rect = Rect::from_min_size(
+            pos2(
+                rect.right() - 1.0 - (20.0 - reducer),
+                rect.top() + ((rect.height() - 1.0) / 2.0).floor() - center_adjustment,
+            ),
+            vec2(x_size, x_size),
+        );
+        if tab.selected {
+            x_rect = translate_for(x_rect, location, 1.0);
+        }
+        let draw_x = style.show_x && (hovered || tab.selected);
+        let pointer = ui.input(|i| i.pointer.interact_pos());
+        let over_x = draw_x && pointer.is_some_and(|p| x_rect.contains(p));
+
+        // mousePressEvent: a press selects the tab and starts a drag.
+        if response.hovered() && ui.input(|i| i.pointer.primary_pressed()) {
+            self.notebook.pressed_x = over_x.then_some(tab.uid);
+        }
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            self.notebook.dragging = Some((tab.uid, rect.size()));
+        }
+        // mouseReleaseEvent: pressing and releasing on the X asks to close
+        // the tab.
+        if ui.input(|i| i.pointer.primary_released())
+            && self.notebook.pressed_x == Some(tab.uid)
+            && over_x
+        {
+            events.push(Event::Close(tab.uid));
+        }
+
+        let painter = ui.painter_at(rect);
+        // The unselected tab sits back from the page by a pixel.
+        let offset = if tab.selected { 0.0 } else { 1.0 };
+        let bg_rect = match location {
+            TabLocation::Top => rect.with_min_y(rect.top() + offset),
+            TabLocation::Left => rect.with_min_x(rect.left() + offset),
+            TabLocation::Right => rect.with_max_x(rect.right() - offset),
+            TabLocation::Bottom => rect.with_max_y(rect.bottom() - offset),
+        };
+        painter.rect_filled(
+            bg_rect,
+            0.0,
+            rgba(if style.focused {
+                colors.backgrounds.regular
+            } else {
+                colors.backgrounds.unfocused
+            }),
+        );
+        let line = if hovered {
+            colors.line.hover
+        } else if style.focused {
+            colors.line.regular
+        } else {
+            colors.line.unfocused
+        };
+        let t = if tab.selected { 2.0 } else { 1.0 };
+        let line_rect = match location {
+            TabLocation::Top => bg_rect.with_max_y(bg_rect.top() + t),
+            TabLocation::Left => bg_rect.with_max_x(bg_rect.left() + t),
+            TabLocation::Right => bg_rect.with_min_x(bg_rect.right() - t),
+            TabLocation::Bottom => bg_rect.with_min_y(bg_rect.bottom() - t),
+        };
+        painter.rect_filled(line_rect, 0.0, rgba(line));
+
+        // The live indicator: live wins over rerun.
+        if style.show_live && (tab.live.live || tab.live.rerun) {
+            let color = if tab.live.live {
+                theme.live_indicator
+            } else {
+                theme.rerun_indicator
+            };
+            let dot = translate_for(
+                Rect::from_min_size(pos2(rect.right() - 7.0, rect.top() + 4.0), vec2(4.0, 4.0)),
+                location,
+                if tab.selected { 0.0 } else { -1.0 },
+            );
+            painter.circle_filled(dot.center(), 2.0, rgba(color));
+        }
+
+        // The title: centered, or left-aligned and cut when too long.
+        let text_offset = (4.0 / divider).floor();
+        let mut text_rect = translate_for(
+            Rect::from_min_max(
+                pos2(rect.left() + text_offset, rect.top()),
+                pos2(rect.right() - text_offset, rect.top() + TAB_HEIGHT),
+            ),
+            location,
+            if tab.selected { -1.0 } else { -2.0 },
+        );
+        if draw_x {
+            text_rect.max.x -= TAB_HEIGHT / 2.0;
+        }
+        let x = if galley.size().x > text_rect.width() {
+            text_rect.left()
+        } else {
+            text_rect.center().x - galley.size().x / 2.0
+        };
+        let y = text_rect.center().y - galley.size().y / 2.0;
+        painter
+            .with_clip_rect(text_rect.intersect(rect))
+            .galley(pos2(x, y), galley, text_color);
+
+        if draw_x {
+            if over_x {
+                let shade = Color32::from_black_alpha(64);
+                painter.rect_filled(x_rect, 0.0, shade);
+                if self.notebook.pressed_x == Some(tab.uid)
+                    && ui.input(|i| i.pointer.primary_down())
+                {
+                    painter.rect_filled(x_rect, 0.0, shade);
+                }
+            }
+            let a = 4.0;
+            let stroke = Stroke::new(1.0, text_color);
+            painter.line_segment(
+                [
+                    x_rect.left_top() + vec2(a, a),
+                    x_rect.right_bottom() - vec2(a, a),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    x_rect.right_top() + vec2(-a, a),
+                    x_rect.left_bottom() + vec2(a, -a),
+                ],
+                stroke,
+            );
+        }
+        response
+    }
+
+    fn tab_event(&mut self, event: Event) {
+        match event {
+            Event::Select(i) => self.select_tab(i),
+            Event::Rename(uid) => {
+                if let Some(tab) = self.tab_by_uid(uid) {
+                    self.notebook.rename = Some(Rename {
+                        tab: uid,
+                        text: tab.custom_title.clone().unwrap_or_default(),
+                        placeholder: tab.splits.title(),
+                        focus: true,
+                    });
+                }
+            }
+            Event::Close(uid) => {
+                self.notebook.confirm = Some(Confirm {
+                    title: "Remove this tab".to_owned(),
+                    text: "Are you sure that you want to remove this tab?".to_owned(),
+                    close: Close::One(uid),
+                });
+            }
+            Event::CloseNow(uid) => {
+                if let Some(i) = self.tab_index_of(uid) {
+                    self.close_tab(i);
+                }
+            }
+            Event::CloseMany(uid, scope) => {
+                let vertical = tab_location(self.settings.get(&keys::TAB_DIRECTION)).is_vertical();
+                let (title, text) = scope.texts(vertical);
+                self.notebook.confirm = Some(Confirm {
+                    title,
+                    text,
+                    close: Close::Many(uid, scope),
+                });
+            }
+            Event::Duplicate(uid) => self.duplicate_tab(uid),
+            Event::Popup(uid) => self.popup_tab(uid),
+            Event::Highlights(uid, on) => {
+                if let Some(tab) = self.tab_by_uid_mut(uid) {
+                    tab.highlights_enabled = on;
+                }
+            }
+            Event::AlwaysShow(uid, on) => {
+                if let Some(tab) = self.tab_by_uid_mut(uid) {
+                    tab.always_show = on;
+                }
+            }
+            Event::Visibility(choice) => self.set_tab_visibility(choice),
+            Event::Lock(on) => self.settings.set(&keys::LOCK_NOTEBOOK_LAYOUT, on),
+            Event::TopMost(on) => self.settings.set(&keys::WINDOW_TOP_MOST, on),
+            Event::Sort => {
+                // The menu entry is disabled while the layout is locked.
+                if !self.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
+                    nb::sort_alphabetically(&mut self.window_mut().tabs);
+                }
+            }
+            Event::Move(uid, to) => {
+                if let Some(from) = self.tab_index_of(uid) {
+                    self.rearrange_tab(from, to);
+                }
+            }
+            Event::Add => self.new_tab(),
+            Event::Settings => self.open_settings(Preference::None),
+            Event::StreamerModeSettings => self.open_settings(Preference::StreamerMode),
+        }
+    }
+
+    fn tab_by_uid(&self, uid: u64) -> Option<&Tab> {
+        self.window().tabs.iter().find(|t| t.uid.0 == uid)
+    }
+
+    fn tab_by_uid_mut(&mut self, uid: u64) -> Option<&mut Tab> {
+        self.window_mut().tabs.iter_mut().find(|t| t.uid.0 == uid)
+    }
+
+    /// `Notebook::rearrangePage`: does nothing while the layout is locked.
+    fn rearrange_tab(&mut self, from: usize, to: usize) {
+        if self.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
+            return;
+        }
+        nb::move_item(&mut self.window_mut().tabs, from, to);
+    }
+
+    /// `Notebook::duplicatePage`: a copy right after the tab, not
+    /// selected, with the same highlight state.
+    fn duplicate_tab(&mut self, uid: u64) {
+        let Some(index) = self.tab_index_of(uid) else {
+            return;
+        };
+        let original = self.window().tabs[index].clone();
+        let copy = nb::duplicate(&original, &mut self.ids);
+        let new_uid = copy.uid.0;
+        self.window_mut().tabs.insert(index + 1, copy);
+        self.tab_highlights.copy_tab(uid, new_uid);
+        self.sync_channels();
+    }
+
+    /// `Notebook::removePage`: picks the tab to select first, like a web
+    /// browser (the next visible tab, else the previous one).
+    pub(super) fn close_tab(&mut self, index: usize) {
+        if index >= self.window().tabs.len() {
+            return;
+        }
+        let visible = self.visible_tabs();
+        let was_selected = self.window().tabs[index].selected;
+        let next = nb::selection_after_remove(&visible, index);
+        let uid = self.window_mut().tabs.remove(index).uid.0;
+        self.tab_history.remove_page(uid);
+        let window = self.window_mut();
+        // The Rust layout always keeps one tab.
+        if window.tabs.is_empty() {
+            window.tabs.push(Tab::new(SplitTree::default()));
+        }
+        if was_selected {
+            let next = next.unwrap_or(0);
+            for (i, tab) in window.tabs.iter_mut().enumerate() {
+                tab.selected = i == next;
+            }
+            self.focused = window.tabs[next].splits.splits().first().map(|s| s.id);
+        }
+        self.sync_channels();
+    }
+
+    /// "Close Multiple Tabs".
+    fn close_tabs(&mut self, uid: u64, scope: CloseScope) {
+        let Some(index) = self.tab_index_of(uid) else {
+            return;
+        };
+        let visible = self.visible_tabs();
+        // Highest index first, so the others keep their places.
+        for i in nb::tabs_to_close(&visible, index, scope) {
+            self.close_tab(i);
+        }
+    }
+
+    /// The `moveTab` hotkey.
+    pub(super) fn move_selected_tab(&mut self, arg: Option<&str>) {
+        let Some(arg) = arg else {
+            tracing::warn!(
+                "moveTab shortcut called without arguments. Takes only one argument: new index (number, \"next\" or \"previous\")"
+            );
+            return;
+        };
+        let selected = self.selected_tab_index();
+        match nb::move_target(selected, self.window().tabs.len(), arg) {
+            Ok(Some(to)) => self.rearrange_tab(selected, to),
+            Ok(None) => {}
+            Err(err) => tracing::warn!("{err}"),
+        }
+    }
+
+    /// The `removeTab` hotkey: closes the selected tab without asking.
+    pub(super) fn remove_selected_tab(&mut self) {
+        self.close_tab(self.selected_tab_index());
+    }
+
+    /// The rename or close dialog is open: like Qt's modal dialogs, it
+    /// keeps hotkeys from the window.
+    pub(super) fn notebook_modal_open(&self) -> bool {
+        self.notebook.rename.is_some()
+            || self.notebook.confirm.is_some()
+            || self.notebook.hidden_info
+    }
+
+    /// The rename and close-confirmation dialogs.
+    pub(super) fn notebook_dialogs_ui(&mut self, ctx: &egui::Context) {
+        if self.notebook.hidden_info {
+            self.hidden_tabs_info_ui(ctx);
+        }
+        if let Some(rename) = &mut self.notebook.rename {
+            let mut done = None;
+            let modal = egui::Modal::new(egui::Id::unique("rename-tab")).show(ctx, |ui| {
+                ui.set_min_width(250.0);
+                ui.heading("Rename Tab");
+                ui.label("Name:");
+                let edit = egui::TextEdit::singleline(&mut rename.text)
+                    .hint_text(rename.placeholder.as_str())
+                    .desired_width(250.0);
+                let mut output = edit.show(ui);
+                if rename.focus {
+                    rename.focus = false;
+                    output.response.request_focus();
+                    // `selectAll`.
+                    let all = egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(rename.text.chars().count()),
+                    );
+                    output.state.cursor.set_char_range(Some(all));
+                    output.state.store(ui.ctx(), output.response.id);
+                }
+                let enter =
+                    output.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("OK").clicked() || enter {
+                        done = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        done = Some(false);
+                    }
+                });
+            });
+            if modal.should_close() && done.is_none() {
+                done = Some(false);
+            }
+            if let Some(accepted) = done {
+                let rename = self.notebook.rename.take().expect("open above");
+                if accepted && let Some(tab) = self.tab_by_uid_mut(rename.tab) {
+                    tab.custom_title = nb::renamed_title(&rename.text);
+                }
+            }
+        }
+
+        if let Some(confirm) = &self.notebook.confirm {
+            let mut done = None;
+            let modal = egui::Modal::new(egui::Id::unique("close-tabs")).show(ctx, |ui| {
+                ui.heading(confirm.title.as_str());
+                ui.label(confirm.text.as_str());
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    // Yes is the default button.
+                    if ui.button("Yes").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        done = Some(true);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        done = Some(false);
+                    }
+                });
+            });
+            if modal.should_close() && done.is_none() {
+                done = Some(false);
+            }
+            if let Some(yes) = done {
+                let confirm = self.notebook.confirm.take().expect("open above");
+                if yes {
+                    match confirm.close {
+                        Close::One(uid) => {
+                            if let Some(i) = self.tab_index_of(uid) {
+                                self.close_tab(i);
+                            }
+                        }
+                        Close::Many(uid, scope) => self.close_tabs(uid, scope),
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl ChatterinoApp {
+    /// `SplitNotebook::showTabVisibilityInfoPopup`.
+    fn hidden_tabs_info_ui(&mut self, ctx: &egui::Context) {
+        let mut sequence = String::new();
+        for args in [&[][..], &["toggle"], &["on"]] {
+            sequence = self
+                .hotkeys
+                .display_sequence(Category::Window, "setTabVisibility", Some(args))
+                .to_string();
+            if !sequence.is_empty() {
+                break;
+            }
+        }
+        let hotkey_info = if sequence.is_empty() {
+            "(currently unbound)".to_owned()
+        } else {
+            format!("({sequence})")
+        };
+        let mut done = None;
+        let modal = egui::Modal::new(egui::Id::unique("hidden-tabs")).show(ctx, |ui| {
+            ui.set_max_width(360.0);
+            ui.heading("Chatterino - hidden tabs");
+            ui.label("You've just hidden your tabs.");
+            ui.label(format!(
+                "You can toggle tabs by using the keyboard shortcut {hotkey_info} or right-clicking the tab area and selecting \"Toggle visibility of tabs\"."
+            ));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                // Ok is the default button.
+                if ui.button("OK").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    done = Some(false);
+                }
+                if ui.button("Don't show again").clicked() {
+                    done = Some(true);
+                }
+            });
+        });
+        if modal.should_close() && done.is_none() {
+            done = Some(false);
+        }
+        if let Some(dont_show) = done {
+            self.notebook.hidden_info = false;
+            if dont_show {
+                self.settings
+                    .set(&keys::INFORM_ON_TAB_VISIBILITY_TOGGLE, false);
+            }
+        }
+    }
+}
+
+struct TabStyleInfo {
+    location: TabLocation,
+    show_x: bool,
+    show_live: bool,
+    compact: bool,
+    focused: bool,
+    font: egui::FontId,
+}
+
+/// The tab's right-click menu (`NotebookTab::NotebookTab`).
+fn tab_menu_ui(
+    ui: &mut egui::Ui,
+    tab: &TabInfo,
+    index: usize,
+    visible: &[bool],
+    menu: &MenuInfo,
+    events: &mut Vec<Event>,
+) {
+    if ui.button("Rename Tab…").clicked() {
+        events.push(Event::Rename(tab.uid));
+        ui.close();
+    }
+    if ui
+        .add(egui::Button::new("Close Tab").shortcut_text(menu.close_shortcut.as_str()))
+        .clicked()
+    {
+        events.push(Event::CloseNow(tab.uid));
+        ui.close();
+    }
+    let many = visible.iter().filter(|v| **v).count() > 1;
+    ui.add_enabled_ui(many, |ui| {
+        ui.menu_button("Close Multiple Tabs", |ui| {
+            for scope in [
+                CloseScope::AllVisible,
+                CloseScope::Before,
+                CloseScope::After,
+                CloseScope::Others,
+            ] {
+                let (label, _) = scope.texts(menu.vertical);
+                let enabled = nb::close_scope_enabled(visible, index, scope);
+                if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                    events.push(Event::CloseMany(tab.uid, scope));
+                    ui.close();
+                }
+            }
+        });
+    });
+    if ui
+        .add(egui::Button::new("Popup Tab").shortcut_text(menu.popup_shortcut.as_str()))
+        .clicked()
+    {
+        events.push(Event::Popup(tab.uid));
+        ui.close();
+    }
+    if ui.button("Duplicate Tab").clicked() {
+        events.push(Event::Duplicate(tab.uid));
+        ui.close();
+    }
+    let mut highlights = tab.highlights_enabled;
+    if ui
+        .checkbox(&mut highlights, "Mark Tab as Unread on New Messages")
+        .clicked()
+    {
+        events.push(Event::Highlights(tab.uid, highlights));
+        ui.close();
+    }
+    let mut always_show = tab.always_show;
+    if ui
+        .checkbox(&mut always_show, "Show tab while offline")
+        .on_hover_text("Show the tab while offline even if \"Only show live tabs\" is selected")
+        .clicked()
+    {
+        events.push(Event::AlwaysShow(tab.uid, always_show));
+        ui.close();
+    }
+    ui.separator();
+    notebook_menu_ui(ui, menu, events);
+}
+
+/// `SplitNotebook::addNotebookActionsToMenu`.
+fn notebook_menu_ui(ui: &mut egui::Ui, menu: &MenuInfo, events: &mut Vec<Event>) {
+    let mut locked = menu.locked;
+    if ui.checkbox(&mut locked, "Lock Tab Layout").clicked() {
+        events.push(Event::Lock(locked));
+        ui.close();
+    }
+    let mut top_most = menu.top_most;
+    if ui.checkbox(&mut top_most, "Top most window").clicked() {
+        events.push(Event::TopMost(top_most));
+        ui.close();
+    }
+    if ui
+        .add_enabled(!menu.locked, egui::Button::new("Sort Tabs Alphabetically"))
+        .clicked()
+    {
+        events.push(Event::Sort);
+        ui.close();
+    }
+    ui.menu_button("Tab visibility", |ui| {
+        let entries = [
+            ("Show all tabs", VisibilityChoice::All, Visibility::All),
+            (
+                "Only show live tabs",
+                VisibilityChoice::LiveOnly,
+                Visibility::LiveOnly,
+            ),
+            (
+                "Hide all tabs",
+                VisibilityChoice::Hidden,
+                Visibility::Hidden,
+            ),
+        ];
+        for ((label, choice, state), shortcut) in
+            entries.into_iter().zip(&menu.visibility_shortcuts)
+        {
+            let mut on = menu.visibility == state;
+            let response = ui.checkbox(&mut on, label);
+            let response = if shortcut.is_empty() {
+                response
+            } else {
+                response.on_hover_text(shortcut.as_str())
+            };
+            if response.clicked() {
+                events.push(Event::Visibility(choice));
+                ui.close();
+            }
+        }
+    });
+}
+
+fn tab_location(location: NotebookTabLocation) -> TabLocation {
+    match location {
+        NotebookTabLocation::Top => TabLocation::Top,
+        NotebookTabLocation::Left => TabLocation::Left,
+        NotebookTabLocation::Right => TabLocation::Right,
+        NotebookTabLocation::Bottom => TabLocation::Bottom,
+    }
+}
+
+/// `translateRectForLocation`: moves a rect toward the page side by
+/// `amount` (negative moves it away).
+fn translate_for(rect: Rect, location: TabLocation, amount: f32) -> Rect {
+    rect.translate(match location {
+        TabLocation::Top => vec2(0.0, -amount),
+        TabLocation::Left => vec2(-amount, 0.0),
+        TabLocation::Right => vec2(amount, 0.0),
+        TabLocation::Bottom => vec2(0.0, amount),
+    })
+}
+
+/// The notebook's "+" button (`NotebookButton::Plus`).
+fn add_button(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    tabs: &chatterino_core::theme::Tabs,
+) -> egui::Response {
+    let response = ui.interact(rect, ui.scope_id().with("notebook-add"), Sense::click());
+    let painter = ui.painter_at(rect);
+    let color = rgba(tabs.regular.text);
+    if response.hovered() {
+        painter.rect_filled(rect, 0.0, color.gamma_multiply(0.15));
+    }
+    let c = rect.center();
+    let a = 6.0;
+    let stroke = Stroke::new(1.0, color);
+    painter.line_segment([pos2(c.x - a, c.y), pos2(c.x + a, c.y)], stroke);
+    painter.line_segment([pos2(c.x, c.y - a), pos2(c.x, c.y + a)], stroke);
+    response.on_hover_text("Add new tab")
+}

@@ -8,6 +8,7 @@ use eframe::egui::{self, Align2, vec2};
 pub enum Choice {
     Switch { tab: u64, split: Option<SplitId> },
     NewTab(String),
+    NewPopup(String),
 }
 
 #[derive(Default)]
@@ -108,14 +109,16 @@ impl QuickSwitcher {
         Some(match item {
             Item::Switch { tab, split } => Choice::Switch { tab, split },
             Item::NewTab(name) => Choice::NewTab(name),
+            Item::NewPopup(name) => Choice::NewPopup(name),
         })
     }
 }
 
-/// `SwitchSplitItem::paint` / `NewTabItem`: the channel and its tab's title.
+/// `SwitchSplitItem::paint` / `NewTabItem` / `NewPopupItem`: the channel and its tab's title.
 fn label(item: &Item, tabs: &[TabEntry]) -> String {
     match item {
         Item::NewTab(name) => Item::new_tab_text(name),
+        Item::NewPopup(name) => Item::new_popup_text(name),
         Item::Switch { tab, split } => {
             let Some(entry) = tabs.iter().find(|t| t.uid == *tab) else {
                 return String::new();

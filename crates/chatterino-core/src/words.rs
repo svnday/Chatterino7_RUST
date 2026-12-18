@@ -44,11 +44,18 @@ pub enum Word {
     Cheer(Box<crate::cheers::Cheer>),
     /// `LinebreakElement`.
     LineBreak,
+    /// `#name` in a message's own text (`start..end`, including the `#`),
+    /// linked to that channel (Technorino's `channelLinks`,
+    /// `Link::JumpToOrCreateChannel`). See [`Word::channel_link`].
+    ChannelLink { start: u32, end: u32 },
     /// `#channel` (`MessageElementFlag::ChannelName`), shown only where
     /// messages from several channels meet, like `/automod`.
     ChannelName(Box<str>),
     /// A `TimestampElement` inside the message.
     Timestamp(chrono::DateTime<chrono::Local>),
+    /// Plain words in Technorino's markdown styles ([`crate::markdown`]),
+    /// markers left out: a range of the message text.
+    Styled { start: u32, end: u32, style: u8 },
 }
 
 impl Word {
@@ -61,15 +68,29 @@ impl Word {
     /// [`Word::Span`] can hold several words.
     pub fn plain<'a>(&'a self, text: &'a str) -> Option<&'a str> {
         match self {
-            Word::Span { start, end } => text.get(*start as usize..*end as usize),
+            Word::Span { start, end } | Word::Styled { start, end, .. } => {
+                text.get(*start as usize..*end as usize)
+            }
             Word::Text(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// The text (`#name`) and lowercase channel name of a
+    /// [`Word::ChannelLink`].
+    pub fn channel_link<'a>(&self, text: &'a str) -> Option<(&'a str, String)> {
+        match self {
+            Word::ChannelLink { start, end } => {
+                let word = text.get(*start as usize..*end as usize)?;
+                Some((word, word.get(1..)?.to_lowercase()))
+            }
             _ => None,
         }
     }
 
     /// The single words of a plain text word.
     pub fn plain_words<'a>(&'a self, text: &'a str) -> impl Iterator<Item = &'a str> {
-        let span = matches!(self, Word::Span { .. });
+        let span = matches!(self, Word::Span { .. } | Word::Styled { .. });
         let plain = self.plain(text).unwrap_or_default();
         let (one, many) = if span {
             (None, Some(plain.split(' ')))
@@ -161,6 +182,10 @@ impl FromIterator<Arc<Emote>> for Layers {
 pub enum WordAction {
     AutoModAllow(String),
     AutoModDeny(String),
+    /// `Link::CopyToClipboard`: drawn as a link; copies the value.
+    CopyToClipboard(String),
+    /// `Link::Url` on plain text: drawn as a link; opens the URL.
+    Url(String),
 }
 
 /// FrankerFaceZ, BetterTTV and 7TV emotes of one scope (a channel, or
@@ -209,6 +234,31 @@ pub struct MentionCtx<'a> {
     pub chatters: &'a crate::completion::ChatterSet,
     /// `findAllUsernames`: also match names without an `@`.
     pub find_all: bool,
+    /// `channelLinks` (Technorino): `#name` becomes a channel link.
+    pub channel_links: bool,
+    /// `markdownParsing` (Technorino): bold, italic, strikethrough, code.
+    pub markdown: bool,
+}
+
+/// `Channel::isValidChannelName`: `^[0-9a-z][0-9a-z_]{0,24}$`, any case.
+pub fn is_valid_channel_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && name.len() <= 25
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// A [`Word::ChannelLink`] for `word` (a slice of `base`), if it is
+/// `#` followed by a valid channel name (`addWordFromUserMessage`).
+fn channel_link_word(base: &str, word: &str) -> Option<Word> {
+    let name = word.strip_prefix('#')?;
+    if !is_valid_channel_name(name) {
+        return None;
+    }
+    match span(base, word)? {
+        Word::Span { start, end } => Some(Word::ChannelLink { start, end }),
+        _ => None,
+    }
 }
 
 /// The `(\w+)[.,!?;:]*?$` of `mentionRegex`: the name and what follows it.
@@ -326,6 +376,9 @@ pub fn split_with(
     if let Some(begin) = word_begin {
         push_text(&mut words, begin, chars.len());
     }
+    if mentions.is_some_and(|m| m.markdown) {
+        words = crate::markdown::apply(text, words);
+    }
     merge_spans(text, words)
 }
 
@@ -347,6 +400,22 @@ pub(crate) fn merge_spans(text: &str, words: Vec<Word>) -> Vec<Word> {
             *end = *next_end;
             continue;
         }
+        // Styled words with the same style join the same way.
+        if let (
+            Some(Word::Styled { end, style, .. }),
+            Word::Styled {
+                start,
+                end: next_end,
+                style: next_style,
+            },
+        ) = (out.last_mut(), &word)
+            && style == next_style
+            && *start == *end + 1
+            && text.as_bytes().get(*end as usize) == Some(&b' ')
+        {
+            *end = *next_end;
+            continue;
+        }
         out.push(word);
     }
     out
@@ -361,7 +430,13 @@ fn add_text_with_emoji(
     scope: &Scope<'_>,
     mentions: Option<&MentionCtx<'_>>,
 ) {
-    for piece in crate::emoji::emojis().parse(word) {
+    let emojis = crate::emoji::emojis();
+    // Most words can't hold an emoji and stay whole.
+    if !word.is_empty() && !emojis.may_contain_emoji(word) {
+        add_text_or_emote(words, base, word, scope, mentions);
+        return;
+    }
+    for piece in emojis.parse(word) {
         match piece {
             crate::emoji::Piece::Text(text) => {
                 add_text_or_emote(words, base, text, scope, mentions)
@@ -391,8 +466,16 @@ fn add_text_or_emote(
     let found = crate::personal_emotes::find(scope.personal, word)
         .or_else(|| find_emote(word, scope.channel, scope.global));
     let Some(emote) = found else {
-        // Links win over mentions, as in `addWordFromUserMessage`.
-        let word_is_link = Link::from_word(word).is_some();
+        // Links win over mentions, then channel links, as in
+        // `addWordFromUserMessage`.
+        let word_is_link = crate::links::parse(word).is_some();
+        if !word_is_link
+            && mentions.is_some_and(|ctx| ctx.channel_links)
+            && let Some(link) = channel_link_word(base, word)
+        {
+            words.push(link);
+            return;
+        }
         if word_is_link || !mentions.is_some_and(|ctx| mention_words(base, word, ctx, words)) {
             words.push(span_or_link(base, word));
         }
@@ -421,11 +504,17 @@ pub fn text_or_link(word: &str) -> Word {
 
 /// A link if `word` (a slice of `base`) has one, else a span of `base`.
 pub fn span_or_link(base: &str, word: &str) -> Word {
-    match (Link::from_word(word), span(base, word)) {
-        (Some(_), Some(Word::Span { start, end })) => Word::LinkSpan { start, end },
-        (Some(link), _) => Word::Link(Box::new(link)),
-        (None, Some(span)) => span,
-        (None, None) => Word::text(word),
+    match span(base, word) {
+        // A span only needs to know whether there's a link; the link
+        // itself is built when it's used.
+        Some(Word::Span { start, end }) if crate::links::parse(word).is_some() => {
+            Word::LinkSpan { start, end }
+        }
+        Some(span) => span,
+        None => match Link::from_word(word) {
+            Some(link) => Word::Link(Box::new(link)),
+            None => Word::text(word),
+        },
     }
 }
 
@@ -618,6 +707,33 @@ mod tests {
     }
 
     #[test]
+    fn channel_links_need_the_setting_and_a_valid_name() {
+        let sets = EmoteSets::default();
+        let colors = std::collections::HashMap::new();
+        let chatters = crate::completion::ChatterSet::default();
+        let text = "go #xQc #a_b, # #_x #ab-c #forsen.tv done";
+        let links = |channel_links| {
+            let ctx = MentionCtx {
+                colors: &colors,
+                chatters: &chatters,
+                find_all: true,
+                channel_links,
+                markdown: false,
+            };
+            split_with(text, &[], &[], &sets, &sets, Some(&ctx), None)
+                .iter()
+                .filter_map(|w| w.channel_link(text))
+                .collect::<Vec<_>>()
+        };
+        assert!(links(false).is_empty());
+        // `#a_b,` keeps its comma, so it is not a valid name; a link wins.
+        assert_eq!(links(true), [("#xQc", "xqc".to_owned())]);
+        assert!(is_valid_channel_name("a_b"));
+        assert!(!is_valid_channel_name("_ab"));
+        assert!(!is_valid_channel_name(&"a".repeat(26)));
+    }
+
+    #[test]
     fn mentions_use_the_user_color() {
         use std::collections::HashMap;
         let none = Arc::new(EmoteMap::new());
@@ -630,9 +746,11 @@ mod tests {
         let mut chatters = crate::completion::ChatterSet::default();
         chatters.add_recent_chatter("Alice");
         let ctx = |find_all| MentionCtx {
+            markdown: false,
             colors: &colors,
             chatters: &chatters,
             find_all,
+            channel_links: false,
         };
         let words = split_with(
             "hi @Bob, @nobody! x",

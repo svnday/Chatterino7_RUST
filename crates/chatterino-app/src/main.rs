@@ -124,7 +124,7 @@ fn main() -> eframe::Result {
 }
 
 /// The window and taskbar icon, `resources/icon.png`.
-fn window_icon() -> std::sync::Arc<eframe::egui::IconData> {
+pub(crate) fn window_icon() -> std::sync::Arc<eframe::egui::IconData> {
     let png = include_bytes!("../../../resources/icon.png");
     let icon = image::load_from_memory_with_format(png, image::ImageFormat::Png)
         .map(|i| i.into_rgba8())

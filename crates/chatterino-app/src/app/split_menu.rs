@@ -196,8 +196,7 @@ impl ChatterinoApp {
             }),
             mention_tab_highlights: self.settings.get(&keys::HIGHLIGHT_MENTIONS),
             logged_in: self.account.is_some(),
-            // The emote reload lands with the Technorino extras.
-            can_reload_emotes: false,
+            can_reload_emotes: true,
             multi_children: children,
             multi_active: active,
         };
@@ -217,9 +216,11 @@ impl ChatterinoApp {
         match action {
             MenuAction::ChangeChannel => self.open_channel_dialog(id, "Change channel", false),
             MenuAction::Close => self.close_split(id),
+            MenuAction::Popup => self.popup_split(id),
             MenuAction::Search => self.show_search(Some(id)),
             MenuAction::SetFilters => {
                 self.select_filters = Some((id, split.filters.clone()));
+                self.dialogs_window = self.window().uid.0;
             }
             MenuAction::SetContext(index) => {
                 self.change_multichannel_context(id, Some(&index.to_string()));
@@ -255,8 +256,13 @@ impl ChatterinoApp {
             }
             MenuAction::FollowedChannels => self.followed_channels.show_window(),
             MenuAction::Reconnect => self.reconnect(),
-            // Waits for the shared emote reload (see `split_menu_entries`).
-            MenuAction::ReloadChannelEmotes => {}
+            // SplitHeader::reloadChannelEmotes
+            MenuAction::ReloadChannelEmotes => {
+                if let Some(name) = &twitch_name {
+                    self.emotes
+                        .reload_channel_emotes(name, std::time::Instant::now());
+                }
+            }
             MenuAction::ExplainMoving => {
                 self.tutorial = Some(Tutorial::new(
                     "Moving",
@@ -312,10 +318,13 @@ impl ChatterinoApp {
     /// other than its input has the keyboard.
     pub(super) fn hotkey_split(&self, ctx: &egui::Context) -> Option<SplitId> {
         let id = self.focused?;
-        if !self.splits_have_keyboard || self.settings_dialog.is_open() {
+        if !self.splits_have_keyboard
+            || self.settings_dialog.is_open()
+            || self.notebook_modal_open()
+        {
             return None;
         }
-        let tab = &self.main_window().tabs[self.selected_tab_index()];
+        let tab = &self.window().tabs[self.selected_tab_index()];
         if !tab.splits.splits().iter().any(|s| s.id == id) {
             return None;
         }
