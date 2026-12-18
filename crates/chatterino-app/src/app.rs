@@ -3137,6 +3137,15 @@ impl eframe::App for ChatterinoApp {
             .poll(&mut self.state, &moderation_options(&self.settings));
         self.trigger_highlights();
         self.send_live_notifications();
+        // GIFTimer: animations stop with `animateEmotes` off, and with
+        // `animationsWhenFocused` while no window of ours is active.
+        let focused = self
+            .ctx
+            .input(|i| i.focused || i.raw.viewports.values().any(|v| v.focused == Some(true)));
+        self.images.set_playing(
+            self.settings.get(&keys::ANIMATE_EMOTES)
+                && (focused || !self.settings.get(&keys::ANIMATIONS_WHEN_FOCUSED)),
+        );
         self.images.poll();
         let title = window_title(self.account.as_ref().map(|a| a.login.as_str()));
         if title != self.title {

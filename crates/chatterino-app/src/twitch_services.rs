@@ -353,6 +353,8 @@ impl TwitchServices {
             self.load_blocks();
             // The emotes and whisper users belong to the account.
             let _ = self.tx.send(Update::AccountChanged);
+            // Applied by `poll`, which may have run already this frame.
+            self.ctx.request_repaint();
             self.followers_requested.clear();
             self.load_own_emotes();
             self.seventv_me = None;
@@ -637,6 +639,12 @@ impl TwitchServices {
         // A reopened channel loads these again.
         self.cheers_requested.remove(room_id);
         self.followers_requested.remove(room_id);
+        // `poll` only keeps its one-second timer going while something
+        // waits for it.
+        self.ctx.request_repaint_after(
+            self.next_immediate
+                .saturating_duration_since(Instant::now()),
+        );
         if let Some(bttv) = &self.bttv {
             bttv.join_channel(room_id, &self.user_id);
         }
@@ -773,6 +781,7 @@ impl TwitchServices {
                             batch: batch.clone(),
                             streams,
                         });
+                        ctx.request_repaint();
                     }
                     Err(err) => tracing::warn!(%err, "Failed stream check request"),
                 }
@@ -925,10 +934,12 @@ impl TwitchServices {
             let ids: Vec<String> = self.live.keys().cloned().collect();
             self.request_live(ids);
         }
-        let wake = self
-            .next_immediate
-            .min(self.next_refresh)
-            .min(self.next_fake);
+        // The immediate timer only matters while channels wait for it;
+        // otherwise it would wake an idle app every second.
+        let mut wake = self.next_refresh.min(self.next_fake);
+        if !self.immediate.is_empty() {
+            wake = wake.min(self.next_immediate);
+        }
         self.ctx
             .request_repaint_after(wake.saturating_duration_since(now));
 
