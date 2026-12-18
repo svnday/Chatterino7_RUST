@@ -99,10 +99,10 @@ impl Options {
         command
     }
 
-    /// Runs Streamlink to the end: its output (stdout, then stderr, as
-    /// the merged channels would mostly read) and whether it exited with
-    /// 0. `None` when it couldn't be started.
-    fn run(&self, args: &[String]) -> Option<(String, bool)> {
+    /// Runs Streamlink to the end: its stdout, its whole output (stdout,
+    /// then stderr; C++ merges the two) and whether it exited with 0.
+    /// `None` when it couldn't be started.
+    fn run(&self, args: &[String]) -> Option<Output> {
         let mut child = match self.command(args).spawn() {
             Ok(child) => child,
             Err(err) => {
@@ -133,24 +133,39 @@ impl Options {
                 false
             }
         };
-        let mut output = String::from_utf8_lossy(&out).into_owned();
+        let stdout = String::from_utf8_lossy(&out).into_owned();
+        let mut all = stdout.clone();
         let err = String::from_utf8_lossy(&err);
         if !err.trim().is_empty() {
-            if !output.is_empty() && !output.ends_with('\n') {
-                output.push('\n');
+            if !all.is_empty() && !all.ends_with('\n') {
+                all.push('\n');
             }
-            output.push_str(&err);
+            all.push_str(&err);
         }
-        Some((output, success))
+        Some(Output {
+            stdout,
+            all,
+            success,
+        })
     }
+}
+
+/// What a finished Streamlink printed.
+struct Output {
+    stdout: String,
+    all: String,
+    success: bool,
 }
 
 /// `openStreamlink`: plays `url` at `quality`; a failure shows its output.
 fn open(options: Options, url: String, quality: String, extra: Vec<String>) {
     let args = core::launch_args(&url, &quality, &extra, &options.extra_options);
     spawn(move || {
-        if let Some((output, false)) = options.run(&args) {
-            push(Event::Error { url, output });
+        if let Some(output) = options.run(&args).filter(|o| !o.success) {
+            push(Event::Error {
+                url,
+                output: output.all,
+            });
         }
     });
 }
@@ -158,16 +173,20 @@ fn open(options: Options, url: String, quality: String, extra: Vec<String>) {
 /// `getStreamQualities`: asks Streamlink which qualities `url` has.
 fn query_qualities(options: Options, url: String) {
     spawn(move || {
-        let Some((output, success)) = options.run(&core::quality_query_args(&url)) else {
+        let Some(output) = options.run(&core::quality_query_args(&url)) else {
             return;
         };
-        if !success {
+        if !output.success {
             tracing::warn!("streamlink exited with an error listing qualities");
         }
-        // The list is on stdout; with an error, stderr comes last.
-        match core::parse_qualities(&output) {
+        // The list is the last line of stdout; a warning on stderr (C++
+        // reads both as one) mustn't hide it.
+        match core::parse_qualities(&output.stdout).or_else(|| core::parse_qualities(&output.all)) {
             Some(options) => push(Event::Qualities { url, options }),
-            None => push(Event::Error { url, output }),
+            None => push(Event::Error {
+                url,
+                output: output.all,
+            }),
         }
     });
 }
@@ -287,9 +306,10 @@ impl Streamlink {
                     // `handleEnter` / `handleEscape`, for the newest
                     // popup while no text field has the keyboard.
                     if keys_for == Some(popup.id) {
-                        ui.input(|i| {
-                            choose |= i.key_pressed(egui::Key::Enter);
-                            close |= i.key_pressed(egui::Key::Escape);
+                        // Consumed, so one press acts on one popup.
+                        ui.input_mut(|i| {
+                            choose |= i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+                            close |= i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
                         });
                     }
                 });
@@ -326,9 +346,9 @@ impl Streamlink {
                     }
                     close |= ui.button("OK").clicked();
                     if keys_for == Some(popup.id) {
-                        ui.input(|i| {
-                            close |=
-                                i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape);
+                        ui.input_mut(|i| {
+                            close |= i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                                | i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
                         });
                     }
                 });
