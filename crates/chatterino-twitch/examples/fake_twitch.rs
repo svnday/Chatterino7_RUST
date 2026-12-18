@@ -11,6 +11,8 @@
 //! With `CHATTERINO_MIRROR`, the app asks this server instead of the
 //! BetterTTV, FFZ, 7TV and Twitch CDNs. It answers with a few made-up
 //! emotes and draws their images (solid colors, some animated) on the fly.
+//! It also serves Chatterino and FFZ badges, an FFZ room, and BTTV and 7TV
+//! live update sockets that hand out badges (see `user_id`).
 //!
 //! It answers the login, and for every channel joined it plays a short loop
 //! of sample messages, subs, timeouts and deletions. Like Twitch, a message
