@@ -903,13 +903,23 @@ impl ChatterinoApp {
         if !self.account_popup {
             return;
         }
+        // Open away from the window edge the button sits on.
+        let (popup_pos, popup_pivot) = match self.settings.get(&keys::TAB_DIRECTION) {
+            chatterino_settings::enums::NotebookTabLocation::Bottom => {
+                (button.rect.left_top(), egui::Align2::RIGHT_BOTTOM)
+            }
+            chatterino_settings::enums::NotebookTabLocation::Left => {
+                (button.rect.left_bottom(), egui::Align2::LEFT_TOP)
+            }
+            _ => (button.rect.left_bottom(), egui::Align2::RIGHT_TOP),
+        };
         let current = self.account.as_ref().map(|a| a.login.clone());
         let mut chosen = None;
         let mut manage = false;
         let area = egui::Area::new(egui::Id::unique("account-switch-popup"))
             .order(egui::Order::Foreground)
-            .fixed_pos(button.rect.left_bottom())
-            .pivot(egui::Align2::RIGHT_TOP)
+            .fixed_pos(popup_pos)
+            .pivot(popup_pivot)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_width(200.0);
@@ -1025,18 +1035,26 @@ impl ChatterinoApp {
 
     /// The `openTab` hotkey action.
     fn open_tab_by(&mut self, target: &str) {
-        let count = self.main_window().tabs.len();
-        let current = self.selected_tab_index();
+        // Notebook::selectLastTab / selectVisibleIndex: counting only the
+        // tabs the visibility filter lets through.
+        let passes = self.filter_passes();
         let index = match target {
-            "last" => count - 1,
-            "next" => (current + 1) % count,
-            "previous" => (current + count - 1) % count,
-            n => match n.parse::<usize>() {
-                Ok(i) if i < count => i,
-                _ => return,
-            },
+            "last" if passes.len() > 1 => passes.iter().rposition(|p| *p),
+            "last" => None,
+            "next" | "previous" => {
+                self.select_neighbor_tab(target == "next");
+                return;
+            }
+            n => n.parse::<usize>().ok().and_then(|n| {
+                passes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| **p)
+                    .nth(n)
+                    .map(|(i, _)| i)
+            }),
         };
-        if count > 1 || target.parse::<usize>().is_ok() {
+        if let Some(index) = index {
             self.select_tab(index);
         }
     }
@@ -1124,6 +1142,9 @@ impl ChatterinoApp {
                     WindowAction::RemoveTab => self.remove_selected_tab(),
                     WindowAction::NewSplit => self.append_new_split(None),
                     WindowAction::MoveTab(arg) => self.move_selected_tab(arg.as_deref()),
+                    WindowAction::SetTabVisibility(arg) => {
+                        self.tab_visibility_hotkey(arg.as_deref());
+                    }
                     WindowAction::ToggleLocalR9K => {
                         let hide = self.settings.get(&keys::HIDE_SIMILAR);
                         self.settings.set(&keys::HIDE_SIMILAR, !hide);
@@ -3027,6 +3048,9 @@ impl ChatterinoApp {
         self.state
             .set_find_all_usernames(s.get(&keys::FIND_ALL_USERNAMES));
         self.state.set_channel_links(s.get(&keys::CHANNEL_LINKS));
+        self.state.set_abnormal_nonces(
+            s.get(&keys::CLIENT_DETECTION) && s.get(&keys::ABNORMAL_NONCE_DETECTION),
+        );
         self.state.set_stack_bits(s.get(&keys::STACK_BITS));
         self.state
             .set_scrollback_limit(s.get(&keys::SCROLLBACK_SPLIT_LIMIT).max(1) as usize);
@@ -3148,6 +3172,26 @@ fn badge_options(settings: &Settings) -> BadgeOptions {
     }
 }
 
+/// Technorino's client detection settings, as the chat views draw them.
+fn client_view(settings: &Settings) -> crate::chat_view::ClientView {
+    let on = settings.get(&keys::CLIENT_DETECTION);
+    let color = |key: &chatterino_settings::Setting<String>| {
+        chatterino_core::theme::parse_color(&settings.get(key))
+            .map_or(egui::Color32::TRANSPARENT, crate::chat_view::theme_color)
+    };
+    crate::chat_view::ClientView {
+        colors: (on && settings.get(&keys::CLIENT_DETECTION_HIGHLIGHTS)).then(|| {
+            [
+                color(&keys::WEBCHAT_COLOR),
+                color(&keys::ANDROID_COLOR),
+                color(&keys::IOS_COLOR),
+                color(&keys::MOBILE_NEW_COLOR),
+            ]
+        }),
+        icons: on && settings.get(&keys::CLIENT_DETECTION_ICON),
+    }
+}
+
 struct Appearance {
     fonts: FontSettings,
     zoom: f32,
@@ -3163,6 +3207,7 @@ impl eframe::App for ChatterinoApp {
             &self.settings,
         ));
         self.chat_view.fade_history = self.settings.get(&keys::FADE_MESSAGE_HISTORY);
+        crate::chat_view::set_client_view(client_view(&self.settings));
         self.chat_view.pause_on_hover = self.settings.get(&keys::PAUSE_ON_HOVER_DURATION);
         self.chat_view.pause_modifier = self.settings.get(&keys::PAUSE_CHAT_MODIFIER);
         self.chat_view.color_usernames = self.settings.get(&keys::COLOR_USERNAMES);
@@ -3224,6 +3269,15 @@ impl eframe::App for ChatterinoApp {
             .poll(&mut self.state, &moderation_options(&self.settings));
         self.trigger_highlights();
         self.send_live_notifications();
+        // GIFTimer: animations stop with `animateEmotes` off, and with
+        // `animationsWhenFocused` while no window of ours is active.
+        let focused = self
+            .ctx
+            .input(|i| i.focused || i.raw.viewports.values().any(|v| v.focused == Some(true)));
+        self.images.set_playing(
+            self.settings.get(&keys::ANIMATE_EMOTES)
+                && (focused || !self.settings.get(&keys::ANIMATIONS_WHEN_FOCUSED)),
+        );
         self.images.poll();
         let title = window_title(self.account.as_ref().map(|a| a.login.as_str()));
         if title != self.title {
@@ -3301,10 +3355,9 @@ impl eframe::App for ChatterinoApp {
         }
 
         self.update_tab_highlights();
-        egui::Panel::top("tabs").show(ui, |ui| self.tab_bar(ui));
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
-            .show(ui, |ui| self.split_container(ui));
+            .show(ui, |ui| self.notebook_ui(ui));
         self.user_cards_ui(&ctx);
         self.search_popups_ui(&ctx);
         self.chatter_lists_ui(&ctx);

@@ -743,7 +743,8 @@ impl SplitInput {
         }
         let ctx = ui.ctx().clone();
         let ppp = ctx.pixels_per_point();
-        let time = ctx.input(|i| i.time);
+        // Animated emotes in the list wake it when their next frame is due.
+        let mut animation = c.images.animation();
         let width = input_rect.width().min(300.0);
         let row_height = 28.0;
         let height = (popup.items.len() as f32 * row_height).min(row_height * 8.0) + 8.0;
@@ -778,7 +779,17 @@ impl SplitInput {
                                                     let aspect = img.size[0] as f32
                                                         / img.size[1].max(1) as f32;
                                                     let size = vec2(size.y * aspect, size.y);
-                                                    ui.image((img.frame_at(time), size));
+                                                    let (rect, _) = ui.allocate_exact_size(
+                                                        size,
+                                                        egui::Sense::hover(),
+                                                    );
+                                                    if ui.is_rect_visible(rect) {
+                                                        egui::Image::new((
+                                                            animation.frame(img),
+                                                            size,
+                                                        ))
+                                                        .paint_at(ui, rect);
+                                                    }
                                                 }
                                                 None => {
                                                     ui.allocate_space(size);
@@ -803,7 +814,7 @@ impl SplitInput {
             self.accept_popup(&ctx, id, c.settings);
             ctx.memory_mut(|m| m.request_focus(id));
         }
-        ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        animation.schedule(&ctx);
     }
 
     /// The text to send: newlines become spaces, like `handleSendMessage`,

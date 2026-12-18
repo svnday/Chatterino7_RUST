@@ -218,12 +218,22 @@ pub const IDENTIFIERS: &[(&str, &str, Type)] = &[
     ("flags.sub_message", "sub/resub message?", Type::Bool),
     ("flags.system_message", "system message?", Type::Bool),
     ("flags.watch_streak", "watch streak message?", Type::Bool),
+    (
+        "flags.webchat_detected",
+        "legacy webchat detected",
+        Type::Bool,
+    ),
     ("flags.whisper", "whisper message?", Type::Bool),
     ("message.content", "message text", Type::String),
     ("message.length", "message length", Type::Int),
     ("reward.cost", "point reward cost", Type::Int),
     ("reward.id", "point reward id", Type::String),
     ("reward.title", "point reward title", Type::String),
+    (
+        "technorino.client_detection",
+        "client detection status (Unknown, Webchat, Android, IOS, Abnormal)",
+        Type::String,
+    ),
 ];
 
 fn identifier_type(name: &str) -> Option<Type> {
@@ -1170,6 +1180,11 @@ impl Context for MessageContext<'_> {
             "reward.cost" => Value::Int(-1),
             "reward.id" => Value::Str(m.reward_id.clone().unwrap_or_default().to_string()),
             "reward.title" => Value::Str(String::new()),
+            // Technorino's client detection.
+            "flags.webchat_detected" => {
+                Value::Bool(m.client == crate::client_detection::Client::Webchat)
+            }
+            "technorino.client_detection" => Value::Str(m.client.name().to_owned()),
             _ => Value::Bool(false),
         }
     }
