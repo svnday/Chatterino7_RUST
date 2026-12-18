@@ -203,7 +203,8 @@ impl LiveStatus {
 }
 
 /// `Notebook::duplicatePage`: the same splits (with new IDs) and custom
-/// title, placed by the caller right after the original.
+/// title, placed by the caller right after the original. The tab's own
+/// flags start at their defaults.
 pub fn duplicate(tab: &Tab, ids: &mut Ids) -> Tab {
     fn renumber(node: &mut Node, ids: &mut Ids) {
         match node {
@@ -217,8 +218,6 @@ pub fn duplicate(tab: &Tab, ids: &mut Ids) -> Tab {
     }
     let mut copy = Tab::new(splits);
     copy.custom_title = tab.custom_title.clone();
-    copy.highlights_enabled = tab.highlights_enabled;
-    copy.always_show = tab.always_show;
     copy
 }
 
@@ -355,7 +354,7 @@ mod tests {
         ids.next_id();
         let copy = duplicate(&original, &mut ids);
         assert_eq!(copy.custom_title.as_deref(), Some("mine"));
-        assert!(!copy.highlights_enabled);
+        assert!(copy.highlights_enabled);
         assert_eq!(copy.splits.splits()[0].channel, "forsen");
         assert_ne!(copy.splits.splits()[0].id, original.splits.splits()[0].id);
         assert_ne!(copy.uid.0, original.uid.0);

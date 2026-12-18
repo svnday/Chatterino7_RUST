@@ -1098,7 +1098,9 @@ impl ChatterinoApp {
         }
         self.open_windows = windows;
         let hotkey_split = self.hotkey_split(ctx);
-        let typing_in_dialog = self.quick_switcher.is_open() || self.channel_dialog.is_some();
+        let typing_in_dialog = self.quick_switcher.is_open()
+            || self.channel_dialog.is_some()
+            || self.notebook_modal_open();
         if !typing_in_dialog {
             for action in window_hotkeys::pressed(ctx, &self.window_hotkeys) {
                 match action {

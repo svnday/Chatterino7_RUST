@@ -26,10 +26,10 @@ const WHEEL_STEP: f32 = 40.0;
 pub struct NotebookUi {
     rename: Option<Rename>,
     confirm: Option<Confirm>,
-    /// The tab being dragged to a new place.
-    dragging: Option<u64>,
-    /// The last press on a tab was on its X (`mouseDownX_`).
-    pressed_x: bool,
+    /// The tab being dragged to a new place, and its width.
+    dragging: Option<(u64, f32)>,
+    /// The tab whose X the last press was on (`mouseDownX_`).
+    pressed_x: Option<u64>,
     /// Wheel movement not yet turned into a tab switch (`mouseWheelDelta_`).
     wheel_delta: f32,
     /// The tab bar's area last frame, for its own right-click menu.
@@ -219,12 +219,22 @@ impl ChatterinoApp {
                                 }
                                 // NotebookTab::mouseMoveEvent: a dragged tab
                                 // takes the place of the tab under the mouse.
-                                if let Some(dragged) = self.notebook.dragging
+                                // Only the dragged tab's width of the target
+                                // counts (`Notebook::tabAt`), so a narrow tab
+                                // over a wide one doesn't swap back and forth.
+                                if let Some((dragged, width)) = self.notebook.dragging
                                     && dragged != tab.uid
                                     && !menu.locked
-                                    && ui
-                                        .input(|i| i.pointer.hover_pos())
-                                        .is_some_and(|p| response.rect.contains(p))
+                                    && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| {
+                                        egui::Rect::from_min_size(
+                                            response.rect.min,
+                                            vec2(
+                                                response.rect.width().min(width),
+                                                response.rect.height(),
+                                            ),
+                                        )
+                                        .contains(p)
+                                    })
                                 {
                                     events.push(Event::Move(dragged, i));
                                 }
@@ -250,6 +260,7 @@ impl ChatterinoApp {
         );
         if !ui.input(|i| i.pointer.primary_down()) {
             self.notebook.dragging = None;
+            self.notebook.pressed_x = None;
         }
 
         // Notebook::scrollTabs: one tab per wheel notch.
@@ -310,17 +321,18 @@ impl ChatterinoApp {
 
         // mousePressEvent: a press selects the tab and starts a drag.
         if response.hovered() && ui.input(|i| i.pointer.primary_pressed()) {
-            self.notebook.pressed_x = over_x;
+            self.notebook.pressed_x = over_x.then_some(tab.uid);
         }
-        if response.drag_started_by(egui::PointerButton::Primary) && !self.notebook.pressed_x {
-            self.notebook.dragging = Some(tab.uid);
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            self.notebook.dragging = Some((tab.uid, rect.width()));
         }
-        // mouseReleaseEvent: a click on the X asks to close the tab.
-        if response.clicked() && self.notebook.pressed_x && over_x {
+        // mouseReleaseEvent: pressing and releasing on the X asks to close
+        // the tab.
+        if ui.input(|i| i.pointer.primary_released())
+            && self.notebook.pressed_x == Some(tab.uid)
+            && over_x
+        {
             events.push(Event::Close(tab.uid));
-        }
-        if response.clicked() {
-            self.notebook.pressed_x = false;
         }
 
         let painter = ui.painter_at(rect);
@@ -391,7 +403,9 @@ impl ChatterinoApp {
             if over_x {
                 let shade = Color32::from_black_alpha(64);
                 painter.rect_filled(x_rect, 0.0, shade);
-                if response.is_pointer_button_down_on() && self.notebook.pressed_x {
+                if self.notebook.pressed_x == Some(tab.uid)
+                    && ui.input(|i| i.pointer.primary_down())
+                {
                     painter.rect_filled(x_rect, 0.0, shade);
                 }
             }
@@ -571,6 +585,12 @@ impl ChatterinoApp {
         self.close_tab(self.selected_tab_index());
     }
 
+    /// The rename or close dialog is open: like Qt's modal dialogs, it
+    /// keeps hotkeys from the window.
+    pub(super) fn notebook_modal_open(&self) -> bool {
+        self.notebook.rename.is_some() || self.notebook.confirm.is_some()
+    }
+
     /// The rename and close-confirmation dialogs.
     pub(super) fn notebook_dialogs_ui(&mut self, ctx: &egui::Context) {
         if let Some(rename) = &mut self.notebook.rename {
@@ -624,7 +644,8 @@ impl ChatterinoApp {
                 ui.label(confirm.text.as_str());
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Yes").clicked() {
+                    // Yes is the default button.
+                    if ui.button("Yes").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         done = Some(true);
                     }
                     if ui.button("Cancel").clicked() {
