@@ -5,8 +5,9 @@
 //! A page is a list of [`Item`]s. Titles start groups; every other item
 //! belongs to the group above it. [`filter`] decides which items stay
 //! visible for a search query with the same rules as
-//! `GeneralPageView::filterElements`, and [`PageView::show`] draws them with
-//! the navigation list of group titles on the right.
+//! `GeneralPageView::filterElements`. Each renderer draws them (egui:
+//! `settings_dialog::view::PageView`) with the navigation list of group
+//! titles on the right.
 
 use chatterino_settings::{Setting, SettingValue, Settings};
 
@@ -371,6 +372,7 @@ impl Layout {
 }
 
 /// Strips `<a href="url">text</a>` tags, keeping the text.
+#[cfg(test)]
 pub fn plain_text(rich: &str) -> String {
     rich_segments(rich)
         .into_iter()
@@ -408,7 +410,7 @@ pub fn rich_segments(rich: &str) -> Vec<(String, Option<String>)> {
     out
 }
 
-pub fn contains_ci(haystack: &str, needle: &str) -> bool {
+fn contains_ci(haystack: &str, needle: &str) -> bool {
     haystack.to_lowercase().contains(&needle.to_lowercase())
 }
 

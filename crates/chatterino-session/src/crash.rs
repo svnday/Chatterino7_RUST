@@ -3,8 +3,8 @@
 //! Ported from `singletons/CrashHandler.cpp` (the `chatterino-recovery.json`
 //! "restart on crash" setting), `RunGui.cpp` (`handleSignal`, which
 //! restarts with `--crash-recovery` after 30 s of uptime, and
-//! `clearCrashes`, which keeps the five newest reports) and
-//! `widgets/dialogs/LastRunCrashDialog.cpp`.
+//! `clearCrashes`, which keeps the five newest reports). Each renderer
+//! shows its own `LastRunCrashDialog`.
 //!
 //! C++ catches native crashes with crashpad and writes minidumps. A crash
 //! in Rust is a panic, so the panic hook writes a text report (message,
