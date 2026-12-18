@@ -23,6 +23,7 @@ mod emote_popup;
 mod emotes;
 mod followed_channels;
 mod fonts;
+mod image_uploader;
 mod images;
 mod link_info;
 mod quick_switcher;
