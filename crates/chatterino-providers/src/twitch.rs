@@ -2,7 +2,7 @@
 //!
 //! Ported from `providers/twitch/TwitchEmotes.cpp` (emote URLs and sizes),
 //! `providers/twitch/TwitchBadges.cpp` (global badges from Helix, with
-//! `resources/twitch-badges.json` as the fallback) and
+//! `crates/chatterino-providers/data/twitch-badges.json` as the fallback) and
 //! `TwitchChannel::refreshBadges` (channel badges from Helix).
 
 use std::collections::HashMap;

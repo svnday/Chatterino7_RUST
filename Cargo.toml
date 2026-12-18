@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
-repository = "https://github.com/svnday/chatterino2_RUST"
+repository = "https://github.com/svnday/Chatterino7_RustRebuild"
 
 [workspace.dependencies]
 rodio = { version = "0.23", default-features = false, features = ["playback", "wav", "flac", "mp3"] }

@@ -1,6 +1,9 @@
 # Feature parity: C++ Chatterino → Rust
 
-This is the inventory of everything the C++ app in `src/` does, built by
+The C++ source this table points at was removed once parity was reached. It
+is in git history: `git show c24d898:src/<path>` prints a file.
+
+This is the inventory of everything the C++ app in `src/` did, built by
 going through the source tree (~105k lines across `widgets/`,
 `controllers/`, `messages/`, `providers/`, `singletons/`, `common/`,
 `util/`). Each row names the C++ files to port **from**. Before any

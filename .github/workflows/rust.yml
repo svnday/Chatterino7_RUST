@@ -8,6 +8,7 @@ on:
         "Cargo.toml",
         "Cargo.lock",
         "crates/**",
+        "resources/**",
         "rust-toolchain.toml",
         ".github/workflows/rust.yml",
       ]
@@ -17,6 +18,7 @@ on:
         "Cargo.toml",
         "Cargo.lock",
         "crates/**",
+        "resources/**",
         "rust-toolchain.toml",
         ".github/workflows/rust.yml",
       ]
