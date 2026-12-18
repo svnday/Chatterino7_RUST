@@ -494,3 +494,71 @@ async fn cheermotes_read_dark_images_of_each_tier() {
     // Missing fields stay empty.
     assert_eq!(sets[0].tiers[1].dark_static, CheermoteImage::default());
 }
+
+#[tokio::test]
+async fn sends_a_whisper_and_maps_its_errors() {
+    let (helix, seen) = helix(Box::new(|_| (204, String::new()))).await;
+    helix.send_whisper("1", "2", "hi there").await.unwrap();
+    let req = seen.lock().unwrap()[0].clone();
+    assert_eq!(req.method, "POST");
+    assert_eq!(req.target, "/whispers?from_user_id=1&to_user_id=2");
+    assert_eq!(req.body, r#"{"message":"hi there"}"#);
+
+    for (status, message, kind) in [
+        (
+            400,
+            "A user cannot whisper themself",
+            ErrorKind::WhisperSelf,
+        ),
+        (400, "other", ErrorKind::Forwarded),
+        (
+            401,
+            "Missing scope: user:manage:whispers",
+            ErrorKind::UserMissingScope,
+        ),
+        (
+            401,
+            "The sender does not have a verified phone number.",
+            ErrorKind::NoVerifiedPhone,
+        ),
+        (
+            403,
+            "The recipient's settings prevent this sender from whispering them.",
+            ErrorKind::RecipientBlockedUser,
+        ),
+        (403, "nope", ErrorKind::UserNotAuthorized),
+        (429, "slow down", ErrorKind::Ratelimited),
+        (500, "boom", ErrorKind::Unknown),
+    ] {
+        let (helix, _) = helix_for_error(status, message).await;
+        let err = helix.send_whisper("1", "2", "x").await.unwrap_err();
+        assert_eq!(err.kind, kind, "{status} {message}");
+    }
+}
+
+async fn helix_for_error(status: u16, message: &str) -> (Helix, Arc<Mutex<Vec<Seen>>>) {
+    let message = message.to_owned();
+    helix(Box::new(move |_| error(status, &message))).await
+}
+
+#[tokio::test]
+async fn updates_the_chat_color() {
+    let (helix, seen) = helix(Box::new(|_| (204, String::new()))).await;
+    helix.update_user_chat_color("1", "hot_pink").await.unwrap();
+    let req = seen.lock().unwrap()[0].clone();
+    assert_eq!(req.method, "PUT");
+    assert_eq!(req.target, "/chat/color");
+    // Key order depends on serde_json's `preserve_order` feature.
+    let body: serde_json::Value = serde_json::from_str(&req.body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({ "user_id": "1", "color": "hot_pink" })
+    );
+
+    let (helix, _) = helix_for_error(400, "Invalid color: x").await;
+    let err = helix.update_user_chat_color("1", "x").await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::InvalidColor);
+    let (helix, _) = helix_for_error(401, "Missing scope: user:manage:chat_color").await;
+    let err = helix.update_user_chat_color("1", "x").await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::UserMissingScope);
+}

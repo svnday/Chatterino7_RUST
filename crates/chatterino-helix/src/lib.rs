@@ -283,6 +283,83 @@ impl Helix {
         Ok(())
     }
 
+    /// `Helix::sendWhisper`.
+    /// <https://dev.twitch.tv/docs/api/reference#send-whisper>
+    ///
+    /// Errors: `WhisperSelf`, `NoVerifiedPhone`, `RecipientBlockedUser`,
+    /// `UserMissingScope`, `UserNotAuthorized`, `Ratelimited`, `Forwarded`,
+    /// `Unknown`.
+    pub async fn send_whisper(
+        &self,
+        from_user_id: &str,
+        to_user_id: &str,
+        message: &str,
+    ) -> Result<(), Error> {
+        let response = self
+            .send(
+                self.request(
+                    Method::POST,
+                    "whispers",
+                    &[("from_user_id", from_user_id), ("to_user_id", to_user_id)],
+                )
+                .json(&serde_json::json!({ "message": message })),
+            )
+            .await
+            .map_err(|f| {
+                f.into_error(|status, message| match status {
+                    400 if starts_with_ci(message, "A user cannot whisper themself") => {
+                        ErrorKind::WhisperSelf
+                    }
+                    400 => ErrorKind::Forwarded,
+                    401 if starts_with_ci(message, "Missing scope") => ErrorKind::UserMissingScope,
+                    401 if starts_with_ci(
+                        message,
+                        "the sender does not have a verified phone number",
+                    ) =>
+                    {
+                        ErrorKind::NoVerifiedPhone
+                    }
+                    401 | 404 => ErrorKind::Forwarded,
+                    403 if starts_with_ci(
+                        message,
+                        "The recipient's settings prevent this sender from whispering them",
+                    ) =>
+                    {
+                        ErrorKind::RecipientBlockedUser
+                    }
+                    403 => ErrorKind::UserNotAuthorized,
+                    429 => ErrorKind::Ratelimited,
+                    _ => ErrorKind::Unknown,
+                })
+            })?;
+        warn_unexpected_status("sending a whisper", response.status, 204);
+        Ok(())
+    }
+
+    /// `Helix::updateUserChatColor`.
+    /// <https://dev.twitch.tv/docs/api/reference#update-user-chat-color>
+    ///
+    /// Errors: `InvalidColor`, `UserMissingScope`, `Forwarded`, `Unknown`.
+    pub async fn update_user_chat_color(&self, user_id: &str, color: &str) -> Result<(), Error> {
+        let response = self
+            .send(
+                self.request(Method::PUT, "chat/color", &[])
+                    .json(&serde_json::json!({ "user_id": user_id, "color": color })),
+            )
+            .await
+            .map_err(|f| {
+                f.into_error(|status, message| match status {
+                    400 if starts_with_ci(message, "invalid color") => ErrorKind::InvalidColor,
+                    400 => ErrorKind::Forwarded,
+                    401 if starts_with_ci(message, "Missing scope") => ErrorKind::UserMissingScope,
+                    401 => ErrorKind::Forwarded,
+                    _ => ErrorKind::Unknown,
+                })
+            })?;
+        warn_unexpected_status("updating the chat color", response.status, 204);
+        Ok(())
+    }
+
     /// `Helix::getChannelFollowers`: the follower count, and when `user_id`
     /// is given, whether and since when that user follows.
     /// <https://dev.twitch.tv/docs/api/reference/#get-channel-followers>

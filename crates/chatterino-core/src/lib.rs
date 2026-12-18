@@ -1131,6 +1131,45 @@ fn badges_for(
 }
 
 impl ChatState {
+    /// `appendWhisperMessageWordsLocally`: a whisper we sent (`/w`) shows
+    /// as `me -> target: text` in the whispers channel and, with inline
+    /// whispers, in every channel. It doesn't highlight or notify.
+    pub fn add_sent_whisper(&mut self, target: &str, text: &str) {
+        let Some(me) = self.login.clone() else {
+            return;
+        };
+        let chat = ChatMessage {
+            channel: target.to_owned(),
+            room_id: None,
+            id: None,
+            sender_login: me.clone(),
+            sender_id: None,
+            display_name: me,
+            color: None,
+            badges: Vec::new(),
+            badge_info: Vec::new(),
+            emotes: Vec::new(),
+            text: text.to_owned(),
+            is_action: false,
+            bits: None,
+            timestamp_ms: None,
+            reply_parent: None,
+            is_echo: false,
+            first_message: false,
+            msg_id: None,
+            custom_reward_id: None,
+        };
+        let mut msg = Message::from_chat(&chat, &EmoteSets::default(), &self.global_emotes);
+        msg.channel = WHISPERS_CHANNEL.to_owned().into();
+        msg.whisper_to = Some(target.into());
+        if self.inline_whispers {
+            for channel in self.channels.iter_mut().filter(|c| !c.is_special()) {
+                channel.push_unlogged(msg.clone());
+            }
+        }
+        self.whispers.push(msg);
+    }
+
     /// `IrcMessageHandler::handleWhisperMessage`.
     fn add_whisper(&mut self, m: &ChatMessage) {
         if self.ignores.is_ignored(&IgnoreParams {
@@ -1334,6 +1373,23 @@ mod tests {
             ":x!x@x PRIVMSG #a :justinfan123",
         )));
         assert!(!state.channel("a").unwrap().messages[1].highlighted);
+    }
+
+    #[test]
+    fn sent_whispers_show_in_whispers_and_inline() {
+        let mut state = ChatState {
+            login: Some("me".into()),
+            ..ChatState::default()
+        };
+        state.open("alice");
+        state.open(WHISPERS_CHANNEL);
+        state.add_sent_whisper("bob", "psst");
+        let w = &state.whispers.messages[0];
+        assert_eq!(w.whisper_to.as_deref(), Some("bob"));
+        assert_eq!(w.display_name.as_ref(), "me");
+        assert!(!w.highlighted && !w.show_in_mentions);
+        assert_eq!(state.channel("alice").unwrap().messages.len(), 1);
+        assert!(state.mentions.messages.is_empty());
     }
 
     #[test]
