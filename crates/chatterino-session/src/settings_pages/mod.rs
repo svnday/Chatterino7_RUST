@@ -4,4 +4,5 @@
 
 pub mod external_tools;
 pub mod general;
+pub mod tabs;
 pub mod view;
