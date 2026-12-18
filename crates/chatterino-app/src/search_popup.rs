@@ -35,6 +35,8 @@ struct Popup {
     predicates: Vec<search::Predicate>,
     focus: bool,
     open: bool,
+    /// Its own window (`SearchPopup` is a top-level window in C++).
+    window: crate::popup_viewport::DialogWindow,
 }
 
 #[derive(Default)]
@@ -108,6 +110,7 @@ impl SearchPopups {
             query,
             focus: true,
             open: true,
+            window: Default::default(),
         });
     }
 
@@ -146,14 +149,16 @@ impl SearchPopups {
     ) -> Vec<(u64, ChatAction)> {
         let mut actions = Vec::new();
         for popup in &mut self.popups {
-            let mut open = popup.open;
-            egui::Window::new(&popup.title)
-                .id(egui::Id::unique(("search-popup", popup.id)))
-                .open(&mut open)
-                .default_size([400.0, 600.0])
-                .resizable(true)
-                .collapsible(false)
-                .show(ctx, |ui| {
+            let mut window = std::mem::take(&mut popup.window);
+            let title = popup.title.clone();
+            let shown = crate::popup_viewport::show(
+                ctx,
+                ("search-popup", popup.id),
+                &title,
+                egui::vec2(400.0, 600.0),
+                egui::vec2(250.0, 200.0),
+                &mut window,
+                |ui| {
                     let input = ui.add(
                         egui::TextEdit::singleline(&mut popup.query)
                             .hint_text("Type to search")
@@ -191,8 +196,10 @@ impl SearchPopups {
                         );
                         actions.extend(chat.into_iter().map(|a| (popup.split, a)));
                     });
-                });
-            popup.open &= open;
+                },
+            );
+            popup.window = window;
+            popup.open &= !shown.close;
         }
         self.popups.retain(|p| p.open);
         actions

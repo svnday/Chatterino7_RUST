@@ -28,6 +28,8 @@ struct Popup {
     view: ChatView,
     input: SplitInput,
     pinned: bool,
+    /// Its own window (`ReplyThreadPopup` is a top-level window in C++).
+    window: crate::popup_viewport::DialogWindow,
     focus: bool,
     open: bool,
 }
@@ -116,6 +118,7 @@ impl ReplyThreadPopups {
             pinned: false,
             focus: true,
             open: true,
+            window: Default::default(),
         });
     }
 
@@ -187,15 +190,15 @@ impl ReplyThreadPopups {
                 root.sender_login.as_deref().unwrap_or_default(),
                 channel.name
             );
-            let mut open = popup.open;
-            let response = egui::Window::new(title)
-                .id(egui::Id::unique(("reply-thread-popup", popup.id)))
-                .open(&mut open)
-                .default_size([400.0, 400.0])
-                .min_size([300.0, 150.0])
-                .resizable(true)
-                .collapsible(false)
-                .show(ctx, |ui| {
+            let mut window = std::mem::take(&mut popup.window);
+            let shown = crate::popup_viewport::show(
+                ctx,
+                ("reply-thread-popup", popup.id),
+                &title,
+                egui::vec2(400.0, 400.0),
+                egui::vec2(300.0, 150.0),
+                &mut window,
+                |ui| {
                     if subscribe_checkbox || auto_close {
                         ui.horizontal(|ui| {
                             if subscribe_checkbox {
@@ -271,22 +274,13 @@ impl ReplyThreadPopups {
                             keep_input,
                         });
                     }
-                });
-            // The "delete" popup hotkey (Escape) closes it.
-            if let Some(r) = &response
-                && r.response.contains_pointer()
-                && ctx.input(|i| i.key_pressed(egui::Key::Escape))
-            {
-                open = false;
-            }
-            // autoCloseThreadPopup: an unpinned popup closes on a click
-            // elsewhere (DraggablePopup's focus-out).
-            if auto_close
-                && !popup.pinned
-                && let Some(r) = &response
-                && ctx.input(|i| i.pointer.any_pressed())
-                && !r.response.contains_pointer()
-            {
+                },
+            );
+            popup.window = window;
+            let mut open = !shown.close;
+            // autoCloseThreadPopup: an unpinned popup closes when it loses
+            // the focus (DraggablePopup's focus-out).
+            if auto_close && !popup.pinned && shown.focus_lost {
                 open = false;
             }
             popup.open &= open;
