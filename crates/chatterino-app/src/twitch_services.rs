@@ -64,6 +64,12 @@ enum Update {
         streams: Vec<Stream>,
     },
     Channels(Vec<ChannelInfo>),
+    /// The live status of notified channels that aren't open
+    /// (`fetchFakeChannels`).
+    FakeStreams {
+        batch: Vec<String>,
+        streams: Vec<Stream>,
+    },
     History {
         channel: String,
         reconnect: bool,
@@ -111,6 +117,17 @@ enum Update {
     },
 }
 
+/// A live notification to act on: toast, sound, taskbar flash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveAlert {
+    pub outcome: chatterino_core::notifications::Outcome,
+    pub channel: String,
+    pub title: String,
+}
+
+/// `NotificationController::liveStatusTimer_`.
+const FAKE_CHANNEL_INTERVAL: Duration = Duration::from_secs(60);
+
 struct LiveChannel {
     channel: String,
     was_checked: bool,
@@ -130,6 +147,10 @@ pub struct TwitchServices {
     next_immediate: Instant,
     /// Room IDs whose cheermotes were asked for.
     cheers_requested: HashSet<String>,
+    notifications: chatterino_core::notifications::Notifications,
+    notify: chatterino_core::notifications::NotifyOptions,
+    next_fake: Instant,
+    alerts: Vec<LiveAlert>,
     bttv: Option<BttvLiveUpdates>,
     seventv: Option<SeventvEventApi>,
     /// 7TV user and emote set of each channel (`seventvUserID_` etc.).
@@ -198,6 +219,10 @@ impl TwitchServices {
             next_refresh: now + REFRESH_INTERVAL,
             next_immediate: now + IMMEDIATE_REQUEST_INTERVAL,
             cheers_requested: HashSet::new(),
+            notifications: Default::default(),
+            notify: Default::default(),
+            next_fake: now,
+            alerts: Vec::new(),
             bttv,
             seventv,
             seventv_channels: HashMap::new(),
@@ -210,6 +235,45 @@ impl TwitchServices {
             eventsub,
             eventsub_subscriptions: std::collections::BTreeSet::new(),
             moderation: ModerationOptions::default(),
+        }
+    }
+
+    /// The live notification settings, as they are now.
+    pub fn set_notify_options(&mut self, options: chatterino_core::notifications::NotifyOptions) {
+        self.notify = options;
+    }
+
+    /// The notifications since the last call.
+    pub fn take_alerts(&mut self) -> Vec<LiveAlert> {
+        std::mem::take(&mut self.alerts)
+    }
+
+    /// `NotificationController::fetchFakeChannels`: the live status of
+    /// notified channels that aren't open.
+    fn fetch_fake_channels(&mut self, state: &ChatState, now: Instant) {
+        if !self.helix.has_credentials() {
+            self.next_fake = now + Duration::from_secs(5);
+            return;
+        }
+        self.next_fake = now + FAKE_CHANNEL_INTERVAL;
+        let names = self.notifications.channels_to_poll(&self.notify, |name| {
+            state.channel(&name.to_lowercase()).is_some()
+        });
+        for batch in names.chunks(BATCH_SIZE) {
+            let batch = batch.to_vec();
+            let (helix, tx, ctx) = (self.helix.clone(), self.tx.clone(), self.ctx.clone());
+            self.runtime.spawn(async move {
+                let refs: Vec<&str> = batch.iter().map(String::as_str).collect();
+                match helix.fetch_streams(&[], &refs).await {
+                    Ok(streams) => {
+                        let _ = tx.send(Update::FakeStreams { batch, streams });
+                        ctx.request_repaint();
+                    }
+                    Err(err) => {
+                        tracing::warn!(%err, "Failed to fetch live status for {batch:?}");
+                    }
+                }
+            });
         }
     }
 
@@ -459,6 +523,21 @@ impl TwitchServices {
         });
     }
 
+    fn push_alert(
+        &mut self,
+        outcome: chatterino_core::notifications::Outcome,
+        channel: &str,
+        title: &str,
+    ) {
+        if outcome != Default::default() {
+            self.alerts.push(LiveAlert {
+                outcome,
+                channel: channel.to_owned(),
+                title: title.to_owned(),
+            });
+        }
+    }
+
     /// `TwitchChannel::refreshCheerEmotes`.
     fn refresh_cheers(&mut self, room_id: String) {
         self.cheers_requested.insert(room_id.clone());
@@ -544,6 +623,9 @@ impl TwitchServices {
                 self.refresh_cheers(room_id);
             }
         }
+        if now >= self.next_fake {
+            self.fetch_fake_channels(state, now);
+        }
         if now >= self.next_immediate {
             self.next_immediate = now + IMMEDIATE_REQUEST_INTERVAL;
             let ids: Vec<String> = self.immediate.drain().collect();
@@ -554,7 +636,10 @@ impl TwitchServices {
             let ids: Vec<String> = self.live.keys().cloned().collect();
             self.request_live(ids);
         }
-        let wake = self.next_immediate.min(self.next_refresh);
+        let wake = self
+            .next_immediate
+            .min(self.next_refresh)
+            .min(self.next_fake);
         self.ctx
             .request_repaint_after(wake.saturating_duration_since(now));
 
@@ -571,12 +656,49 @@ impl TwitchServices {
                         continue;
                     };
                     let stream = streams.iter().find(|s| s.user_id == id);
-                    if let Some(channel) = state.channel_mut(&live.channel) {
-                        // The first check doesn't notify (isInitialUpdate);
-                        // notifications are not ported yet.
-                        channel.update_stream_status(stream, Utc::now());
-                        live.was_checked = true;
+                    let initial = !live.was_checked;
+                    let Some(channel) = state.channel_mut(&live.channel) else {
+                        continue;
+                    };
+                    // `onLiveStatusChanged`.
+                    let update = channel.update_stream_status_with(stream, Utc::now());
+                    live.was_checked = true;
+                    let payload = chatterino_core::notifications::LivePayload {
+                        channel_id: id.clone(),
+                        stream_id: channel.live.status.stream_id.clone(),
+                        channel_name: channel.name.clone(),
+                        display_name: channel.live.display_name.clone(),
+                        title: channel.live.status.title.clone(),
+                        is_initial_update: initial,
+                    };
+                    match update.went_live {
+                        Some(true) => {
+                            let outcome = self.notifications.channel_live(
+                                &mut state.live,
+                                &payload,
+                                &self.notify,
+                            );
+                            self.push_alert(outcome, &payload.channel_name, &payload.title);
+                        }
+                        Some(false) => self.notifications.channel_offline(&mut state.live, &id),
+                        None => {}
                     }
+                }
+            }
+            Update::FakeStreams { batch, streams } => {
+                for name in batch {
+                    // The same name in any case (`QCompareCaseInsensitive`).
+                    let stream = streams
+                        .iter()
+                        .find(|s| s.user_login.eq_ignore_ascii_case(&name));
+                    let outcome = self.notifications.update_fake_channel(
+                        &mut state.live,
+                        &name,
+                        stream,
+                        &self.notify,
+                    );
+                    let title = stream.map(|s| s.title.clone()).unwrap_or_default();
+                    self.push_alert(outcome, &name, &title);
                 }
             }
             Update::Cheers { room_id, sets } => {

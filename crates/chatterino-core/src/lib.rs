@@ -25,6 +25,7 @@ mod message;
 pub mod message_json;
 pub mod message_view;
 pub mod moderation;
+pub mod notifications;
 pub mod paths;
 pub mod personal_emotes;
 pub mod recent_messages;
@@ -65,6 +66,8 @@ pub const WHISPERS_CHANNEL: &str = "/whispers";
 /// `TwitchIrcServer::automodChannel`: AutoMod catches from every channel
 /// you moderate.
 pub const AUTOMOD_CHANNEL: &str = "/automod";
+/// `TwitchIrcServer::liveChannel`: where channels announce going live.
+pub const LIVE_CHANNEL: &str = "/live";
 
 /// `MessageFlag::Subscription` message types (`SUB_MESSAGE_TYPES` in
 /// `MessageBuilder.cpp`).
@@ -713,6 +716,8 @@ pub struct ChatState {
     pub whispers: Channel,
     /// `TwitchIrcServer::automodChannel`.
     pub automod: Channel,
+    /// `TwitchIrcServer::liveChannel`.
+    pub live: Channel,
     /// Highlights waiting to play a sound or flash the window.
     pub alerts: Vec<HighlightAlert>,
     /// `TwitchIrcServer::lastUserThatWhisperedMe`, for `/r`.
@@ -747,6 +752,7 @@ impl Default for ChatState {
             mentions: Channel::new(MENTIONS_CHANNEL),
             whispers: Channel::new(WHISPERS_CHANNEL),
             automod: Channel::new(AUTOMOD_CHANNEL),
+            live: Channel::new(LIVE_CHANNEL),
             alerts: Vec::new(),
             last_user_that_whispered_me: None,
             inline_whispers: true,
@@ -769,6 +775,7 @@ impl ChatState {
             MENTIONS_CHANNEL => Some(&self.mentions),
             WHISPERS_CHANNEL => Some(&self.whispers),
             AUTOMOD_CHANNEL => Some(&self.automod),
+            LIVE_CHANNEL => Some(&self.live),
             _ => self.channels.iter().find(|c| c.name == name),
         }
     }
@@ -836,6 +843,7 @@ impl ChatState {
             MENTIONS_CHANNEL => Some(&mut self.mentions),
             WHISPERS_CHANNEL => Some(&mut self.whispers),
             AUTOMOD_CHANNEL => Some(&mut self.automod),
+            LIVE_CHANNEL => Some(&mut self.live),
             _ => self.channels.iter_mut().find(|c| c.name == name),
         }
     }

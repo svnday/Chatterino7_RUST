@@ -28,6 +28,7 @@ mod selection;
 mod settings_dialog;
 mod sound;
 mod split_input;
+mod toasts;
 mod twitch_services;
 mod user_card;
 mod user_notes;
