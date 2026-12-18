@@ -15,6 +15,8 @@ chatterino-session.workspace = true
 chatterino-settings.workspace = true
 futures-util.workspace = true
 gpui.workspace = true
+image.workspace = true
+reqwest.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 

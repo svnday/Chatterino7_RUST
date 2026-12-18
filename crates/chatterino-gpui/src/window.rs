@@ -19,7 +19,8 @@ use gpui::{
 };
 use tokio::runtime::Handle;
 
-use crate::message::{Style, message_row, theme_color};
+use crate::images::Images;
+use crate::message::{Assets, Style, message_row, theme_color};
 
 const TAB_BAR_HEIGHT: f32 = 28.0;
 const HEADER_HEIGHT: f32 = 26.0;
@@ -119,19 +120,21 @@ pub struct ChatWindow {
     applied: Option<u64>,
     /// Shown in every channel once: logging in again needs egui.
     login_warned: bool,
+    images: Images,
     _wakes: Task<()>,
 }
 
 impl ChatWindow {
     pub fn new(runtime: Handle, extra_channels: &[String], cx: &mut Context<Self>) -> Self {
         let (repaint, mut wakes) = crate::wake::channel();
-        let session = Session::new(
-            runtime,
-            repaint,
-            chatterino_providers::http_client(),
-            extra_channels,
-            &Legacy::default(),
+        let http = chatterino_providers::http_client();
+        let images = Images::new(
+            runtime.clone(),
+            http.clone(),
+            chatterino_session::disk_cache(&runtime),
+            repaint.clone(),
         );
+        let session = Session::new(runtime, repaint, http, extra_channels, &Legacy::default());
         // Background work asks to draw through `repaint`; catch up here,
         // on the UI thread.
         let wakes = cx.spawn(async move |this, cx| {
@@ -158,6 +161,7 @@ impl ChatWindow {
             splits: HashMap::new(),
             applied: None,
             login_warned: false,
+            images,
             _wakes: wakes,
         };
         window.session.sync_channels(std::iter::empty());
@@ -185,6 +189,12 @@ impl ChatWindow {
             }
         }
         self.session.emotes.poll(&mut self.session.state);
+        // A loaded image can be another size than the space kept for it.
+        if self.images.poll(cx) {
+            for view in self.splits.values() {
+                view.list.remeasure();
+            }
+        }
         // Sounds, toasts and taskbar flashes aren't ported yet.
         self.session.state.alerts.clear();
         self.session.services.take_alerts();
@@ -217,6 +227,7 @@ impl ChatWindow {
         self.style.subscription_header = s.get(&keys::SHOW_SUBSCRIPTION_HEADER);
         self.style.watch_streak_header = s.get(&keys::SHOW_WATCH_STREAK_HEADER);
         self.style.header_timestamps = s.get(&keys::SHOW_HEADER_TIMESTAMPS);
+        self.style.badges = chatterino_session::BadgeOptions::from_settings(s);
         self.style.hide_moderated = s.get(&keys::HIDE_MODERATED);
         // `hideModerationActions || shouldHideModActions()`.
         self.style.hide_moderation_actions = s.get(&keys::HIDE_MODERATION_ACTIONS)
@@ -271,13 +282,18 @@ impl ChatWindow {
     }
 
     /// The message a split's list shows at `index`.
-    fn message_element(&self, split: SplitId, channel: &str, index: usize) -> AnyElement {
+    fn message_element(&mut self, split: SplitId, channel: &str, index: usize) -> AnyElement {
         let message = self.splits.get(&split).and_then(|view| {
             let channel = self.session.state.channel(channel)?;
-            view.index.message(channel, index)
+            Some((view.index.seq(index), view.index.message(channel, index)?))
         });
+        let mut assets = Assets {
+            images: &mut self.images,
+            badges: &self.session.emotes.badges,
+            channel,
+        };
         match message {
-            Some(message) => message_row(&message, &self.style).into_any_element(),
+            Some((seq, message)) => message_row(seq, &message, &self.style, &mut assets),
             None => div().into_any_element(),
         }
     }
@@ -403,7 +419,9 @@ impl ChatWindow {
                     list(view.list.clone(), move |index, _, cx| {
                         this.upgrade().map_or_else(
                             || div().into_any_element(),
-                            |this| this.read(cx).message_element(id, &channel, index),
+                            |this| {
+                                this.update(cx, |this, _| this.message_element(id, &channel, index))
+                            },
                         )
                     })
                     .size_full(),
@@ -440,6 +458,7 @@ impl ChatWindow {
 
 impl Render for ChatWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.style.pixels_per_point = window.scale_factor();
         let size = window.viewport_size();
         let area = Rect::new(
             0.0,
