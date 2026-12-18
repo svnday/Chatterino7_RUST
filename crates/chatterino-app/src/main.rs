@@ -23,6 +23,7 @@ mod emote_popup;
 mod emotes;
 mod fonts;
 mod images;
+mod link_info;
 mod quick_switcher;
 mod reply_thread_popup;
 mod search_popup;
