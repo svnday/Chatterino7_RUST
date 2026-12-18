@@ -1,6 +1,7 @@
 //! The main window: the tab bar, the selected tab's splits and their chat.
 
 mod chat;
+mod emote_picker;
 mod manage;
 mod typing;
 
@@ -133,6 +134,8 @@ pub struct ChatWindow {
     inputs: HashMap<SplitId, typing::SplitInput>,
     /// The open right-click menu.
     menu: Option<chat::Menu>,
+    /// The open emote picker.
+    picker: Option<emote_picker::Picker>,
     /// The shown tab changed: its first split's input takes the keys.
     focus_input: bool,
     /// The one-line question that is open, if any.
@@ -191,6 +194,7 @@ impl ChatWindow {
             images,
             inputs: HashMap::new(),
             menu: None,
+            picker: None,
             focus_input: true,
             prompt: None,
             focus_split: None,
@@ -341,6 +345,11 @@ impl ChatWindow {
                 // Escape closes the menu and ends an inline reply.
                 let cancelled = cx.subscribe(&input, move |this, _, _: &Cancelled, cx| {
                     this.menu = None;
+                    // Escape closes the emote picker before it ends a reply.
+                    if this.picker.as_ref().is_some_and(|p| p.split == id) {
+                        this.close_emote_picker(cx);
+                        return;
+                    }
                     this.set_reply(id, None, cx);
                 });
                 typing::SplitInput::new(input, [sent, keys, cancelled])
@@ -680,7 +689,22 @@ impl ChatWindow {
             .bg(theme_color(splits.input.background))
             .border_t_1()
             .border_color(theme_color(splits.header.border))
-            .children(self.inputs.get(&split.id).map(|entry| entry.input.clone()));
+            .children(self.inputs.get(&split.id).map(|entry| entry.input.clone()))
+            // `ui_.emoteButton`.
+            .child({
+                let id = split.id;
+                div()
+                    .id(("emote-button", id))
+                    .flex_none()
+                    .pl(px(6.0))
+                    .cursor_pointer()
+                    .text_color(theme_color(splits.input.text))
+                    .opacity(0.7)
+                    .child("\u{263a}")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_emote_picker(id, cx);
+                    }))
+            });
         let reply_bar = self.reply_bar(split.id, cx);
         div()
             .absolute()
@@ -747,6 +771,16 @@ impl Render for ChatWindow {
                         .child("Click to add a split"),
                 );
             }
+        }
+        let picker_rect = self.picker.as_ref().and_then(|picker| {
+            let (_, rect) = placement
+                .splits
+                .iter()
+                .find(|(id, _)| *id == picker.split)?;
+            Some(*rect)
+        });
+        if let Some(rect) = picker_rect {
+            body = body.children(self.emote_picker(rect, window, cx));
         }
         div()
             .size_full()

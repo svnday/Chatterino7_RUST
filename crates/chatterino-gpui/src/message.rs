@@ -163,6 +163,18 @@ impl Render for Tip {
     }
 }
 
+/// A tooltip of images over their texts.
+pub fn tooltip(
+    lines: Vec<(Option<Loaded>, SharedString)>,
+) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    move |_, cx| {
+        cx.new(|_| Tip {
+            lines: lines.clone(),
+        })
+        .into()
+    }
+}
+
 /// Where a row's images come from, and where its clicks go.
 pub struct Assets<'a> {
     pub on_action: &'a OnAction,
@@ -373,9 +385,7 @@ impl Row<'_, '_> {
             return;
         }
         self.next_image += 1;
-        let holder = holder
-            .id(self.next_image)
-            .tooltip(move |_, cx| cx.new(|_| Tip { lines: tip.clone() }).into());
+        let holder = holder.id(self.next_image).tooltip(tooltip(tip));
         self.push_any(holder.into_any_element());
     }
 

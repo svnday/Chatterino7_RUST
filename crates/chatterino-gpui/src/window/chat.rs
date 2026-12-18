@@ -26,6 +26,8 @@ enum Item {
     OpenLink(String),
     Copy(String),
     Reply(String),
+    /// Adds an emote to the favourites or removes it.
+    Favourite(String),
 }
 
 /// "Copy message" (`CopyMode::OnlyTextAndEmotes`) or, with `full`,
@@ -185,6 +187,27 @@ impl ChatWindow {
         }
     }
 
+    /// The emote picker's right-click menu (`EmotePopup`'s "Favourite").
+    pub(super) fn open_favourite_menu(
+        &mut self,
+        split: SplitId,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = if self.is_favourite_emote(name) {
+            "Remove from favourites"
+        } else {
+            "Add to favourites"
+        };
+        self.menu = Some(Menu {
+            split,
+            at: window.mouse_position(),
+            items: vec![(label, Item::Favourite(name.to_owned()), true)],
+        });
+        cx.notify();
+    }
+
     /// The open menu over everything else; a click anywhere closes it.
     pub(super) fn menu_overlay(
         &self,
@@ -239,6 +262,11 @@ impl ChatWindow {
                                 Item::OpenLink(url) => open_url(url),
                                 Item::Copy(text) => {
                                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                                }
+                                Item::Favourite(name) => {
+                                    if let Some(split) = split {
+                                        this.toggle_favourite_emote(split, name, cx);
+                                    }
                                 }
                                 Item::Reply(id) => {
                                     if let Some(split) = split {

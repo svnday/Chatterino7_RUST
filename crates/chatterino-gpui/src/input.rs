@@ -44,6 +44,7 @@ actions!(
         CompletePrevious,
         HistoryPrevious,
         HistoryNext,
+        EmotePicker,
     ]
 );
 
@@ -77,6 +78,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-tab", CompletePrevious, context),
         KeyBinding::new("up", HistoryPrevious, context),
         KeyBinding::new("down", HistoryNext, context),
+        KeyBinding::new("ctrl-e", EmotePicker, context),
     ]);
 }
 
@@ -95,6 +97,8 @@ pub enum InputEvent {
     History(bool),
     /// The user changed the text or moved the cursor.
     Edited,
+    /// Ctrl+E.
+    EmotePicker,
 }
 
 /// The input's colors.
@@ -427,6 +431,9 @@ impl Render for ChatInput {
             }))
             .on_action(cx.listener(|this, _: &HistoryNext, _, cx| {
                 this.key(InputEvent::History(false), cx);
+            }))
+            .on_action(cx.listener(|this, _: &EmotePicker, _, cx| {
+                this.key(InputEvent::EmotePicker, cx);
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))

@@ -155,6 +155,7 @@ impl ChatWindow {
                 }
             }
             InputEvent::Complete(forward) => self.tab_complete(split, forward, cx),
+            InputEvent::EmotePicker => self.toggle_emote_picker(split, cx),
             InputEvent::History(up) => {
                 let Some(entry) = self.inputs.get_mut(&split) else {
                     return;
