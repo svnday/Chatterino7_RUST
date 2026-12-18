@@ -1,5 +1,6 @@
 mod commands;
 mod notebook;
+mod pinned_banner;
 mod room_modes;
 mod split_menu;
 mod windows;
@@ -23,7 +24,6 @@ use chatterino_core::{
 };
 use chatterino_providers::cache::DiskCache;
 use chatterino_providers::twitch::HelixAuth;
-use chatterino_settings::enums::StreamerModeSetting;
 use chatterino_settings::{Settings, keys};
 use chatterino_twitch::{
     ClientConfig, ClientEvent, Credentials, ReadMode, RoomState, TokenStatus, TwitchClient,
@@ -352,6 +352,8 @@ pub struct ChatterinoApp {
     channel_dialog: Option<ChannelDialog>,
     /// Asking for slow mode seconds or the followers only time.
     room_mode_prompt: Option<room_modes::RoomModePrompt>,
+    /// Each split's `PinnedMessageWidget`.
+    pinned_banners: HashMap<SplitId, chatterino_core::pinned::PinnedBanner>,
     dragging: Option<ResizeHandle>,
     split_drag: Option<SplitDrag>,
     /// Every setting, saved in `settings.json` next to the layout.
@@ -445,6 +447,7 @@ impl ChatterinoApp {
             .and_then(|s| eframe::get_value(s, TABS_KEY))
             .unwrap_or_default();
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        crate::streamer_mode::start(&cc.egui_ctx);
         let mut settings = match settings_dir() {
             Some(dir) => {
                 carry_over_settings_file(&dir);
@@ -571,6 +574,7 @@ impl ChatterinoApp {
             focused: None,
             channel_dialog: None,
             room_mode_prompt: None,
+            pinned_banners: HashMap::new(),
             dragging: None,
             split_drag: None,
             settings,
@@ -1217,6 +1221,9 @@ impl ChatterinoApp {
                         let hide = self.settings.get(&keys::HIDE_SIMILAR);
                         self.settings.set(&keys::HIDE_SIMILAR, !hide);
                     }
+                    WindowAction::SetStreamerMode(arg) => {
+                        crate::streamer_mode::apply_hotkey(&mut self.settings, arg.as_deref());
+                    }
                     WindowAction::ChangeMultichannelContext(arg) => {
                         if let Some(id) = hotkey_split {
                             self.change_multichannel_context(id, arg.as_deref());
@@ -1356,6 +1363,7 @@ impl ChatterinoApp {
             .map(|s| s.id)
             .collect();
         self.inputs.retain(|id, _| live.contains(id));
+        self.pinned_banners.retain(|id, _| live.contains(id));
         self.chat_view.retain(&live);
     }
 
@@ -1732,10 +1740,8 @@ impl ChatterinoApp {
         if self.state.alerts.is_empty() {
             return;
         }
-        // Detecting streaming software isn't ported: only "Enabled" counts.
-        let streamer_mode =
-            self.settings.get(&keys::ENABLE_STREAMER_MODE) == StreamerModeSetting::Enabled;
-        let mute_mentions = streamer_mode && self.settings.get(&keys::STREAMER_MODE_MUTE_MENTIONS);
+        let mute_mentions =
+            crate::streamer_mode::hides(&self.settings, &keys::STREAMER_MODE_MUTE_MENTIONS);
         let muted = self.settings.get(&keys::MUTED_CHANNELS);
         // Any of the app's windows (`QApplication::focusWidget`).
         let focused = self
@@ -1858,6 +1864,10 @@ impl ChatterinoApp {
             helix: &self.helix,
             user_id: self.account.as_ref().map(|a| a.user_id.as_str()),
             custom_scheme: &custom_scheme,
+            hide_viewer_count_and_duration: crate::streamer_mode::hides(
+                &self.settings,
+                &keys::STREAMER_MODE_HIDE_VIEWER_COUNT_AND_DURATION,
+            ),
         };
         for action in self.followed_channels.show(ctx, &env) {
             use crate::followed_channels::FollowedAction;
@@ -1887,8 +1897,7 @@ impl ChatterinoApp {
     /// Whether user cards hide notes: streamer mode with
     /// `/streamerMode/hideUserNotes`.
     fn hide_user_notes(&self) -> bool {
-        self.settings.get(&keys::ENABLE_STREAMER_MODE) == StreamerModeSetting::Enabled
-            && self.settings.get(&keys::STREAMER_MODE_HIDE_USER_NOTES)
+        crate::streamer_mode::hides(&self.settings, &keys::STREAMER_MODE_HIDE_USER_NOTES)
     }
 
     /// Draws the open user cards and does what they ask.
@@ -1905,6 +1914,10 @@ impl ChatterinoApp {
             blocked_user_ids: &self.state.ignores().blocked_user_ids,
             user_data: &self.user_data,
             hide_notes: self.hide_user_notes(),
+            hide_avatar: crate::streamer_mode::hides(
+                &self.settings,
+                &keys::STREAMER_MODE_HIDE_USERCARD_AVATARS,
+            ),
             show_pronouns: self.settings.get(&keys::SHOW_PRONOUNS),
             show_seventv_avatar: self.settings.get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
             seventv_button: self.settings.get(&keys::STV_USERCARD_BUTTON),
@@ -2224,6 +2237,7 @@ impl ChatterinoApp {
             blocked_user_ids: &self.state.ignores().blocked_user_ids,
             user_data: &self.user_data,
             hide_notes: false,
+            hide_avatar: false,
             show_pronouns: self.settings.get(&keys::SHOW_PRONOUNS),
             show_seventv_avatar: self.settings.get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
             seventv_button: self.settings.get(&keys::STV_USERCARD_BUTTON),
@@ -2722,6 +2736,14 @@ impl ChatterinoApp {
         // Header (`SplitHeader`): title centered; room modes, the menu and
         // the add-split button on the right.
         let header = egui::Rect::from_min_size(rect.min, vec2(rect.width(), HEADER_HEIGHT));
+        // `pinButton_` and `PinnedMessageWidget`: whether the banner shows.
+        let pin_banner = (split.kind == "twitch")
+            .then(|| {
+                channel_name
+                    .as_deref()
+                    .map(|name| self.update_pinned_banner(id, name))
+            })
+            .flatten();
         let channel = channel_name.as_deref().and_then(|c| self.state.channel(c));
         // SplitHeader::updateChannelText
         let (title, tooltip) = channel.map_or_else(
@@ -2734,6 +2756,10 @@ impl ChatterinoApp {
                         viewer_count: self.settings.get(&keys::HEADER_VIEWER_COUNT),
                         game: self.settings.get(&keys::HEADER_GAME),
                         stream_title: self.settings.get(&keys::HEADER_STREAM_TITLE),
+                        hide_viewer_count_and_duration: crate::streamer_mode::hides(
+                            &self.settings,
+                            &keys::STREAMER_MODE_HIDE_VIEWER_COUNT_AND_DURATION,
+                        ),
                     },
                 )
             },
@@ -2867,6 +2893,11 @@ impl ChatterinoApp {
                 moderation_click = Some(false);
             }
         }
+        // `pinButton_`: the channel has a pinned message.
+        let pin_toggled = match (pin_banner, channel_name.as_deref()) {
+            (Some(shown), Some(name)) => self.pin_button_ui(&mut header_ui, name, shown),
+            _ => false,
+        };
         title_response.context_menu(|ui| {
             if let Some(a) = split_menu::menu_ui(ui, &self.split_menu_entries(&split)) {
                 menu = Some(a);
@@ -2895,6 +2926,9 @@ impl ChatterinoApp {
         }
         if let (Some(mode), Some(name)) = (room_mode, channel_name.as_deref()) {
             self.room_mode_picked(id, name, mode);
+        }
+        if pin_toggled && let Some(banner) = self.pinned_banners.get_mut(&id) {
+            banner.toggle();
         }
         // The moderation button: a left click toggles moderation mode, or
         // opens the settings first when there are no buttons yet; other
@@ -3016,6 +3050,17 @@ impl ChatterinoApp {
             }
             None => {}
         }
+
+        // `PinnedMessageWidget`, between the header and the messages.
+        let body_top = if split.kind == "twitch" {
+            let area = egui::Rect::from_min_max(
+                egui::pos2(rect.min.x, body_top),
+                egui::pos2(rect.max.x, rect.max.y - input_height),
+            );
+            body_top + self.pinned_banner_ui(ui, id, &name, area)
+        } else {
+            body_top
+        };
 
         // Messages.
         let chat_rect = egui::Rect::from_min_max(
@@ -3187,7 +3232,10 @@ impl ChatterinoApp {
     /// (`HighlightController` listens to `sharedHighlights`; ignores are
     /// read from the settings for every message).
     fn apply_highlight_settings(&mut self) {
-        let generation = self.settings.generation();
+        // Streamer mode turning on or off (also when detected) changes
+        // what is applied here, like a settings change.
+        let generation = self.settings.generation() << 1
+            | u64::from(crate::streamer_mode::is_active(&self.settings));
         if self.applied_settings_generation == Some(generation) {
             return;
         }
@@ -3208,7 +3256,9 @@ impl ChatterinoApp {
             blocked_user_ids: old.blocked_user_ids.clone(),
             blocked_user_logins: old.blocked_user_logins.clone(),
         });
-        self.state.inline_whispers = s.get(&keys::INLINE_WHISPERS);
+        // IrcMessageHandler: `streamerModeSuppressInlineWhispers`.
+        self.state.inline_whispers = s.get(&keys::INLINE_WHISPERS)
+            && !crate::streamer_mode::hides(s, &keys::STREAMER_MODE_SUPPRESS_INLINE_WHISPERS);
         self.services.set_notify_options(notify_options(s));
         self.state
             .set_find_all_usernames(s.get(&keys::FIND_ALL_USERNAMES));
@@ -3300,14 +3350,14 @@ fn notification_sound(settings: &Settings) -> chatterino_core::highlights::Sound
 
 /// What `notifyTwitchChannelLive` looks at.
 fn notify_options(settings: &Settings) -> chatterino_core::notifications::NotifyOptions {
-    // Detecting streaming software isn't ported: only "Enabled" counts.
-    let streamer_mode = settings.get(&keys::ENABLE_STREAMER_MODE) == StreamerModeSetting::Enabled;
     chatterino_core::notifications::NotifyOptions {
         channels: settings
             .get_serde::<Vec<String>>(crate::settings_dialog::notifications::TWITCH_CHANNELS),
         suppress_initial: settings.get(&keys::SUPPRESS_INITIAL_LIVE_NOTIFICATION),
-        suppress_all: streamer_mode
-            && settings.get(&keys::STREAMER_MODE_SUPPRESS_LIVE_NOTIFICATIONS),
+        suppress_all: crate::streamer_mode::hides(
+            settings,
+            &keys::STREAMER_MODE_SUPPRESS_LIVE_NOTIFICATIONS,
+        ),
         // Toasts are for Windows (`Toasts::isEnabled`).
         toast: cfg!(windows) && settings.get(&keys::NOTIFICATION_TOAST),
         play_sound: settings.get(&keys::NOTIFICATION_PLAY_SOUND),
@@ -3525,11 +3575,17 @@ impl eframe::App for ChatterinoApp {
         self.user_cards.set_header_options(header_options);
         let hidden = crate::chat_view::HiddenMessages {
             moderated: self.settings.get(&keys::HIDE_MODERATED),
-            // Streamer mode's "Hide moderation actions" (only "Enabled"
-            // counts: detecting streaming software isn't ported).
+            // `hideModerationActions || shouldHideModActions()`.
             moderation_actions: self.settings.get(&keys::HIDE_MODERATION_ACTIONS)
-                || (self.settings.get(&keys::ENABLE_STREAMER_MODE) == StreamerModeSetting::Enabled
-                    && self.settings.get(&keys::STREAMER_MODE_HIDE_MOD_ACTIONS)),
+                || crate::streamer_mode::hides(
+                    &self.settings,
+                    &keys::STREAMER_MODE_HIDE_MOD_ACTIONS,
+                ),
+            // `shouldHideRestrictedUsers()`.
+            restricted: crate::streamer_mode::hides(
+                &self.settings,
+                &keys::STREAMER_MODE_HIDE_RESTRICTED_USERS,
+            ),
         };
         self.chat_view.set_hidden_messages(hidden);
         self.search_popups.set_hidden_messages(hidden);
@@ -4008,9 +4064,10 @@ fn moderation_options(settings: &Settings) -> chatterino_core::moderation::Moder
             settings.get(&keys::DELETED_MESSAGE_LENGTH_LIMIT),
         )
         .unwrap_or(0),
-        hide_blocked_term_text: settings.get(&keys::ENABLE_STREAMER_MODE)
-            == StreamerModeSetting::Enabled
-            && settings.get(&keys::STREAMER_MODE_HIDE_BLOCKED_TERM_TEXT),
+        hide_blocked_term_text: crate::streamer_mode::hides(
+            settings,
+            &keys::STREAMER_MODE_HIDE_BLOCKED_TERM_TEXT,
+        ),
     }
 }
 

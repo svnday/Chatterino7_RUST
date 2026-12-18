@@ -26,6 +26,7 @@ egui_extras.workspace = true
 rfd.workspace = true
 avif-rust.workspace = true
 image.workspace = true
+mime_guess.workspace = true
 reqwest.workspace = true
 chatterino-twitch.workspace = true
 chrono.workspace = true

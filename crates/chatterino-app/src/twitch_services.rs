@@ -14,8 +14,10 @@ use std::time::{Duration, Instant};
 use chatterino_core::ChatState;
 use chatterino_core::moderation::ModerationOptions;
 use chatterino_core::recent_messages::{self, HistoryRequest};
-use chatterino_helix::{ChannelInfo, Helix, Stream};
-use chatterino_liveupdates::{BttvLiveUpdates, SeventvEventApi, bttv, seventv};
+use chatterino_helix::{ChannelInfo, Helix, PinnedChatMessage, Stream};
+use chatterino_liveupdates::{
+    BttvLiveUpdates, SeventvEventApi, TwitchPubSub, bttv, seventv, twitch_pubsub,
+};
 use chatterino_providers::badges as third_party;
 use chatterino_providers::seventv as seventv_emotes;
 use chatterino_providers::{EmoteMap, bttv as bttv_emotes};
@@ -122,6 +124,8 @@ enum Update {
     Bttv(bttv::Event),
     EventSub(chatterino_eventsub::Notification),
     Seventv(seventv::Event),
+    /// Twitch PubSub's `pinned-chat-updates-v1`.
+    PubSub(twitch_pubsub::Event),
     /// Forget what belonged to the previous account: its Twitch emotes and
     /// the users it whispered with (`TwitchAccount::whisperUsers_`).
     AccountChanged,
@@ -177,6 +181,45 @@ enum Update {
         login: String,
         blocked: bool,
     },
+    /// The answer to the `request`th `refreshPinnedMessage` of a channel.
+    Pinned {
+        channel: String,
+        request: u64,
+        pin: Option<PinnedChatMessage>,
+    },
+    /// `refreshPinnedMessage`, after we pinned or unpinned a message, so
+    /// the banner doesn't wait for PubSub.
+    RefreshPinned {
+        channel: String,
+    },
+    /// `clearPinnedMessage`.
+    ClearPinned {
+        channel: String,
+    },
+}
+
+/// Asks [`TwitchServices`] to fetch a channel's pinned message again, or
+/// to forget it, from a finished command.
+#[derive(Clone)]
+pub struct PinnedNotifier {
+    tx: Sender<Update>,
+    ctx: egui::Context,
+}
+
+impl PinnedNotifier {
+    pub fn refresh(&self, channel: &str) {
+        let _ = self.tx.send(Update::RefreshPinned {
+            channel: channel.to_owned(),
+        });
+        self.ctx.request_repaint();
+    }
+
+    pub fn clear(&self, channel: &str) {
+        let _ = self.tx.send(Update::ClearPinned {
+            channel: channel.to_owned(),
+        });
+        self.ctx.request_repaint();
+    }
 }
 
 /// A live notification to act on: toast, sound, taskbar flash.
@@ -220,6 +263,8 @@ pub struct TwitchServices {
     alerts: Vec<LiveAlert>,
     bttv: Option<BttvLiveUpdates>,
     seventv: Option<SeventvEventApi>,
+    /// `Application::twitchPubSub`.
+    pubsub: TwitchPubSub,
     /// 7TV user and emote set of each channel (`seventvUserID_` etc.).
     seventv_channels: HashMap<String, seventv_emotes::ChannelInfo>,
     /// Our user ID, for BTTV's `broadcast_me`; empty when anonymous.
@@ -240,6 +285,16 @@ pub struct TwitchServices {
     /// The EventSub subscriptions we hold (`eventSub*Handle`s).
     eventsub_subscriptions: std::collections::BTreeSet<chatterino_helix::SubscriptionRequest>,
     moderation: ModerationOptions,
+    /// `TwitchChannel::pinnedMessage_` by channel name.
+    pinned: HashMap<String, PinnedChatMessage>,
+    /// `pinnedMessageRequestId_` by channel name.
+    pinned_requests: HashMap<String, u64>,
+    next_pinned_request: u64,
+    /// Channels whose pinned message was asked for since their room ID
+    /// became known (`roomIdChanged`), for the current account.
+    pinned_checked: HashSet<String>,
+    /// Channels we moderate: `setMod(true)` fetches the pin again.
+    pinned_mods: HashSet<String>,
 }
 
 impl TwitchServices {
@@ -262,6 +317,8 @@ impl TwitchServices {
             forward(&runtime, events, tx.clone(), ctx.clone(), Update::Seventv);
             api
         });
+        let (pubsub, pins) = TwitchPubSub::start(&liveupdates_url(twitch_pubsub::URL));
+        forward(&runtime, pins, tx.clone(), ctx.clone(), Update::PubSub);
         let (eventsub, notifications) = chatterino_eventsub::EventSub::start(
             &liveupdates_url(chatterino_eventsub::URL),
             helix.clone(),
@@ -293,6 +350,7 @@ impl TwitchServices {
             alerts: Vec::new(),
             bttv,
             seventv,
+            pubsub,
             seventv_channels: HashMap::new(),
             user_id: String::new(),
             login: String::new(),
@@ -303,6 +361,11 @@ impl TwitchServices {
             eventsub,
             eventsub_subscriptions: std::collections::BTreeSet::new(),
             moderation: ModerationOptions::default(),
+            pinned: HashMap::new(),
+            pinned_requests: HashMap::new(),
+            next_pinned_request: 0,
+            pinned_checked: HashSet::new(),
+            pinned_mods: HashSet::new(),
         }
     }
 
@@ -365,6 +428,86 @@ impl TwitchServices {
             self.seventv_me = None;
             self.next_seventv_activity.clear();
             self.load_seventv_user();
+            // The pins are fetched again as the new account.
+            self.pinned.clear();
+            self.pinned_requests.clear();
+            self.pinned_checked.clear();
+            self.pinned_mods.clear();
+        }
+    }
+
+    /// `TwitchChannel::getPinnedMessage`.
+    pub fn pinned(&self, channel: &str) -> Option<&PinnedChatMessage> {
+        self.pinned.get(channel)
+    }
+
+    /// `clearPinnedMessage`: the pin ran out.
+    pub fn clear_pinned(&mut self, channel: &str) {
+        self.pinned.remove(channel);
+    }
+
+    pub fn pinned_notifier(&self) -> PinnedNotifier {
+        PinnedNotifier {
+            tx: self.tx.clone(),
+            ctx: self.ctx.clone(),
+        }
+    }
+
+    /// `refreshPinnedMessage`.
+    fn refresh_pinned(&mut self, channel: &str, room_id: &str) {
+        if self.user_id.is_empty() || !self.helix.has_credentials() {
+            return;
+        }
+        self.next_pinned_request += 1;
+        let request = self.next_pinned_request;
+        self.pinned_requests.insert(channel.to_owned(), request);
+        let (helix, tx, ctx) = (self.helix.clone(), self.tx.clone(), self.ctx.clone());
+        let (channel, room_id, me) = (channel.to_owned(), room_id.to_owned(), self.user_id.clone());
+        self.runtime.spawn(async move {
+            match helix.get_pinned_chat_message(&room_id, &me).await {
+                Ok(pin) => {
+                    let _ = tx.send(Update::Pinned {
+                        channel,
+                        request,
+                        pin,
+                    });
+                    ctx.request_repaint();
+                }
+                Err(err) => {
+                    tracing::warn!("Failed to fetch pinned message: {}", err.message);
+                }
+            }
+        });
+    }
+
+    /// `roomIdChanged` and `setMod(true)` fetch the pinned message.
+    fn poll_pinned(&mut self, state: &ChatState) {
+        self.pinned_checked.retain(|c| {
+            state
+                .channel(c)
+                .is_some_and(|c| c.room_state.room_id.is_some())
+        });
+        self.pinned_mods
+            .retain(|c| state.channel(c).is_some_and(|c| c.is_mod));
+        self.pinned.retain(|c, _| state.channel(c).is_some());
+        self.pinned_requests
+            .retain(|c, _| state.channel(c).is_some());
+        if self.user_id.is_empty() || !self.helix.has_credentials() {
+            return;
+        }
+        let mut wanted = Vec::new();
+        for channel in &state.channels {
+            let Some(room_id) = channel.room_state.room_id.as_deref() else {
+                continue;
+            };
+            let new_room = self.pinned_checked.insert(channel.name.clone());
+            let new_mod = channel.is_mod && self.pinned_mods.insert(channel.name.clone());
+            if new_room || new_mod {
+                wanted.push((channel.name.clone(), room_id.to_owned()));
+            }
+        }
+        for (channel, room_id) in wanted {
+            self.refresh_pinned(&channel, &room_id);
         }
     }
 
@@ -650,6 +793,8 @@ impl TwitchServices {
             self.next_immediate
                 .saturating_duration_since(Instant::now()),
         );
+        // TwitchChannel::refreshPubSub
+        self.pubsub.listen_to_pinned_chat_updates(room_id);
         if let Some(bttv) = &self.bttv {
             bttv.join_channel(room_id, &self.user_id);
         }
@@ -900,6 +1045,7 @@ impl TwitchServices {
     /// Runs timers and applies finished work. Call once per frame.
     pub fn poll(&mut self, state: &mut ChatState, moderation: &ModerationOptions) {
         self.refresh_eventsub(state);
+        self.poll_pinned(state);
         if let Ok(mut personal) = state.personal_emotes.write() {
             personal.set_own_user(&self.user_id);
         }
@@ -1123,6 +1269,33 @@ impl TwitchServices {
                     *own = emotes;
                 }
             }
+            Update::Pinned {
+                channel,
+                request,
+                pin,
+            } => {
+                if self.pinned_requests.get(&channel) == Some(&request) {
+                    match pin {
+                        Some(pin) => {
+                            self.pinned.insert(channel, pin);
+                        }
+                        None => {
+                            self.pinned.remove(&channel);
+                        }
+                    }
+                }
+            }
+            Update::RefreshPinned { channel } => {
+                if let Some(room_id) = state
+                    .channel(&channel)
+                    .and_then(|c| c.room_state.room_id.clone())
+                {
+                    self.refresh_pinned(&channel, &room_id);
+                }
+            }
+            Update::ClearPinned { channel } => {
+                self.pinned.remove(&channel);
+            }
             Update::Blocked { id, login, blocked } => {
                 let mut ignores = state.ignores().clone();
                 if blocked {
@@ -1198,6 +1371,27 @@ impl TwitchServices {
                 state.apply_eventsub(&n.subscription_type, &n.event, n.timestamp);
             }
             Update::Seventv(event) => self.apply_seventv(state, event),
+            // TwitchIrcServer: another moderator pinned or unpinned.
+            Update::PubSub(event) => {
+                let (twitch_pubsub::Event::Pinned { channel_id }
+                | twitch_pubsub::Event::Unpinned { channel_id }) = &event;
+                let Some(channel) = state
+                    .channels
+                    .iter()
+                    .find(|c| c.room_state.room_id.as_deref() == Some(channel_id.as_str()))
+                    .map(|c| c.name.clone())
+                else {
+                    return;
+                };
+                match event {
+                    twitch_pubsub::Event::Pinned { channel_id } => {
+                        self.refresh_pinned(&channel, &channel_id);
+                    }
+                    twitch_pubsub::Event::Unpinned { .. } => {
+                        self.pinned.remove(&channel);
+                    }
+                }
+            }
         }
     }
 

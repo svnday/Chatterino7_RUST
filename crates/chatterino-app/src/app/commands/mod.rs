@@ -10,7 +10,7 @@ mod chat_settings;
 mod misc;
 mod moderation;
 mod participation;
-mod pin;
+pub(super) mod pin;
 mod reply;
 mod technorino;
 mod twitch;
