@@ -6,9 +6,11 @@
 
 pub mod accounts;
 mod chat_options;
+pub mod crash;
 pub mod emotes;
 mod repaint;
 mod session;
+pub mod settings_pages;
 pub mod sound;
 pub mod streamer_mode;
 pub mod twitch_services;
