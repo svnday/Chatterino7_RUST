@@ -23,6 +23,8 @@ const SEARCH_SIZE: (f32, f32) = (400.0, 600.0);
 
 pub(super) struct SearchDialog {
     title: String,
+    /// The split it searches, if one.
+    split: Option<SplitId>,
     /// What was searched: the sources' messages when it opened, oldest
     /// first, shared with their channels.
     snapshot: Vec<Arc<Message>>,
@@ -107,6 +109,7 @@ impl ChatWindow {
             list,
             query,
             searched: None,
+            split,
             focus: true,
             _events: [edited, cancelled],
         };
@@ -114,7 +117,7 @@ impl ChatWindow {
     }
 
     /// A search result's row.
-    fn search_result(&mut self, id: u64, index: usize) -> AnyElement {
+    fn search_result(&mut self, id: u64, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(Dialog::Search(dialog)) = self.dialogs.open.get(&id).map(|o| &o.dialog) else {
             return div().into_any_element();
         };
@@ -127,7 +130,10 @@ impl ChatWindow {
         } else {
             message.seq
         };
+        let on_action = Self::dialog_on_action(dialog.split, cx);
         let mut assets = Assets {
+            on_action: &on_action,
+            can_reply: false,
             images: &mut self.images,
             badges: &self.session.emotes.badges,
             channel: &message.channel,
@@ -211,7 +217,7 @@ impl ChatWindow {
                     list(dialog.list.clone(), move |index, _, cx| {
                         this.upgrade().map_or_else(
                             || div().into_any_element(),
-                            |this| this.update(cx, |this, _| this.search_result(id, index)),
+                            |this| this.update(cx, |this, cx| this.search_result(id, index, cx)),
                         )
                     })
                     .size_full(),

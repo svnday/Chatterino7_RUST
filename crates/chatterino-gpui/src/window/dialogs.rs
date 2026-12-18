@@ -22,7 +22,11 @@ use super::ChatWindow;
 use super::chatter_list::ChatterListDialog;
 use super::search::SearchDialog;
 use super::user_card::CardDialog;
-use crate::message::theme_color;
+use std::rc::Rc;
+
+use chatterino_session::commands::CommandHost;
+
+use crate::message::{ChatAction, OnAction, theme_color};
 
 /// What a dialog window shows.
 pub(super) enum Dialog {
@@ -163,6 +167,31 @@ impl Render for DialogRoot {
 }
 
 impl ChatWindow {
+    /// Where clicks in a dialog's messages go: links open, names open a
+    /// user card and reply lines their thread, for `split` (else the
+    /// selected split). The rest needs the split's own window.
+    pub(super) fn dialog_on_action(split: Option<SplitId>, cx: &mut Context<Self>) -> OnAction {
+        let this = cx.weak_entity();
+        Rc::new(move |action, window, cx| {
+            if !matches!(
+                action,
+                ChatAction::OpenLink(_)
+                    | ChatAction::UserCard { .. }
+                    | ChatAction::ViewThread { .. }
+            ) {
+                return;
+            }
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |this, cx| {
+                    let split = split.or_else(|| CommandHost::main_selected_split(this));
+                    if let Some(split) = split {
+                        this.chat_action(split, action, window, cx);
+                    }
+                });
+            }
+        })
+    }
+
     /// Opens the dialogs commands asked for.
     pub(super) fn open_requested_dialogs(&mut self, cx: &mut Context<Self>) {
         for request in std::mem::take(&mut self.dialogs.requested) {

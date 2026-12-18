@@ -179,7 +179,7 @@ impl ChatWindow {
             }
             CardAction::OpenChannelInPopup(name) => {
                 // Where it says so, if popups aren't there yet.
-                if let Some(channel) = self.focus_split.and_then(|s| self.split_channel(s)) {
+                if let Some(channel) = self.focus_split.and_then(|s| self.split_channel_name(s)) {
                     self.command_channel = channel;
                 }
                 CommandHost::open_in_popup(self, &name);
@@ -199,7 +199,7 @@ impl ChatWindow {
     }
 
     /// The channel `split` shows.
-    fn split_channel(&self, split: SplitId) -> Option<String> {
+    pub(super) fn split_channel_name(&self, split: SplitId) -> Option<String> {
         self.session
             .layout
             .windows
@@ -251,7 +251,7 @@ impl ChatWindow {
     }
 
     /// The card's message at `index`.
-    fn card_message(&mut self, id: u64, index: usize) -> AnyElement {
+    fn card_message(&mut self, id: u64, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(Dialog::UserCard(card)) = self.dialogs.open.get(&id).map(|o| &o.dialog) else {
             return div().into_any_element();
         };
@@ -259,7 +259,10 @@ impl ChatWindow {
             return div().into_any_element();
         };
         let channel = card.info.channel.clone();
+        let on_action = Self::dialog_on_action(Some(card.info.split), cx);
         let mut assets = Assets {
+            on_action: &on_action,
+            can_reply: false,
             images: &mut self.images,
             badges: &self.session.emotes.badges,
             channel: &channel,
@@ -692,7 +695,7 @@ impl ChatWindow {
                     list(card.list.clone(), move |index, _, cx| {
                         this.upgrade().map_or_else(
                             || div().into_any_element(),
-                            |this| this.update(cx, |this, _| this.card_message(id, index)),
+                            |this| this.update(cx, |this, cx| this.card_message(id, index, cx)),
                         )
                     })
                     .size_full(),
