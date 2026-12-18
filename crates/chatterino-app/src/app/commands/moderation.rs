@@ -595,7 +595,12 @@ fn is_uuid(text: &str) -> bool {
 }
 
 /// `deleteMessages`: `/clear` without a message ID.
-fn delete_messages(app: &mut ChatterinoApp, ctx: &CommandContext, message_id: Option<String>) {
+fn delete_messages(
+    app: &mut ChatterinoApp,
+    ctx: &CommandContext,
+    room_id: String,
+    message_id: Option<String>,
+) {
     let command = if message_id.is_some() {
         "/delete"
     } else {
@@ -606,13 +611,6 @@ fn delete_messages(app: &mut ChatterinoApp, ctx: &CommandContext, message_id: Op
             &ctx.channel,
             &format!("You must be logged in to use the {command} command."),
         );
-        return;
-    };
-    let Some(room_id) = app
-        .state
-        .channel(&ctx.channel)
-        .and_then(|c| c.room_state.room_id.clone())
-    else {
         return;
     };
     let helix = app.helix.clone();
@@ -627,17 +625,17 @@ fn delete_messages(app: &mut ChatterinoApp, ctx: &CommandContext, message_id: Op
 
 /// `/clear`.
 pub fn delete_all_messages(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
-    if twitch_room_id(app, ctx, "/clear").is_some() {
-        delete_messages(app, ctx, None);
+    if let Some(room_id) = twitch_room_id(app, ctx, "/clear") {
+        delete_messages(app, ctx, room_id, None);
     }
     String::new()
 }
 
 /// `/delete <msg-id>`.
 pub fn delete_one_message(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
-    if twitch_room_id(app, ctx, "/delete").is_none() {
+    let Some(room_id) = twitch_room_id(app, ctx, "/delete") else {
         return String::new();
-    }
+    };
     let Some(message_id) = ctx.words.get(1).cloned() else {
         app.add_system_message(
             &ctx.channel,
@@ -662,7 +660,7 @@ pub fn delete_one_message(app: &mut ChatterinoApp, ctx: &CommandContext) -> Stri
             return String::new();
         }
     }
-    delete_messages(app, ctx, Some(message_id));
+    delete_messages(app, ctx, room_id, Some(message_id));
     String::new()
 }
 

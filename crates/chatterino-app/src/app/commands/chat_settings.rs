@@ -240,8 +240,9 @@ pub fn slow(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
     };
     let mut duration: i64 = 30;
     if let Some(arg) = ctx.words.get(1) {
-        match arg.parse::<i64>() {
-            Ok(n) if n > 0 => duration = n,
+        // `toInt`: 32 bits.
+        match arg.parse::<i32>() {
+            Ok(n) if n > 0 => duration = i64::from(n),
             _ => {
                 app.add_system_message(
                     &ctx.channel,

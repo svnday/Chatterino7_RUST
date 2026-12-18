@@ -1132,7 +1132,7 @@ fn forwarded_or_status(failure: Failure) -> Error {
         return failure.into_error(|_, _| ErrorKind::Unknown);
     };
     let message = if failure.message.is_empty() {
-        format!("HTTP status {status}")
+        status.to_string()
     } else {
         failure.message
     };

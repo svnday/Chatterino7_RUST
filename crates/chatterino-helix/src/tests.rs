@@ -593,7 +593,7 @@ async fn warn_chat_settings_suspicious_and_shield() {
         .remove_suspicious_user("1", "2", "3")
         .await
         .unwrap_err();
-    assert_eq!(err.message, "HTTP status 403");
+    assert_eq!(err.message, "403");
 
     assert!(helix.update_shield_mode("1", "2", true).await.unwrap());
     assert_eq!(

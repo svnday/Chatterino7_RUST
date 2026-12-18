@@ -169,7 +169,9 @@ pub fn notice_text(text: &str, msg_id: Option<&str>, login: Option<&str>) -> Opt
 
 /// `MessageBuilder::makeListOfUsersMessage` for Helix users (`/mods`,
 /// `/vips`): the prefix, then each `(display name, login)` as a clickable
-/// name in its user color, separated by commas.
+/// name in its user color, separated by commas. The text has a space
+/// after the prefix, which the C++ Helix overload leaves out (a bug that
+/// only shows in search and copied text).
 pub fn list_of_users_message(
     prefix: &str,
     users: &[(String, String)],
