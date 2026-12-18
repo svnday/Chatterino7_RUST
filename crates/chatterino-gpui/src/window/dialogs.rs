@@ -64,6 +64,8 @@ pub(super) enum Request {
 pub(super) struct Dialogs {
     pub(super) open: HashMap<u64, OpenDialog>,
     pub(super) requested: Vec<Request>,
+    /// The quick switcher, when open (drawn in the main window).
+    pub(super) switcher: Option<super::quick_switcher::QuickSwitcher>,
     next_id: u64,
 }
 

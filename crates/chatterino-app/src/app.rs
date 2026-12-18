@@ -1004,23 +1004,7 @@ impl ChatterinoApp {
         self.window()
             .tabs
             .iter()
-            .map(|tab| chatterino_core::quick_switcher::TabEntry {
-                uid: tab.uid.0,
-                title: tab.title(),
-                splits: tab
-                    .splits
-                    .splits()
-                    .iter()
-                    .map(|s| {
-                        let name = match s.kind.as_str() {
-                            "twitch" => s.channel.clone(),
-                            "" => String::new(),
-                            kind => format!("/{kind}"),
-                        };
-                        (s.id, name)
-                    })
-                    .collect(),
-            })
+            .map(chatterino_core::quick_switcher::TabEntry::from_tab)
             .collect()
     }
 

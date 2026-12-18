@@ -5,6 +5,7 @@ mod chatter_list;
 mod dialogs;
 mod emote_picker;
 mod manage;
+mod quick_switcher;
 mod search;
 mod typing;
 mod user_card;
@@ -808,6 +809,7 @@ impl Render for ChatWindow {
             .child(self.tab_bar(cx))
             .child(body)
             .children(self.prompt_overlay(cx))
+            .children(self.quick_switcher_overlay(window, cx))
             .children(self.menu_overlay(window, cx))
     }
 }
