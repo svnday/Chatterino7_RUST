@@ -903,13 +903,23 @@ impl ChatterinoApp {
         if !self.account_popup {
             return;
         }
+        // Open away from the window edge the button sits on.
+        let (popup_pos, popup_pivot) = match self.settings.get(&keys::TAB_DIRECTION) {
+            chatterino_settings::enums::NotebookTabLocation::Bottom => {
+                (button.rect.left_top(), egui::Align2::RIGHT_BOTTOM)
+            }
+            chatterino_settings::enums::NotebookTabLocation::Left => {
+                (button.rect.left_bottom(), egui::Align2::LEFT_TOP)
+            }
+            _ => (button.rect.left_bottom(), egui::Align2::RIGHT_TOP),
+        };
         let current = self.account.as_ref().map(|a| a.login.clone());
         let mut chosen = None;
         let mut manage = false;
         let area = egui::Area::new(egui::Id::unique("account-switch-popup"))
             .order(egui::Order::Foreground)
-            .fixed_pos(button.rect.left_bottom())
-            .pivot(egui::Align2::RIGHT_TOP)
+            .fixed_pos(popup_pos)
+            .pivot(popup_pivot)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_width(200.0);
@@ -1025,19 +1035,26 @@ impl ChatterinoApp {
 
     /// The `openTab` hotkey action.
     fn open_tab_by(&mut self, target: &str) {
-        let count = self.main_window().tabs.len();
+        // Notebook::selectLastTab / selectVisibleIndex: counting only the
+        // tabs the visibility filter lets through.
+        let passes = self.filter_passes();
         let index = match target {
-            "last" => count - 1,
+            "last" if passes.len() > 1 => passes.iter().rposition(|p| *p),
+            "last" => None,
             "next" | "previous" => {
                 self.select_neighbor_tab(target == "next");
                 return;
             }
-            n => match n.parse::<usize>() {
-                Ok(i) if i < count => i,
-                _ => return,
-            },
+            n => n.parse::<usize>().ok().and_then(|n| {
+                passes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| **p)
+                    .nth(n)
+                    .map(|(i, _)| i)
+            }),
         };
-        if count > 1 || target.parse::<usize>().is_ok() {
+        if let Some(index) = index {
             self.select_tab(index);
         }
     }

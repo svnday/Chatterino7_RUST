@@ -145,15 +145,19 @@ impl ChatterinoApp {
     /// `selectNextTab` / `selectPreviousTab`, skipping tabs the filter
     /// hides.
     pub(super) fn select_neighbor_tab(&mut self, forward: bool) {
-        let visibility = self.filter_visibility();
-        let passes: Vec<bool> = self
-            .tab_infos()
-            .iter()
-            .map(|t| nb::passes_filter(visibility, t.always_show, t.live.live))
-            .collect();
+        let passes = self.filter_passes();
         if let Some(i) = nb::neighbor(&passes, self.selected_tab_index(), forward) {
             self.select_tab(i);
         }
+    }
+
+    /// Which tabs the `tabVisibilityFilter_` lets through.
+    pub(super) fn filter_passes(&self) -> Vec<bool> {
+        let visibility = self.filter_visibility();
+        self.tab_infos()
+            .iter()
+            .map(|t| nb::passes_filter(visibility, t.always_show, t.live.live))
+            .collect()
     }
 
     /// The "Tab visibility" entries and the `setTabVisibility` hotkey.
@@ -277,7 +281,7 @@ impl ChatterinoApp {
             .collect();
         let widths: Vec<f32> = galleys
             .iter()
-            .map(|g| (g.size().x + extra).clamp(TAB_HEIGHT, 150.0))
+            .map(|g| (g.size().x + extra).floor().clamp(TAB_HEIGHT, 150.0))
             .collect();
         // The notebook's own buttons: settings, then the account.
         let show_settings = !self.settings.get(&keys::HIDE_PREFERENCES_BUTTON);
@@ -291,7 +295,7 @@ impl ChatterinoApp {
             let text = ui
                 .painter()
                 .layout_no_wrap(label, style.font.clone(), Color32::PLACEHOLDER);
-            buttons.push(text.size().x + 2.0 * ui.spacing().button_padding.x + 4.0);
+            buttons.push((text.size().x + 2.0 * ui.spacing().button_padding.x + 4.0).ceil());
         }
         if show_settings {
             buttons.push(TAB_HEIGHT);
@@ -472,8 +476,8 @@ impl ChatterinoApp {
         };
         let mut x_rect = Rect::from_min_size(
             pos2(
-                rect.right() - (20.0 - reducer),
-                rect.center().y - center_adjustment,
+                rect.right() - 1.0 - (20.0 - reducer),
+                rect.top() + ((rect.height() - 1.0) / 2.0).floor() - center_adjustment,
             ),
             vec2(x_size, x_size),
         );

@@ -111,7 +111,8 @@ fn horizontal(input: &LayoutInput) -> NotebookLayout {
         let count = input.tab_widths.len();
         for (i, w) in input.tab_widths.iter().copied().enumerate() {
             let is_last = i + 1 == count;
-            let fits = (if is_last { ADD_BUTTON } else { 0.0 }) + x + w <= right;
+            // `addButtonWidth` is the full tab height here.
+            let fits = (if is_last { TAB_HEIGHT } else { 0.0 }) + x + w <= right;
             if i != 0 && !fits {
                 grow_line(&mut out.tabs[row_start..i], left, right, input.grow_lines);
                 y += TAB_HEIGHT * reverse;
@@ -136,12 +137,12 @@ fn horizontal(input: &LayoutInput) -> NotebookLayout {
         let tabs_start = input.height - consumed - SPACING;
         out.lines
             .push(Rect::new(0.0, tabs_start, input.width, SPACING));
-        out.page = Rect::new(0.0, 0.0, input.width, tabs_start);
+        out.page = Rect::new(0.0, 0.0, input.width, tabs_start.max(0.0));
     } else {
         let y = y.max(consumed_button_heights).max(min_area);
         out.lines.push(Rect::new(0.0, y, input.width, SPACING));
         let top = y + SPACING;
-        out.page = Rect::new(0.0, top, input.width, input.height - top);
+        out.page = Rect::new(0.0, top, input.width, (input.height - top).max(0.0));
     }
     out
 }
@@ -174,7 +175,7 @@ fn vertical(input: &LayoutInput) -> NotebookLayout {
     let left = SPACING;
     let right = input.width - SPACING;
     let mut out = NotebookLayout {
-        tabs: vec![Rect::new(0.0, 0.0, 0.0, 0.0); input.tab_widths.len()],
+        tabs: Vec::new(),
         add_button: None,
         buttons: Vec::new(),
         lines: Vec::new(),
@@ -211,6 +212,7 @@ fn vertical(input: &LayoutInput) -> NotebookLayout {
     let per_column = ((input.height - top) / (TAB_HEIGHT + TAB_SPACER)).floor() as usize;
 
     if input.show_tabs && per_column > 0 {
+        out.tabs = vec![Rect::new(0.0, 0.0, 0.0, 0.0); input.tab_widths.len()];
         let count = input.tab_widths.len() + 1;
         let columns = count.div_ceil(per_column);
         for col in 0..columns {
@@ -256,11 +258,11 @@ fn vertical(input: &LayoutInput) -> NotebookLayout {
         let consumed = (right - x).max(consumed_button_widths).max(min_area);
         let tabs_start = right - consumed;
         line_offset = tabs_start;
-        out.page = Rect::new(0.0, 0.0, tabs_start, input.height);
+        out.page = Rect::new(0.0, 0.0, tabs_start.max(0.0), input.height);
     } else {
         let x = x.max(consumed_button_widths).max(min_area);
         line_offset = x - SPACING;
-        out.page = Rect::new(x, 0.0, input.width - x, input.height);
+        out.page = Rect::new(x, 0.0, (input.width - x).max(0.0), input.height);
     }
     // Notebook::paintEvent: under the buttons, then down the side.
     if !input.buttons.is_empty() {
@@ -365,5 +367,8 @@ mod tests {
         let l = layout(&i);
         assert!(l.add_button.is_none());
         assert_eq!(l.page.y, 16.0);
+        let mut i = input(TabLocation::Left, &[50.0]);
+        i.show_tabs = false;
+        assert!(layout(&i).tabs.is_empty());
     }
 }
