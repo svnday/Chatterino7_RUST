@@ -48,6 +48,8 @@ impl Tutorial {
                 let Ok(decoder) =
                     image::codecs::gif::GifDecoder::new(std::io::Cursor::new(self.gif))
                 else {
+                    // Don't retry every frame.
+                    self.next_frame = now + 1.0;
                     return;
                 };
                 self.frames = Some(decoder.into_frames());
@@ -83,6 +85,8 @@ impl Tutorial {
                 _ => self.frames = None,
             }
         }
+        // Nothing decodes: try again later rather than every frame.
+        self.next_frame = now + 1.0;
     }
 }
 
@@ -191,6 +195,7 @@ impl ChatterinoApp {
                 super::is_muted_channel(&self.settings.get(&keys::MUTED_CHANNELS), name)
             }),
             mention_tab_highlights: self.settings.get(&keys::HIGHLIGHT_MENTIONS),
+            logged_in: self.account.is_some(),
             // The emote reload lands with the Technorino extras.
             can_reload_emotes: false,
             multi_children: children,

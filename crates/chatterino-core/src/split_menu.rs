@@ -80,6 +80,9 @@ pub struct MenuContext<'a> {
     pub muted: bool,
     /// `/highlighting/mentions`.
     pub mention_tab_highlights: bool,
+    /// An account is logged in ("Open whispers in browser" needs its
+    /// name; the anonymous one has no whispers page).
+    pub logged_in: bool,
     /// Channel emotes can be reloaded (the app has a reload path).
     pub can_reload_emotes: bool,
     /// A multi-channel split's children and the active one.
@@ -159,7 +162,7 @@ pub fn main_menu(ctx: &MenuContext, shortcut: &dyn Fn(MenuAction) -> String) -> 
     menu.push(item("Followed channels", A::FollowedChannels, shortcut));
     menu.push(MenuEntry::Separator);
 
-    if ctx.kind == "whispers" {
+    if ctx.kind == "whispers" && ctx.logged_in {
         menu.push(item(
             "Open whispers in browser",
             A::OpenWhispersInBrowser,
@@ -349,6 +352,7 @@ mod tests {
             muted: false,
             mention_tab_highlights: true,
             can_reload_emotes: true,
+            logged_in: true,
             multi_children: &[],
             multi_active: 0,
         }

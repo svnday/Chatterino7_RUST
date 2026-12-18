@@ -1625,10 +1625,11 @@ impl ChatterinoApp {
 
     /// `Split::openChatterList`.
     fn open_chatter_list(&mut self, split: SplitId) {
+        // Split::getSelectedChannel: a multi split's context channel too.
         let Some(name) = self
             .find_split(split)
-            .and_then(Split::twitch_channel)
-            .map(|c| Channel::new(c).name)
+            .filter(|s| matches!(s.kind.as_str(), "twitch" | "multi"))
+            .and_then(split_channel_name)
         else {
             return;
         };
@@ -2624,15 +2625,15 @@ impl ChatterinoApp {
             menu = split_menu::menu_ui(ui, &self.split_menu_entries(&split));
         });
         // SplitHeader::updateIcons: the chatter list button for mods.
-        if split.twitch_channel().is_some()
+        let chatters_icon = if self.theme.is_light {
+            egui::include_image!("../../../resources/buttons/chatters-lightMode.svg")
+        } else {
+            egui::include_image!("../../../resources/buttons/chatters-darkMode.svg")
+        };
+        if matches!(split.kind.as_str(), "twitch" | "multi")
             && channel.is_some_and(|c| self.has_mod_rights(c))
             && header_ui
-                .add(
-                    egui::Button::image(egui::include_image!(
-                        "../../../resources/buttons/chatters-darkMode.svg"
-                    ))
-                    .frame(false),
-                )
+                .add(egui::Button::image(chatters_icon).frame(false))
                 .on_hover_text("Chatter list")
                 .clicked()
         {
