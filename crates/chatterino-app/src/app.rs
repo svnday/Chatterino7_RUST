@@ -357,6 +357,9 @@ pub struct ChatterinoApp {
     pub crash_dialog: Option<LastRunCrashDialog>,
     /// The window title last sent to the OS.
     title: String,
+    /// Writes the chat logs (`Logging`).
+    logger: chatterino_core::logging::SharedLogger,
+    applied_logging_generation: Option<u64>,
     /// `Notebook::tabHistory_` of the main window.
     tab_history: chatterino_core::tab_history::TabHistory,
     quick_switcher: QuickSwitcher,
@@ -454,6 +457,7 @@ impl ChatterinoApp {
             helix.clone(),
             cc.egui_ctx.clone(),
         );
+        let logger = chatterino_core::logging::Logger::new(log_settings(&settings));
         let mut app = Self {
             runtime,
             ctx: cc.egui_ctx.clone(),
@@ -506,11 +510,14 @@ impl ChatterinoApp {
             theme_reload: None,
             crash_dialog: None,
             title: String::new(),
+            logger,
+            applied_logging_generation: None,
             tab_history: Default::default(),
             quick_switcher: QuickSwitcher::default(),
             window_hotkeys: Vec::new(),
             applied_hotkeys_generation: None,
         };
+        app.state.set_logger(Some(app.logger.clone()));
         app.command_items = commands::completion_items(&app.commands);
         app.load_theme();
         app.load_appearance();
@@ -2557,6 +2564,17 @@ impl ChatterinoApp {
 }
 
 impl ChatterinoApp {
+    /// Hands the `/logging` settings to the logger when they change
+    /// (`Logging` and `LoggingChannel` listen to them).
+    fn apply_logging_settings(&mut self) {
+        let generation = self.settings.generation();
+        if self.applied_logging_generation == Some(generation) {
+            return;
+        }
+        self.applied_logging_generation = Some(generation);
+        self.logger.set_settings(log_settings(&self.settings));
+    }
+
     /// Rebuilds highlights and ignores when their settings change
     /// (`HighlightController` listens to `sharedHighlights`; ignores are
     /// read from the settings for every message).
@@ -2703,6 +2721,7 @@ struct Appearance {
 impl eframe::App for ChatterinoApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.apply_highlight_settings();
+        self.apply_logging_settings();
         self.apply_appearance_settings();
         self.chat_view.fade_history = self.settings.get(&keys::FADE_MESSAGE_HISTORY);
         self.chat_view.color_usernames = self.settings.get(&keys::COLOR_USERNAMES);
@@ -2853,9 +2872,34 @@ impl eframe::App for ChatterinoApp {
         self.settings.save();
     }
 
+    fn on_exit(&mut self) {
+        // The logs get their closing lines.
+        self.logger.shutdown();
+    }
+
     fn auto_save_interval(&self) -> std::time::Duration {
         // `WindowManager::queueSave` waits a few seconds after a change.
         std::time::Duration::from_secs(10)
+    }
+}
+
+/// The `/logging` settings, and the reply options the log lines depend on.
+fn log_settings(settings: &Settings) -> chatterino_core::logging::LogSettings {
+    let listed: Vec<crate::settings_dialog::moderation::ChannelLog> =
+        settings.get_serde(chatterino_settings::keys::LOGGED_CHANNELS);
+    chatterino_core::logging::LogSettings {
+        enabled: settings.get(&keys::ENABLE_LOGGING),
+        only_listed: settings.get(&keys::ONLY_LOG_LISTED_CHANNELS),
+        listed: listed
+            .into_iter()
+            .map(|c| c.channel_name.to_lowercase())
+            .collect(),
+        separate_stream_logs: settings.get(&keys::SEPARATELY_STORE_STREAM_LOGS),
+        timestamp_format: settings.get(&keys::LOG_TIMESTAMP_FORMAT),
+        use_twitch_timestamps: settings.get(&keys::TRY_USE_TWITCH_TIMESTAMPS),
+        base_dir: crate::settings_dialog::moderation::logs_dir(settings).unwrap_or_default(),
+        strip_reply_mention: settings.get(&keys::STRIP_REPLY_MENTION),
+        hide_reply_context: settings.get(&keys::HIDE_REPLY_CONTEXT),
     }
 }
 
