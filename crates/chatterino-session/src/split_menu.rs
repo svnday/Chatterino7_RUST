@@ -4,6 +4,7 @@
 //! [`SplitCommand`] for the renderer to carry out.
 
 use chatterino_core::layout::Split;
+use chatterino_core::multi_channel::MultiChannel;
 use chatterino_core::split_menu::{self, MenuAction, MenuContext, MenuEntry, Toggle};
 use chatterino_core::{AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, WHISPERS_CHANNEL};
 use chatterino_settings::hotkeys::{Category, Hotkeys};
@@ -105,7 +106,43 @@ pub fn open_url(url: &str) {
     }
 }
 
+/// `changeMultichannelContext` and "Set Context": picks the channel a
+/// multi-channel split sends to: `next`, `prev` or an index.
+pub fn change_multichannel_context(split: &mut Split, arg: Option<&str>) -> bool {
+    let Some(spec) = split.multi.as_mut() else {
+        return false;
+    };
+    let mut multi = MultiChannel::new(spec.children.clone(), spec.indicator, spec.active);
+    match multi.change_context(arg) {
+        Ok(()) => {
+            spec.active = multi.active_index();
+            true
+        }
+        Err(err) => {
+            tracing::warn!(%err, "changeMultichannelContext");
+            false
+        }
+    }
+}
+
 impl Session {
+    /// The `reloadEmotes` split action (`Split::actions`) for `channel`:
+    /// its third-party emotes unless the argument is `subscriber`, and the
+    /// global Twitch badges unless it is `channel` or `subscriber`. Twitch
+    /// subscriber emotes are not reloaded: the Rust app has none to reload.
+    pub fn reload_emotes(&mut self, channel: &str, arg: Option<&str>) {
+        if channel.starts_with('/') {
+            return;
+        }
+        if arg != Some("subscriber") {
+            self.emotes
+                .reload_channel_emotes(channel, std::time::Instant::now());
+        }
+        if !matches!(arg, Some("channel" | "subscriber")) {
+            self.emotes.reload_global_badges(channel);
+        }
+    }
+
     /// `TwitchChannel::hasModRights`: moderator or broadcaster.
     pub fn has_mod_rights(&self, channel: &Channel) -> bool {
         channel.has_mod_rights()

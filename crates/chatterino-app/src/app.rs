@@ -1139,6 +1139,10 @@ impl ChatterinoApp {
                             self.reload_emotes(id, arg.as_deref());
                         }
                     }
+                    // Not loaded here: egui has these built in.
+                    WindowAction::OpenSettings
+                    | WindowAction::Zoom(_)
+                    | WindowAction::ReopenSplit => {}
                 }
             }
         }
@@ -1865,34 +1869,18 @@ impl ChatterinoApp {
         }
     }
 
-    /// The `reloadEmotes` split action (`Split::actions`): the channel's
-    /// third-party emotes unless the argument is `subscriber`, and the
-    /// global Twitch badges unless it is `channel` or `subscriber`. Twitch
-    /// subscriber emotes are not reloaded: the Rust app has none to reload.
+    /// The `reloadEmotes` split action (`Split::actions`).
     fn reload_emotes(&mut self, split: SplitId, arg: Option<&str>) {
-        let Some(channel) = self.split_channel(split).filter(|c| !c.starts_with('/')) else {
-            return;
-        };
-        if arg != Some("subscriber") {
-            self.session
-                .emotes
-                .reload_channel_emotes(&channel, std::time::Instant::now());
-        }
-        if !matches!(arg, Some("channel" | "subscriber")) {
-            self.session.emotes.reload_global_badges(&channel);
+        if let Some(channel) = self.split_channel(split) {
+            self.session.reload_emotes(&channel, arg);
         }
     }
 
     /// `changeMultichannelContext` and "Set Context": picks the channel a
     /// multi-channel split sends to.
     fn change_multichannel_context(&mut self, split: SplitId, arg: Option<&str>) {
-        let Some(spec) = self.split_mut(split).and_then(|s| s.multi.as_mut()) else {
-            return;
-        };
-        let mut multi = MultiChannel::new(spec.children.clone(), spec.indicator, spec.active);
-        match multi.change_context(arg) {
-            Ok(()) => spec.active = multi.active_index(),
-            Err(err) => tracing::warn!(%err, "changeMultichannelContext"),
+        if let Some(split) = self.split_mut(split) {
+            chatterino_session::split_menu::change_multichannel_context(split, arg);
         }
     }
 

@@ -2,10 +2,11 @@
 
 mod alerts;
 mod header;
+mod hotkeys;
 mod manage;
-mod typing;
 mod split_menu;
 mod streamlink;
+mod typing;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -149,6 +150,8 @@ pub struct ChatWindow {
     /// What `/copy` wants on the clipboard, written once the command
     /// returns: only then is there a GPUI context to write it with.
     copied: Option<String>,
+    /// The window and split hotkeys.
+    hotkeys: hotkeys::LoadedHotkeys,
     /// The split header menu that is open.
     split_menu: Option<split_menu::OpenMenu>,
     /// Streamlink's popups, oldest first; the first is shown.
@@ -204,6 +207,7 @@ impl ChatWindow {
             commands: commands::load(),
             command_channel: String::new(),
             copied: None,
+            hotkeys: hotkeys::LoadedHotkeys::default(),
             split_menu: None,
             streamlink_popups: Vec::new(),
             window_handle: None,
@@ -241,6 +245,7 @@ impl ChatWindow {
             }
         }
         self.send_alerts(cx);
+        self.load_hotkeys();
         self.poll_streamlink();
         self.sync_views(cx);
         cx.notify();
@@ -678,6 +683,7 @@ impl Render for ChatWindow {
             .flex_col()
             .bg(theme_color(self.theme.splits.background))
             .relative()
+            .capture_key_down(cx.listener(Self::hotkey_down))
             .child(self.tab_bar(cx))
             .child(body)
             .children(self.prompt_overlay(cx))

@@ -68,7 +68,6 @@ impl ChatWindow {
     }
 
     /// A split hotkey (`Split::addShortcuts`) for `split`.
-    #[allow(dead_code)]
     pub(super) fn split_hotkey(
         &mut self,
         split: SplitId,
@@ -145,14 +144,14 @@ impl ChatWindow {
     }
 
     /// A system message in the split's channel.
-    fn split_notice(&mut self, split: SplitId, text: &str) {
+    pub(super) fn split_notice(&mut self, split: SplitId, text: &str) {
         let name = self.split_by_id(split).and_then(split_channel_name);
         if let Some(channel) = name.and_then(|name| self.session.state.channel_mut(&name)) {
             channel.push(Message::system(text));
         }
     }
 
-    fn split_by_id(&self, id: SplitId) -> Option<&Split> {
+    pub(super) fn split_by_id(&self, id: SplitId) -> Option<&Split> {
         self.session
             .layout
             .windows
@@ -162,7 +161,7 @@ impl ChatWindow {
             .find(|split| split.id == id)
     }
 
-    fn split_mut(&mut self, id: SplitId) -> Option<&mut Split> {
+    pub(super) fn split_mut(&mut self, id: SplitId) -> Option<&mut Split> {
         self.session
             .layout
             .windows

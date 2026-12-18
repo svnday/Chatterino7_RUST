@@ -8,6 +8,7 @@ pub mod accounts;
 mod chat_options;
 pub mod commands;
 pub mod emotes;
+pub mod hotkeys;
 pub mod notifications;
 mod repaint;
 mod session;
