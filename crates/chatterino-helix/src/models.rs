@@ -86,6 +86,18 @@ pub struct Stream {
     pub tags: Vec<String>,
 }
 
+/// `HelixFollowedChannel`: a channel the user follows
+/// (`GET /channels/followed`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct FollowedChannel {
+    pub broadcaster_id: String,
+    pub broadcaster_login: String,
+    pub broadcaster_name: String,
+    /// ISO 8601.
+    pub followed_at: String,
+}
+
 /// `HelixGame`: a game or category.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
@@ -208,4 +220,13 @@ pub struct CheermoteSet {
     #[serde(rename = "type")]
     pub kind: String,
     pub tiers: Vec<CheermoteTier>,
+}
+
+/// `HelixBlock`: a user the account blocks.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Block {
+    pub user_id: String,
+    pub user_login: String,
+    pub display_name: String,
 }

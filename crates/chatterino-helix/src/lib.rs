@@ -257,6 +257,35 @@ impl Helix {
         first_or_not_found(self.fetch_users(&[id], &[]).await?)
     }
 
+    /// `Helix::loadBlocks`: the accounts's blocked users, at most 1000.
+    /// <https://dev.twitch.tv/docs/api/reference#get-user-block-list>
+    ///
+    /// Errors: `UserMissingScope`, `UserNotAuthorized`, `Forwarded`, `Unknown`.
+    pub async fn get_user_blocks(&self, user_id: &str) -> Result<Vec<Block>, Error> {
+        const BLOCK_LIMIT: usize = 1000;
+        let mut result = Vec::new();
+        let mut cursor = String::new();
+        loop {
+            let mut query = vec![("broadcaster_id", user_id), ("first", "100")];
+            if !cursor.is_empty() {
+                query.push(("after", cursor.as_str()));
+            }
+            let response = self
+                .get("users/blocks", &query)
+                .await
+                .map_err(|f| f.into_error(classify_list_error))?;
+            let page: Page<Block> = response.json()?;
+            if page.data.is_empty() {
+                return Ok(result);
+            }
+            result.extend(page.data);
+            cursor = page.pagination.cursor.unwrap_or_default();
+            if cursor.is_empty() || result.len() >= BLOCK_LIMIT {
+                return Ok(result);
+            }
+        }
+    }
+
     /// `Helix::blockUser`. The C++ reports any failure the same way.
     /// <https://dev.twitch.tv/docs/api/reference#block-user>
     pub async fn block_user(&self, target_user_id: &str) -> Result<(), Error> {
@@ -350,6 +379,55 @@ impl Helix {
     /// `Helix::getStreamByName`: `Some` if the user is live.
     pub async fn get_stream_by_name(&self, login: &str) -> Result<Option<Stream>, Error> {
         Ok(self.fetch_streams(&[], &[login]).await?.into_iter().next())
+    }
+
+    /// `Helix::getFollowedChannels`: every channel `user_id` follows,
+    /// following the cursor through all pages (100 per page).
+    /// <https://dev.twitch.tv/docs/api/reference/#get-followed-channels>
+    ///
+    /// Errors forward Twitch's message (`Forwarded`), or "Unknown error".
+    pub async fn get_followed_channels(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<FollowedChannel>, Error> {
+        self.get_all_pages("channels/followed", user_id).await
+    }
+
+    /// `Helix::getFollowedStreams`: the live streams among the channels
+    /// `user_id` follows, through all pages.
+    /// <https://dev.twitch.tv/docs/api/reference/#get-followed-streams>
+    pub async fn get_followed_streams(&self, user_id: &str) -> Result<Vec<Stream>, Error> {
+        self.get_all_pages("streams/followed", user_id).await
+    }
+
+    /// `Helix::paginate` with `user_id` and `first=100`.
+    async fn get_all_pages<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        user_id: &str,
+    ) -> Result<Vec<T>, Error> {
+        let mut all = Vec::new();
+        let mut cursor = String::new();
+        loop {
+            let mut query = vec![("user_id", user_id), ("first", "100")];
+            if !cursor.is_empty() {
+                query.push(("after", cursor.as_str()));
+            }
+            let response = self.get(path, &query).await.map_err(|f| {
+                let mut err = f.into_error(|_, _| ErrorKind::Forwarded);
+                if err.message.is_empty() {
+                    err.kind = ErrorKind::Unknown;
+                    err.message = "Unknown error".to_owned();
+                }
+                err
+            })?;
+            let page: Page<T> = response.json()?;
+            all.extend(page.data);
+            cursor = page.pagination.cursor.unwrap_or_default();
+            if cursor.is_empty() {
+                return Ok(all);
+            }
+        }
     }
 
     // ---------------------------------------------------------------- games

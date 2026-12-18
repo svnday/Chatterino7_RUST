@@ -2,7 +2,7 @@ mod commands;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
 use chatterino_core::commands::Execution;
@@ -22,7 +22,8 @@ use chatterino_providers::twitch::HelixAuth;
 use chatterino_settings::enums::StreamerModeSetting;
 use chatterino_settings::{Settings, keys};
 use chatterino_twitch::{
-    ClientConfig, ClientEvent, Credentials, ReadMode, RoomState, TwitchClient, TwitchEvent,
+    ClientConfig, ClientEvent, Credentials, ReadMode, RoomState, TokenStatus, TwitchClient,
+    TwitchEvent,
 };
 use eframe::egui::{self, Align2, FontId, Sense, vec2};
 use tokio::runtime::Handle;
@@ -299,11 +300,18 @@ enum OverlayButton {
     Down,
 }
 
+/// A token check's result for an account login.
+type TokenCheck = (String, TokenStatus);
+
 pub struct ChatterinoApp {
     runtime: Handle,
     ctx: egui::Context,
     client: TwitchClient,
     events: Receiver<ClientEvent>,
+    /// Results of the hourly token check (`next_token_check`).
+    token_checks: (Sender<TokenCheck>, Receiver<TokenCheck>),
+    next_token_check: Instant,
+    token_warned: bool,
     /// `None` when reading anonymously.
     account: Option<Account>,
     state: ChatState,
@@ -363,6 +371,7 @@ pub struct ChatterinoApp {
     search_popups: SearchPopups,
     /// Open chatter lists.
     chatter_lists: crate::chatter_list::ChatterListPopups,
+    followed_channels: crate::followed_channels::FollowedChannelsWindow,
     /// Open `ReplyThreadPopup`s.
     thread_popups: ReplyThreadPopups,
     theme: Theme,
@@ -378,6 +387,8 @@ pub struct ChatterinoApp {
     applied_logging_generation: Option<u64>,
     /// `Notebook::tabHistory_` of the main window.
     tab_history: chatterino_core::tab_history::TabHistory,
+    /// `NotebookTab::highlightState`.
+    tab_highlights: chatterino_core::tab_highlight::TabHighlights,
     quick_switcher: QuickSwitcher,
     /// The single-key window hotkeys that switch tabs, and the settings
     /// generation they were read at.
@@ -480,6 +491,9 @@ impl ChatterinoApp {
             ctx: cc.egui_ctx.clone(),
             client,
             events,
+            token_checks: channel(),
+            next_token_check: Instant::now() + std::time::Duration::from_secs(3),
+            token_warned: false,
             account,
             state: {
                 let mut state = ChatState::default();
@@ -520,6 +534,7 @@ impl ChatterinoApp {
             user_cards,
             search_popups: SearchPopups::default(),
             chatter_lists: Default::default(),
+            followed_channels: Default::default(),
             thread_popups: ReplyThreadPopups::default(),
             helix,
             services,
@@ -531,6 +546,7 @@ impl ChatterinoApp {
             logger,
             applied_logging_generation: None,
             tab_history: Default::default(),
+            tab_highlights: Default::default(),
             quick_switcher: QuickSwitcher::default(),
             window_hotkeys: Vec::new(),
             applied_hotkeys_generation: None,
@@ -650,6 +666,7 @@ impl ChatterinoApp {
             account.as_ref().map_or("", |a| a.login.as_str()),
         );
         self.account = account;
+        self.next_token_check = Instant::now();
         self.state.connected = false;
         self.state.status = "Connecting...".to_owned();
         for channel in &self.state.channels {
@@ -1047,9 +1064,14 @@ impl ChatterinoApp {
             for action in window_hotkeys::pressed(ctx, &self.window_hotkeys) {
                 match action {
                     WindowAction::OpenQuickSwitcher => self.quick_switcher.open(),
+                    WindowAction::OpenFollowedChannels => self.followed_channels.toggle(),
                     WindowAction::OpenTab(target) => self.open_tab_by(&target),
                     WindowAction::HistoryBack => self.select_history(false),
                     WindowAction::HistoryForward => self.select_history(true),
+                    WindowAction::ToggleLocalR9K => {
+                        let hide = self.settings.get(&keys::HIDE_SIMILAR);
+                        self.settings.set(&keys::HIDE_SIMILAR, !hide);
+                    }
                     WindowAction::ChangeMultichannelContext(arg) => {
                         if let Some(id) = self.focused {
                             self.change_multichannel_context(id, arg.as_deref());
@@ -1653,6 +1675,28 @@ impl ChatterinoApp {
         }
     }
 
+    /// The followed channels window (`openFollowedChannels`).
+    fn followed_channels_ui(&mut self, ctx: &egui::Context) {
+        let custom_scheme = self.settings.get(&keys::CUSTOM_URI_SCHEME);
+        let env = crate::followed_channels::Env {
+            runtime: &self.runtime,
+            helix: &self.helix,
+            user_id: self.account.as_ref().map(|a| a.user_id.as_str()),
+            custom_scheme: &custom_scheme,
+        };
+        for action in self.followed_channels.show(ctx, &env) {
+            use crate::followed_channels::FollowedAction;
+            let (name, new_tab) = match action {
+                FollowedAction::OpenSplit(name) => (name, false),
+                FollowedAction::OpenTab(name) => (name, true),
+            };
+            self.chat_action(
+                self.focused.unwrap_or_default(),
+                ChatAction::OpenChannel { name, new_tab },
+            );
+        }
+    }
+
     fn search_popups_ui(&mut self, ctx: &egui::Context) {
         let actions = self.search_popups.show(
             ctx,
@@ -1900,7 +1944,7 @@ impl ChatterinoApp {
         )
         .and_then(ReplyTarget::new);
         match target {
-            Some(target) => input.set_reply(&self.ctx, Some(target)),
+            Some(target) => input.set_navigated_reply(&self.ctx, Some(target)),
             None if !older && current.is_some() => input.set_reply(&self.ctx, None),
             None => {}
         }
@@ -1921,6 +1965,8 @@ impl ChatterinoApp {
 
     /// Draws the reply thread popups and does what they ask.
     fn thread_popups_ui(&mut self, ctx: &egui::Context) {
+        self.thread_popups
+            .set_input_style(input_style(&self.settings, &self.theme));
         let state = &self.state;
         let channel_of = |name: &str| state.channel(name);
         let events = self.thread_popups.show(
@@ -2054,7 +2100,114 @@ impl ChatterinoApp {
     }
 
     /// The notebook's tab row, with the account button on the right.
+    /// Asks Twitch every hour whether the saved token still works, as
+    /// Twitch requires of apps, and tells the user once it stops (Helix
+    /// calls would otherwise just fail) or is about to.
+    fn check_token(&mut self) {
+        const HOUR: std::time::Duration = std::time::Duration::from_secs(3600);
+        const WARN_DAYS: u64 = 7;
+        if Instant::now() >= self.next_token_check {
+            self.next_token_check = Instant::now() + HOUR;
+            if let Some(account) = &self.account {
+                let (login, token) = (account.login.clone(), account.token.clone());
+                let (tx, ctx) = (self.token_checks.0.clone(), self.ctx.clone());
+                self.runtime.spawn(async move {
+                    let result = chatterino_twitch::validate_token(&token).await;
+                    let _ = tx.send((login, TokenStatus::from_result(&result)));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        self.ctx.request_repaint_after(
+            self.next_token_check
+                .saturating_duration_since(Instant::now()),
+        );
+        while let Ok((login, status)) = self.token_checks.1.try_recv() {
+            if self.account.as_ref().is_none_or(|a| a.login != login) {
+                continue;
+            }
+            match status {
+                TokenStatus::Expired => {
+                    if !self.login.open {
+                        self.login.open = true;
+                        self.login.error = Some(
+                            "Your saved login has expired or was revoked. Please log in again."
+                                .to_owned(),
+                        );
+                    }
+                }
+                other => {
+                    if let Some(days) = other.days_left_within(WARN_DAYS) {
+                        // Once per run; the hourly check would repeat it.
+                        if !std::mem::replace(&mut self.token_warned, true) {
+                            let text = format!(
+                                "Your login token expires in {days} day(s). Log in again from the account menu to keep using Twitch features."
+                            );
+                            for channel in &mut self.state.channels {
+                                channel.push(Message::system(&text));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `ChannelView::tabHighlightRequested` → `NotebookTab::updateHighlightState`:
+    /// tabs that aren't selected show new messages and mentions.
+    fn update_tab_highlights(&mut self) {
+        use chatterino_core::tab_highlight::HighlightState;
+        let highlight_mentions = self.settings.get(&keys::HIGHLIGHT_MENTIONS);
+        let tabs: Vec<(u64, bool, bool, Vec<String>)> = self
+            .main_window()
+            .tabs
+            .iter()
+            .map(|t| {
+                let names = t
+                    .splits
+                    .splits()
+                    .into_iter()
+                    .flat_map(split_channel_names)
+                    .collect::<Vec<_>>();
+                (t.uid.0, t.selected, t.highlights_enabled, names)
+            })
+            .collect();
+        // A channel shown in the selected tab never highlights a tab
+        // (`shouldMessageHighlight`).
+        let visible: HashSet<&String> = tabs
+            .iter()
+            .filter(|t| t.1)
+            .flat_map(|t| t.3.iter())
+            .collect();
+        let mut scanned: HashMap<&str, HighlightState> = HashMap::new();
+        for name in tabs.iter().flat_map(|t| t.3.iter()) {
+            if scanned.contains_key(name.as_str()) {
+                continue;
+            }
+            let state = match self.state.channel(name) {
+                Some(channel) => self.tab_highlights.scan(channel, highlight_mentions),
+                None => HighlightState::None,
+            };
+            scanned.insert(name.as_str(), state);
+        }
+        for (uid, selected, enabled, names) in &tabs {
+            let state = names
+                .iter()
+                .filter(|n| !visible.contains(n))
+                .filter_map(|n| scanned.get(n.as_str()).copied())
+                .max()
+                .unwrap_or_default();
+            self.tab_highlights.raise(*uid, *selected, *enabled, state);
+        }
+        let alive: HashSet<u64> = tabs.iter().map(|t| t.0).collect();
+        self.tab_highlights.retain_tabs(|t| alive.contains(&t));
+        let names: HashSet<&String> = tabs.iter().flat_map(|t| t.3.iter()).collect();
+        self.tab_highlights
+            .retain_channels(|n| names.iter().any(|x| x.as_str() == n));
+    }
+
     fn tab_bar(&mut self, ui: &mut egui::Ui) {
+        use chatterino_core::tab_highlight::HighlightState;
         let dragging_split = self.split_drag.is_some();
         let mut select = None;
         let mut close = None;
@@ -2083,7 +2236,22 @@ impl ChatterinoApp {
                     egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
                     |ui| {
                         for (i, tab) in self.main_window().tabs.iter().enumerate() {
-                            let response = ui.selectable_label(tab.selected, tab.title());
+                            // `NotebookTab::paintEvent`: the text takes the
+                            // colors of the highlight state.
+                            let colors = match self.tab_highlights.state(tab.uid.0) {
+                                HighlightState::Highlighted if !tab.selected => {
+                                    Some(self.theme.tabs.highlighted.text)
+                                }
+                                HighlightState::NewMessage if !tab.selected => {
+                                    Some(self.theme.tabs.new_message.text)
+                                }
+                                _ => None,
+                            };
+                            let mut label = egui::RichText::new(tab.title());
+                            if let Some(color) = colors {
+                                label = label.color(rgba(color));
+                            }
+                            let response = ui.selectable_label(tab.selected, label);
                             // NotebookTab::dragEnterEvent: dragging a split
                             // over a tab opens it.
                             if response.clicked() || (dragging_split && response.contains_pointer())
@@ -2579,6 +2747,7 @@ impl ChatterinoApp {
         );
         let input_id = input_ui.make_persistent_id(("split-input-text", id));
         let input = self.inputs.entry(id).or_default();
+        input.style = input_style(&self.settings, &self.theme);
         let completion = self.state.channel(&name).map(|channel| CompletionInput {
             channel,
             commands: &self.command_items,
@@ -2632,15 +2801,18 @@ impl ChatterinoApp {
                 .live
                 .status
                 .live;
+            // MessageLayout: `hideSimilar` skips similar messages.
+            let hide_similar = self.settings.get(&keys::HIDE_SIMILAR);
             let include = |m: &chatterino_core::Message| {
-                passes_split_filters(
-                    records,
-                    &split.filters,
-                    exclude_self,
-                    me.as_deref(),
-                    live,
-                    m,
-                )
+                !(hide_similar && m.similar)
+                    && passes_split_filters(
+                        records,
+                        &split.filters,
+                        exclude_self,
+                        me.as_deref(),
+                        live,
+                        m,
+                    )
             };
             let generation = {
                 use std::hash::{Hash, Hasher};
@@ -2648,11 +2820,17 @@ impl ChatterinoApp {
                 split.filters.hash(&mut h);
                 self.applied_settings_generation.hash(&mut h);
                 me.hash(&mut h);
+                hide_similar.hash(&mut h);
                 h.finish()
             };
             let filter: Option<crate::chat_view::MessageFilter<'_>> =
-                (!split.filters.is_empty()).then_some((&include, generation));
+                (!split.filters.is_empty() || hide_similar).then_some((&include, generation));
             self.chat_view.multi = merged.map(|m| m.indicator);
+            self.chat_view.reply_target = self
+                .inputs
+                .get(&id)
+                .and_then(SplitInput::navigation_target)
+                .map(|r| r.id.to_string());
             let chat_actions = self.chat_view.show(
                 &mut chat_ui,
                 id,
@@ -2782,6 +2960,8 @@ impl ChatterinoApp {
         self.state
             .set_find_all_usernames(s.get(&keys::FIND_ALL_USERNAMES));
         self.state.set_stack_bits(s.get(&keys::STACK_BITS));
+        self.state
+            .set_scrollback_limit(s.get(&keys::SCROLLBACK_SPLIT_LIMIT).max(1) as usize);
         if let Ok(mut personal) = self.state.personal_emotes.write() {
             personal.set_enabled(s.get(&keys::ENABLE_SEVEN_TV_PERSONAL_EMOTES));
         }
@@ -2932,11 +3112,13 @@ impl eframe::App for ChatterinoApp {
                 .get(&keys::AUTO_SUB_TO_PARTICIPATED_THREADS),
         };
         self.state.moderation = moderation_options(&self.settings);
+        self.state.similarity = similarity_options(&self.settings);
         if let Some(dialog) = &self.crash_dialog
             && !dialog.show(&self.ctx)
         {
             self.crash_dialog = None;
         }
+        self.check_token();
         while let Ok(event) = self.events.try_recv() {
             if let ClientEvent::AuthFailed { .. } = &event {
                 // The saved token stopped working (revoked or expired).
@@ -3034,6 +3216,7 @@ impl eframe::App for ChatterinoApp {
             commands::save(&self.commands);
         }
 
+        self.update_tab_highlights();
         egui::Panel::top("tabs").show(ui, |ui| self.tab_bar(ui));
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
@@ -3041,6 +3224,7 @@ impl eframe::App for ChatterinoApp {
         self.user_cards_ui(&ctx);
         self.search_popups_ui(&ctx);
         self.chatter_lists_ui(&ctx);
+        self.followed_channels_ui(&ctx);
         self.thread_popups_ui(&ctx);
         self.tab_switching_ui(&ctx);
     }
@@ -3359,6 +3543,21 @@ fn disk_cache(runtime: &Handle) -> DiskCache {
     cache
 }
 
+/// The `similarity/*` settings, for the chat state.
+fn similarity_options(settings: &Settings) -> chatterino_core::similarity::SimilarityOptions {
+    chatterino_core::similarity::SimilarityOptions {
+        enabled: settings.get(&keys::SIMILARITY_ENABLED),
+        color_disabled: settings.get(&keys::COLOR_SIMILAR_DISABLED),
+        by_same_user: settings.get(&keys::HIDE_SIMILAR_BY_SAME_USER),
+        hide_myself: settings.get(&keys::HIDE_SIMILAR_MYSELF),
+        shown_trigger_highlights: settings.get(&keys::SHOWN_SIMILAR_TRIGGER_HIGHLIGHTS),
+        hide: settings.get(&keys::HIDE_SIMILAR),
+        percentage: settings.get(&keys::SIMILARITY_PERCENTAGE),
+        max_delay: settings.get(&keys::HIDE_SIMILAR_MAX_DELAY),
+        max_messages: settings.get(&keys::HIDE_SIMILAR_MAX_MESSAGES_TO_CHECK),
+    }
+}
+
 /// `timeoutStackStyle`, `hideDeletionActions` and
 /// `deletedMessageLengthLimit`, for the chat state.
 fn moderation_options(settings: &Settings) -> chatterino_core::moderation::ModerationOptions {
@@ -3525,6 +3724,26 @@ fn multi_channel_page(ui: &mut egui::Ui, dialog: &mut ChannelDialog) {
                 }
             });
     });
+}
+
+/// The input box settings (`showMessageLength`, `showSendButton`,
+/// `messageOverflow`) and the reply prefix color.
+fn input_style(settings: &Settings, theme: &Theme) -> crate::split_input::InputStyle {
+    crate::split_input::InputStyle {
+        show_length: settings.get(&keys::SHOW_MESSAGE_LENGTH),
+        show_send_button: settings.get(&keys::SHOW_SEND_BUTTON),
+        overflow: settings.get(&keys::MESSAGE_OVERFLOW),
+        reply_prefix: rgba(theme.messages.text_colors.chat_placeholder),
+    }
+}
+
+/// Every channel a split shows (`split_channel_name`, but all children
+/// of a multi-channel split).
+fn split_channel_names(split: &Split) -> Vec<String> {
+    match (&split.multi, split.kind.as_str()) {
+        (Some(m), "multi") => m.children.clone(),
+        _ => split_channel_name(split).into_iter().collect(),
+    }
 }
 
 /// The channel a split shows messages from; for a multi-channel split,

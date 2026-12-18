@@ -86,6 +86,9 @@ pub struct Message {
     pub deleted: bool,
     /// The "disconnected" line, replaced by "reconnected" on reconnect.
     pub disconnected_marker: bool,
+    /// `MessageFlag::Similar`: like a recent message (unique chat); hidden
+    /// with `hideSimilar`.
+    pub similar: bool,
     /// Loaded from the recent-messages API (`MessageFlag::RecentMessage`);
     /// drawn faded like disabled messages (`fadeMessageHistory`).
     pub history: bool,
@@ -187,6 +190,7 @@ impl Message {
             disabled: false,
             deleted: false,
             disconnected_marker: false,
+            similar: false,
             history: false,
             timeout: false,
             clear_chat: false,
@@ -250,6 +254,7 @@ impl Message {
             disabled: false,
             deleted: false,
             disconnected_marker: false,
+            similar: false,
             history: false,
             timeout: false,
             clear_chat: false,
