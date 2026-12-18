@@ -7,6 +7,7 @@ pub mod channel_action;
 pub mod color;
 pub mod commands;
 pub mod completion;
+pub mod emoji;
 pub mod emote_popup;
 pub mod eventsub;
 pub mod filters;

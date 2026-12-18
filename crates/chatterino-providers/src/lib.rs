@@ -66,6 +66,8 @@ pub enum Provider {
     Bttv,
     Ffz,
     SevenTv,
+    /// Emojis (`providers/emoji`).
+    Emoji,
 }
 
 impl Provider {
@@ -75,6 +77,7 @@ impl Provider {
             Self::Bttv => "BetterTTV",
             Self::Ffz => "FrankerFaceZ",
             Self::SevenTv => "7TV",
+            Self::Emoji => "Emoji",
         }
     }
 }

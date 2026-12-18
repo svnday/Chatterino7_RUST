@@ -224,6 +224,6 @@ fn set(sets: &mut EmoteSets, provider: Provider, emotes: EmoteMap) {
         Provider::Bttv => sets.bttv = emotes,
         Provider::Ffz => sets.ffz = emotes,
         Provider::SevenTv => sets.seventv = emotes,
-        Provider::Twitch => {}
+        Provider::Twitch | Provider::Emoji => {}
     }
 }

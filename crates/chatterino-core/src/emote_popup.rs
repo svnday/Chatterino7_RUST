@@ -96,7 +96,7 @@ pub fn find_emote(channel: &Channel, name: &str) -> Option<Arc<Emote>> {
 /// The rows of one tab (`EmotePopup::reloadEmotes`).
 ///
 /// Not ported yet: Twitch emote sets (Subs and the Twitch part of Global,
-/// which need the user's emotes from Helix), the follower emotes, emojis
+/// which need the user's emotes from Helix), the follower emotes
 /// and the per-provider enable settings (all on by default in C++).
 pub fn page(tab: Tab, channel: &Channel, favourites: &[String]) -> Vec<Row> {
     let mut rows = Vec::new();
@@ -140,7 +140,12 @@ pub fn page(tab: Tab, channel: &Channel, favourites: &[String]) -> Vec<Row> {
             add_emotes(&mut rows, &channel.global_emotes.seventv, "7TV");
         }
         Tab::Emojis => {
-            rows.push(Row::Info("Emojis are not available yet.".to_owned()));
+            // `loadEmojis`: a title and the emojis for each category.
+            let style = crate::emoji::style();
+            for (category, emojis) in crate::emoji::emojis().categories() {
+                rows.push(Row::Title(category.to_owned()));
+                rows.push(Row::Emotes(emojis.map(|e| e.emote(style)).collect()));
+            }
         }
     }
     rows

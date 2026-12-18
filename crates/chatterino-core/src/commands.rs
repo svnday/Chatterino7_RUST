@@ -271,10 +271,10 @@ impl<F: Copy> CommandController<F> {
     /// are not resolved and only the expanded text is returned; the input box
     /// uses that to count characters.
     ///
-    /// Not ported yet: emoji short codes (`:smile:`) are replaced first in
-    /// C++; that comes with emoji support.
+    /// `:smile:` short codes are replaced first, and again after a custom
+    /// command expands.
     pub fn exec_command(&self, text: &str, env: &CommandEnv, dry_run: bool) -> Execution<F> {
-        let mut text = text.to_owned();
+        let mut text = crate::emoji::replace_short_codes(text);
         let mut words = split_words(&text);
         let Some(first) = words.first() else {
             return Execution::Send(text);
@@ -282,7 +282,12 @@ impl<F: Copy> CommandController<F> {
         let mut command_name = first.clone();
 
         if let Some(command) = self.user_commands.get(&command_name) {
-            text = exec_custom_command(&words, command, env, &HashMap::new());
+            text = crate::emoji::replace_short_codes(&exec_custom_command(
+                &words,
+                command,
+                env,
+                &HashMap::new(),
+            ));
             words = split_words(&text);
             match words.first() {
                 Some(first) => command_name = first.clone(),
