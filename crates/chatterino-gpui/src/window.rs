@@ -1,8 +1,11 @@
 //! The main window: the tab bar, the selected tab's splits and their chat.
 
 mod alerts;
+mod header;
 mod manage;
 mod typing;
+mod split_menu;
+mod streamlink;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -146,6 +149,10 @@ pub struct ChatWindow {
     /// What `/copy` wants on the clipboard, written once the command
     /// returns: only then is there a GPUI context to write it with.
     copied: Option<String>,
+    /// The split header menu that is open.
+    split_menu: Option<split_menu::OpenMenu>,
+    /// Streamlink's popups, oldest first; the first is shown.
+    streamlink_popups: Vec<chatterino_session::streamlink::Popup>,
     /// This window, once drawn: alerts flash it.
     window_handle: Option<gpui::AnyWindowHandle>,
     _wakes: Task<()>,
@@ -197,6 +204,8 @@ impl ChatWindow {
             commands: commands::load(),
             command_channel: String::new(),
             copied: None,
+            split_menu: None,
+            streamlink_popups: Vec::new(),
             window_handle: None,
             _wakes: wakes,
         };
@@ -232,6 +241,7 @@ impl ChatWindow {
             }
         }
         self.send_alerts(cx);
+        self.poll_streamlink();
         self.sync_views(cx);
         cx.notify();
     }
@@ -557,55 +567,7 @@ impl ChatWindow {
 
     fn split(&self, split: &Split, rect: Rect, cx: &mut Context<Self>) -> Div {
         let splits = &self.theme.splits;
-        let header = div()
-            .h(px(HEADER_HEIGHT))
-            .w_full()
-            .flex()
-            .flex_none()
-            .items_center()
-            .text_size(px(12.0))
-            .bg(theme_color(splits.header.background))
-            .border_1()
-            .border_color(theme_color(splits.header.border))
-            .text_color(theme_color(splits.header.text));
-        let split_id = split.id;
-        let header_hover = theme_color(splits.header.border);
-        let header_button = |name: &'static str, label: &'static str| {
-            div()
-                .id((name, split_id))
-                .flex_none()
-                .px(px(7.0))
-                .rounded(px(3.0))
-                .cursor_pointer()
-                .hover(move |style| style.bg(header_hover))
-                .child(label)
-        };
-        let header = header
-            // As wide as the buttons on the right, to center the title.
-            .child(div().flex_none().w(px(44.0)))
-            .child(
-                div()
-                    .id(("split-title", split_id))
-                    .flex_1()
-                    .flex()
-                    .justify_center()
-                    .overflow_hidden()
-                    .cursor_pointer()
-                    // `SplitHeader`: a click on the title changes the channel.
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_prompt(PromptKind::ChangeChannel(split_id), cx);
-                    }))
-                    .child(SharedString::from(split_title(split))),
-            )
-            .child(
-                header_button("add-split", "+").on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_prompt(PromptKind::AddSplit(Some(split_id)), cx)
-                })),
-            )
-            .child(
-                header_button("close-split", "×")
-                    .on_click(cx.listener(move |this, _, _, cx| this.close_split(split_id, cx))),
-            );
+        let header = self.split_header(split, cx);
         let chat = match (split_channel_name(split), self.splits.get(&split.id)) {
             (Some(channel), Some(view)) => {
                 let this = cx.weak_entity();
@@ -719,6 +681,8 @@ impl Render for ChatWindow {
             .child(self.tab_bar(cx))
             .child(body)
             .children(self.prompt_overlay(cx))
+            .children(self.streamlink_overlay(cx))
+            .children(self.split_menu_overlay(cx))
     }
 }
 

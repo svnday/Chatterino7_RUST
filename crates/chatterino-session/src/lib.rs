@@ -12,6 +12,7 @@ pub mod notifications;
 mod repaint;
 mod session;
 pub mod sound;
+pub mod split_menu;
 pub mod streamer_mode;
 pub mod streamlink;
 pub mod toasts;
