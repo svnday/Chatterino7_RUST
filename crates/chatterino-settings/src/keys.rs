@@ -183,6 +183,9 @@ settings! {
     /// Technorino `markdownParsing`: bold, italic, strikethrough and code
     /// in chat (experimental).
     MARKDOWN_PARSING: bool = "/misc/markdownParsing", false;
+    /// Technorino `fakeWebChat`: sent messages carry a random
+    /// `client-nonce` tag, as the Twitch website's chat does.
+    FAKE_WEB_CHAT: bool = "/misc/fakeWebChat", false;
     /// C++ `headerViewerCount`.
     HEADER_VIEWER_COUNT: bool = "/appearance/splitheader/showViewerCount", false;
     /// C++ `headerStreamTitle`.

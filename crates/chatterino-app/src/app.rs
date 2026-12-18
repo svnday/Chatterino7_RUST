@@ -1715,6 +1715,10 @@ impl ChatterinoApp {
         }
         let sent = match reply_to {
             Some(parent) => self.client.reply(&channel.name, parent, &text),
+            // Technorino's `fakeWebChat`.
+            None if self.settings.get(&keys::FAKE_WEB_CHAT) => {
+                self.client.send_message_as_webchat(&channel.name, &text)
+            }
             None => self.client.send_message(&channel.name, &text),
         };
         // sendMessage (not sendReply) reports our activity.
