@@ -281,15 +281,16 @@ impl EntityInputHandler for ChatInput {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        // This is asked right after an edit, before the new text is
+        // drawn: the last drawn line is close enough to place an input
+        // method's window.
         let line = self.line.as_ref()?;
-        if line.text.as_ref() != self.editor.text() {
-            return None;
-        }
         let range = self.editor.range_from_utf16(&range_utf16);
+        let x = |index: usize| line.x_for_index(index.min(line.text.len()));
         let left = bounds.left() - self.scroll;
         Some(Bounds::from_corners(
-            point(left + line.x_for_index(range.start), bounds.top()),
-            point(left + line.x_for_index(range.end), bounds.bottom()),
+            point(left + x(range.start), bounds.top()),
+            point(left + x(range.end), bounds.bottom()),
         ))
     }
 

@@ -203,7 +203,8 @@ impl Editor {
     }
 
     pub fn range_from_utf16(&self, range: &Range<usize>) -> Range<usize> {
-        self.offset_of_utf16(range.start)..self.offset_of_utf16(range.end)
+        let start = self.offset_of_utf16(range.start);
+        start..self.offset_of_utf16(range.end).max(start)
     }
 }
 
@@ -285,6 +286,8 @@ mod tests {
         // Inside the emoji: back to its start.
         assert_eq!(e.to_utf16(3), 1);
         assert_eq!(e.range_from_utf16(&(1..3)), 1..5);
+        // A backwards range is empty, not a panic waiting to happen.
+        assert_eq!(e.range_from_utf16(&Range { start: 3, end: 1 }), 5..5);
     }
 
     #[test]

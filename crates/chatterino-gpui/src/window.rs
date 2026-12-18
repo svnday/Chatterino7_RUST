@@ -14,7 +14,7 @@ use chatterino_session::{Legacy, Session, TokenNotice, streamer_mode};
 use chatterino_settings::enums::Renderer;
 use chatterino_settings::{SaveResult, keys};
 use gpui::{
-    AnyElement, Context, Div, Entity, FollowMode, ListAlignment, ListOffset, ListState,
+    AnyElement, Context, Div, Entity, Focusable, FollowMode, ListAlignment, ListOffset, ListState,
     SharedString, Subscription, Task, Window, WindowAppearance, div, list, prelude::*, px,
 };
 use tokio::runtime::Handle;
@@ -124,6 +124,8 @@ pub struct ChatWindow {
     images: Images,
     /// Each split's input, and what listens for its Enter.
     inputs: HashMap<SplitId, (Entity<ChatInput>, Subscription)>,
+    /// The shown tab changed: its first split's input takes the keys.
+    focus_input: bool,
     _wakes: Task<()>,
 }
 
@@ -166,6 +168,7 @@ impl ChatWindow {
             login_warned: false,
             images,
             inputs: HashMap::new(),
+            focus_input: true,
             _wakes: wakes,
         };
         window.session.sync_channels(std::iter::empty());
@@ -264,6 +267,7 @@ impl ChatWindow {
             tab.selected = i == index;
         }
         self.session.save_layout();
+        self.focus_input = true;
         self.sync_views(cx);
     }
 
@@ -295,6 +299,25 @@ impl ChatWindow {
                 });
                 (input, sent)
             });
+        }
+    }
+
+    /// Typing goes to the shown tab's first split.
+    fn focus_first_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.selected_tab();
+        let input = self
+            .session
+            .layout
+            .main_index()
+            .and_then(|main| self.session.layout.windows[main].tabs.get(selected))
+            .and_then(|tab| {
+                tab.splits
+                    .splits()
+                    .into_iter()
+                    .find_map(|split| self.inputs.get(&split.id))
+            });
+        if let Some((input, _)) = input {
+            window.focus(&input.focus_handle(cx), cx);
         }
     }
 
@@ -505,6 +528,9 @@ impl ChatWindow {
 impl Render for ChatWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.style.pixels_per_point = window.scale_factor();
+        if std::mem::take(&mut self.focus_input) {
+            self.focus_first_input(window, cx);
+        }
         let size = window.viewport_size();
         let area = Rect::new(
             0.0,

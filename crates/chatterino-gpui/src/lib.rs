@@ -3,7 +3,7 @@
 //! Chosen with "Renderer" in the settings (restart to apply). It draws
 //! the main window's tabs, their splits and the chat from the same
 //! [`chatterino_session::Session`] the egui app uses. What isn't ported
-//! yet (typing, settings, popups) needs the egui renderer;
+//! yet (commands, settings, popups) needs the egui renderer;
 //! "Switch to egui" in the tab bar restarts into it.
 
 mod edit;
