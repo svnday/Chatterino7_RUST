@@ -190,7 +190,7 @@ impl ChatWindow {
         }
         self.session.emotes.poll(&mut self.session.state);
         // A loaded image can be another size than the space kept for it.
-        if self.images.poll() {
+        if self.images.poll(cx) {
             for view in self.splits.values() {
                 view.list.remeasure();
             }
@@ -285,7 +285,7 @@ impl ChatWindow {
     fn message_element(&mut self, split: SplitId, channel: &str, index: usize) -> AnyElement {
         let message = self.splits.get(&split).and_then(|view| {
             let channel = self.session.state.channel(channel)?;
-            view.index.message(channel, index)
+            Some((view.index.seq(index), view.index.message(channel, index)?))
         });
         let mut assets = Assets {
             images: &mut self.images,
@@ -293,7 +293,7 @@ impl ChatWindow {
             channel,
         };
         match message {
-            Some(message) => message_row(&message, &self.style, &mut assets).into_any_element(),
+            Some((seq, message)) => message_row(seq, &message, &self.style, &mut assets),
             None => div().into_any_element(),
         }
     }

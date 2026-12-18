@@ -11,9 +11,9 @@ use chatterino_providers::badges::{BadgeSource, ExternalBadge};
 use chatterino_providers::{Emote, ImageSet};
 use chatterino_session::BadgeOptions;
 use chatterino_session::emotes::Badges;
-use gpui::{Div, FontWeight, Pixels, Rgba, SharedString, div, img, prelude::*, px};
+use gpui::{AnyElement, Div, FontWeight, Pixels, Rgba, SharedString, div, img, prelude::*, px};
 
-use crate::images::{Images, Loaded};
+use crate::images::{Images, Loaded, Lookup};
 
 /// `TimestampElement`'s default format.
 const TIMESTAMP_FORMAT: &str = "%-H:%M";
@@ -105,25 +105,33 @@ fn rgb([r, g, b]: chatterino_core::Rgb) -> Rgba {
 /// The words of a message, in the order they are laid out.
 struct Row<'a, 'b> {
     row: Div,
+    /// Numbers the row's images: an animation needs an id to keep its
+    /// place between frames.
+    next_image: usize,
     style: &'a Style,
     assets: &'a mut Assets<'b>,
 }
 
 /// An image, or the space kept for it while it loads.
-fn image_box(loaded: Option<Loaded>, [width, height]: [f32; 2]) -> Div {
+fn image_box(id: usize, loaded: Option<Loaded>, [width, height]: [f32; 2]) -> Div {
     let holder = div().flex_none().w(px(width)).h(px(height));
     match loaded {
-        Some(loaded) => holder.child(img(loaded.image).size_full()),
+        Some(loaded) => holder.child(img(loaded.image).id(id).size_full()),
         None => holder,
     }
 }
 
 impl Row<'_, '_> {
     /// The image of `set` that fits the window's scale, if it has
-    /// loaded, and its size on screen.
+    /// loaded, and its size on screen. `None` when there is none or it
+    /// can't be had.
     fn image(&mut self, set: &ImageSet) -> Option<(Option<Loaded>, [f32; 2])> {
         let image = set.best_for(self.style.pixels_per_point)?;
-        let loaded = self.assets.images.get(&image.url);
+        let loaded = match self.assets.images.get(&image.url) {
+            Lookup::Ready(loaded) => Some(loaded),
+            Lookup::Loading => None,
+            Lookup::Failed => return None,
+        };
         let size = match &loaded {
             Some(loaded) => [loaded.size[0] * image.scale, loaded.size[1] * image.scale],
             None => set.size,
@@ -162,7 +170,8 @@ impl Row<'_, '_> {
             };
             let image = image.clone();
             if let Some((loaded, size)) = self.image(&image.images) {
-                self.push(image_box(loaded, size));
+                let image = self.image_box(loaded, size);
+                self.push(image);
             }
         }
         for b in &msg.rare.external_badges {
@@ -180,7 +189,7 @@ impl Row<'_, '_> {
         let Some((loaded, size)) = self.image(images) else {
             return;
         };
-        let mut holder = image_box(loaded, size);
+        let mut holder = self.image_box(loaded, size);
         if let Some(color) = badge.background {
             holder = holder.bg(theme_color(color));
         }
@@ -216,7 +225,7 @@ impl Row<'_, '_> {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(image_box(loaded, s)),
+                    .child(self.image_box(loaded, s)),
             );
         }
         self.push(holder);
@@ -249,6 +258,11 @@ impl Row<'_, '_> {
     /// `LinebreakElement`: what follows starts a new line.
     fn line_break(&mut self) {
         self.push(div().w_full().h_0());
+    }
+
+    fn image_box(&mut self, loaded: Option<Loaded>, size: [f32; 2]) -> Div {
+        self.next_image += 1;
+        image_box(self.next_image, loaded, size)
     }
 
     fn push(&mut self, element: Div) {
@@ -298,7 +312,8 @@ impl Row<'_, '_> {
                     &cheer.tier.still
                 };
                 if let Some((loaded, size)) = self.image(&emote.images) {
-                    self.push(image_box(loaded, size));
+                    let image = self.image_box(loaded, size);
+                    self.push(image);
                 }
                 let color = cheer.tier.color.map_or(color, rgb);
                 self.text(&cheer.amount.to_string(), color);
@@ -323,10 +338,10 @@ impl Row<'_, '_> {
 }
 
 /// A message as one row that wraps at the width it is given.
-pub fn message_row(msg: &Message, style: &Style, assets: &mut Assets<'_>) -> Div {
+pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'_>) -> AnyElement {
     // Every element skipped: the message takes no space.
     if style.hides(msg) {
-        return div();
+        return div().into_any_element();
     }
     let space = style.font_size * 0.28;
     let mut out = Row {
@@ -342,6 +357,7 @@ pub fn message_row(msg: &Message, style: &Style, assets: &mut Assets<'_>) -> Div
             .font_family(style.font.clone())
             .text_size(style.font_size)
             .line_height(style.font_size * 1.3),
+        next_image: 0,
         style,
         assets,
     };
@@ -419,5 +435,5 @@ pub fn message_row(msg: &Message, style: &Style, assets: &mut Assets<'_>) -> Div
     if msg.disabled {
         row = row.opacity(0.5);
     }
-    row
+    row.id(("message", seq)).into_any_element()
 }

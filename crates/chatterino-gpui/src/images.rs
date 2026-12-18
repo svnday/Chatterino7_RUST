@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
 use chatterino_providers::cache::DiskCache;
 use chatterino_session::Repaint;
@@ -18,11 +19,27 @@ pub struct Loaded {
     pub size: [f32; 2],
 }
 
-enum Entry {
-    Loading,
+/// What [`Images::get`] knows about an image.
+pub enum Lookup {
     Ready(Loaded),
+    Loading,
+    /// It could not be downloaded or shown; tried again later.
     Failed,
 }
+
+enum Entry {
+    Loading,
+    /// The image, and the tick it was last drawn in.
+    Ready(Loaded, u64),
+    Failed(Instant),
+}
+
+/// How long a failed image waits before it is tried again.
+const RETRY_AFTER: Duration = Duration::from_secs(60);
+/// More images than this, and the ones not drawn for longest go.
+const MAX_IMAGES: usize = 1500;
+/// How many are kept then.
+const KEPT_IMAGES: usize = 1000;
 
 pub struct Images {
     runtime: Handle,
@@ -30,6 +47,8 @@ pub struct Images {
     cache: Arc<DiskCache>,
     repaint: Repaint,
     entries: HashMap<String, Entry>,
+    /// Counts calls to `poll`.
+    tick: u64,
     done_tx: Sender<(String, Option<Loaded>)>,
     done_rx: Receiver<(String, Option<Loaded>)>,
 }
@@ -48,31 +67,47 @@ impl Images {
             cache: Arc::new(cache),
             repaint,
             entries: HashMap::new(),
+            tick: 0,
             done_tx,
             done_rx,
         }
     }
 
-    /// The image at `url` once it has loaded; asking starts the download.
-    pub fn get(&mut self, url: &str) -> Option<Loaded> {
-        match self.entries.get(url) {
-            Some(Entry::Ready(loaded)) => Some(loaded.clone()),
-            Some(Entry::Loading | Entry::Failed) => None,
-            None => {
+    /// The image at `url`; asking starts the download.
+    pub fn get(&mut self, url: &str) -> Lookup {
+        match self.entries.get_mut(url) {
+            Some(Entry::Ready(loaded, used)) => {
+                *used = self.tick;
+                Lookup::Ready(loaded.clone())
+            }
+            Some(Entry::Loading) => Lookup::Loading,
+            Some(Entry::Failed(at)) if at.elapsed() < RETRY_AFTER => Lookup::Failed,
+            Some(Entry::Failed(_)) | None => {
                 self.entries.insert(url.to_owned(), Entry::Loading);
                 self.start(url.to_owned());
-                None
+                Lookup::Loading
             }
         }
     }
 
-    /// Takes in finished downloads. `true` when any image changed.
-    pub fn poll(&mut self) -> bool {
+    /// Takes in finished downloads and lets go of images that haven't
+    /// been drawn for a long time. `true` when any image changed.
+    pub fn poll(&mut self, cx: &mut gpui::App) -> bool {
+        self.tick += 1;
         let mut changed = false;
         while let Ok((url, loaded)) = self.done_rx.try_recv() {
-            self.entries
-                .insert(url, loaded.map_or(Entry::Failed, Entry::Ready));
+            let entry = match loaded {
+                Some(loaded) => Entry::Ready(loaded, self.tick),
+                None => Entry::Failed(Instant::now()),
+            };
+            self.entries.insert(url, entry);
             changed = true;
+        }
+        if self.entries.len() > MAX_IMAGES {
+            for image in evict(&mut self.entries, self.tick, KEPT_IMAGES) {
+                // GPUI keeps the decoded frames until told otherwise.
+                image.remove_asset(cx);
+            }
         }
         changed
     }
@@ -122,9 +157,53 @@ fn load(bytes: Vec<u8>) -> Option<Loaded> {
     })
 }
 
+/// Removes the images drawn longest ago until `keep` entries are left,
+/// sparing what was drawn in the last few ticks. An image that is asked
+/// for again loads again, from the disk cache.
+fn evict(entries: &mut HashMap<String, Entry>, tick: u64, keep: usize) -> Vec<Arc<gpui::Image>> {
+    let mut old: Vec<(u64, String)> = entries
+        .iter()
+        .filter_map(|(url, entry)| match entry {
+            Entry::Ready(_, used) if used + 2 < tick => Some((*used, url.clone())),
+            _ => None,
+        })
+        .collect();
+    old.sort_unstable();
+    let excess = entries.len().saturating_sub(keep);
+    old.into_iter()
+        .take(excess)
+        .filter_map(|(_, url)| match entries.remove(&url) {
+            Some(Entry::Ready(loaded, _)) => Some(loaded.image),
+            _ => None,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evicts_the_images_drawn_longest_ago() {
+        let image = || Loaded {
+            image: Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, Vec::new())),
+            size: [1.0, 1.0],
+        };
+        let mut entries = HashMap::new();
+        for used in 1..=6_u64 {
+            entries.insert(format!("ready{used}"), Entry::Ready(image(), used));
+        }
+        entries.insert("loading".to_owned(), Entry::Loading);
+        // At tick 7, the images of ticks 5 and 6 were just drawn.
+        let removed = evict(&mut entries, 7, 4);
+        assert_eq!(removed.len(), 3);
+        let mut left: Vec<&str> = entries.keys().map(String::as_str).collect();
+        left.sort_unstable();
+        assert_eq!(left, ["loading", "ready4", "ready5", "ready6"]);
+        // Nothing old enough: everything stays.
+        assert!(evict(&mut entries, 7, 0).len() == 1);
+        assert_eq!(entries.len(), 3);
+    }
 
     #[test]
     fn reads_format_and_size_from_the_header() {
