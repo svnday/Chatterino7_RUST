@@ -70,12 +70,20 @@ pub fn estimate_height(msg: &Message, width: f32, measure: &dyn TextMeasure) -> 
     }
     for word in &msg.words {
         match word {
-            Word::Text(t) => flow.add(measure.text_width(t), line),
+            Word::Text(_) | Word::Span { .. } => {
+                for w in word.plain_words(&msg.text) {
+                    flow.add(measure.text_width(w), line);
+                }
+            }
+            Word::LinkSpan { start, end } => {
+                let link = msg.text.get(*start as usize..*end as usize).unwrap_or("");
+                flow.add(measure.text_width(link), line)
+            }
             Word::Emote { .. } => flow.add(img_w, img_h - 4.0),
             Word::Link(l) => flow.add(measure.text_width(&l.original), line),
-            Word::Mention { text, .. } | Word::Button { text, .. } | Word::ChannelName(text) => {
-                flow.add(measure.text_width(text), line)
-            }
+            Word::Mention(m) => flow.add(measure.text_width(&m.text), line),
+            Word::Button(b) => flow.add(measure.text_width(&b.text), line),
+            Word::ChannelName(text) => flow.add(measure.text_width(text), line),
             Word::LineBreak => flow.break_line(),
             Word::Timestamp(_) => flow.add(measure.text_width("00:00"), line),
         }
@@ -558,7 +566,7 @@ mod tests {
         assert_eq!(idx.len(), 300);
         assert_eq!(idx.total_height(), 3000.0);
         assert_eq!(idx.seq(299), c.messages.back().unwrap().seq);
-        assert_eq!(idx.message(&c, 0).unwrap().text, "more 220");
+        assert_eq!(idx.message(&c, 0).unwrap().text, "more 220".into());
         assert_eq!(idx.top(299), 2990.0);
         assert_eq!(idx.at(2995.0).unwrap().0, 299);
     }
@@ -571,7 +579,7 @@ mod tests {
         c.add_messages_at_start(vec![Message::system("old")]);
         idx.sync(&c, None, &mut |_| 10.0);
         assert_eq!(idx.len(), 11);
-        assert_eq!(idx.message(&c, 0).unwrap().text, "old");
+        assert_eq!(idx.message(&c, 0).unwrap().text, "old".into());
         assert_eq!(idx.height(1), 50.0);
         assert_eq!(idx.total_height(), 150.0);
     }

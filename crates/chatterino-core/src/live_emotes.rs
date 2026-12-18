@@ -68,7 +68,7 @@ fn live_update_message(actor: &str, text: &str, time: DateTime<Local>) -> Messag
     let mut msg = Message::system(&full);
     msg.time = time;
     if !actor.is_empty() {
-        msg.sender_login = Some(actor.to_owned());
+        msg.sender_login = Some(actor.to_owned().into());
     }
     msg
 }
@@ -276,7 +276,7 @@ mod tests {
     }
 
     fn texts(channel: &Channel) -> Vec<&str> {
-        channel.messages.iter().map(|m| m.text.as_str()).collect()
+        channel.messages.iter().map(|m| &*m.text).collect()
     }
 
     #[test]

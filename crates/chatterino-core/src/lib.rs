@@ -15,6 +15,7 @@ pub mod format_time;
 pub mod highlights;
 pub mod ignores;
 pub mod input_history;
+pub mod intern;
 pub mod layout;
 pub mod links;
 pub mod live;
@@ -46,7 +47,7 @@ use highlights::{
 use ignores::{IgnoreParams, IgnoreSettings};
 
 pub use message::{Message, MessageKind, Rgb};
-pub use words::{EmoteSets, Word, WordAction};
+pub use words::{Button, EmoteSets, Layers, Mention, Word, WordAction};
 
 /// The sequence number of a channel's first live message.
 const FIRST_SEQ: u64 = 1 << 40;
@@ -159,7 +160,7 @@ impl Highlighter<'_> {
         // MessageBuilder::triggerHighlights
         if result.alert || result.sound.is_some() {
             alerts.push(HighlightAlert {
-                channel: msg.channel.clone(),
+                channel: msg.channel.to_string(),
                 sound: result.sound,
                 window_alert: result.alert,
             });
@@ -287,10 +288,12 @@ impl Channel {
             && let Some(login) = &message.sender_login
             && message.whisper_to.is_none()
         {
-            self.user_colors.insert(login.clone(), message.name_color);
+            self.user_colors
+                .insert(login.to_string(), message.name_color);
         }
         message.seq = self.next_seq;
         self.next_seq += 1;
+        message.shrink();
         if self.messages.len() == self.limit
             && let Some(removed) = self.messages.pop_front()
         {
@@ -374,7 +377,7 @@ impl Channel {
         let id = root.id.clone()?;
         Some(
             self.threads
-                .entry(id)
+                .entry(id.to_string())
                 .or_insert_with(|| threads::MessageThread::new(root.clone())),
         )
     }
@@ -484,9 +487,11 @@ impl Channel {
                 let m = &m;
                 let thread = self.reply_thread(m, highlighter);
                 let mut msg = Message::from_chat(m, &self.emotes, &self.global_emotes);
-                msg.external_badges = self.external_badges(&msg);
+                msg.external_badges = self.external_badges(&msg).into();
                 let mut traits = chat_traits(m);
-                msg.reply = self.reply_context(m, thread.as_deref(), highlighter);
+                msg.reply = self
+                    .reply_context(m, thread.as_deref(), highlighter)
+                    .map(Box::new);
                 if let Some(t) = thread.as_deref().and_then(|t| self.threads.get(t)) {
                     traits.subscribed_thread = t.subscribed();
                 }
@@ -499,7 +504,7 @@ impl Channel {
                 // parseUserNoticeMessageInto: the text and sender are
                 // checked before anything is shown.
                 if highlighter.ignores.is_ignored(&IgnoreParams {
-                    message: n.message.as_ref().map_or("", |m| m.text.as_str()),
+                    message: n.message.as_ref().map_or("", |m| &*m.text),
                     user_id: n.raw.tags.get("user-id").unwrap_or_default(),
                     is_mod: self.is_mod,
                     is_broadcaster: self.is_broadcaster(),
@@ -511,8 +516,8 @@ impl Channel {
                 if !n.system_message.is_empty() {
                     // makeSystemMessageWithUser: highlights run on the system text.
                     let mut msg = Message::system(&n.system_message);
-                    msg.channel = self.name.clone();
-                    msg.sender_login = n.raw.tags.get("login").map(str::to_owned);
+                    msg.channel = self.name.clone().into();
+                    msg.sender_login = n.raw.tags.get("login").map(intern::str);
                     let mut sys_alerts = Vec::new();
                     highlighter.apply(
                         &mut msg,
@@ -531,7 +536,7 @@ impl Channel {
                 if let Some(m) = &n.message {
                     let m = &process_ignores(highlighter.ignores, m);
                     let mut msg = Message::from_chat(m, &self.emotes, &self.global_emotes);
-                    msg.external_badges = self.external_badges(&msg);
+                    msg.external_badges = self.external_badges(&msg).into();
                     let mut traits = traits;
                     traits.first_message = m.first_message;
                     highlighter.apply(&mut msg, &m.text, traits, self.live.status.live, alerts);
@@ -924,9 +929,9 @@ impl ChatState {
         let m = &process_ignores(&self.ignores, m);
         let mut msg = Message::from_chat(m, &EmoteSets::default(), &self.global_emotes);
         // makeIrcMessage without a Twitch channel: no channel FFZ badges.
-        msg.external_badges = badges_for(&self.badges, &msg, None);
-        msg.channel = WHISPERS_CHANNEL.to_owned();
-        msg.whisper_to = Some(m.channel.clone());
+        msg.external_badges = badges_for(&self.badges, &msg, None).into();
+        msg.channel = WHISPERS_CHANNEL.to_owned().into();
+        msg.whisper_to = Some(m.channel.clone().into());
         self.last_user_that_whispered_me = Some(m.sender_login.clone());
         let highlighter = Highlighter {
             controller: &self.highlights,
@@ -968,7 +973,7 @@ mod tests {
         for i in 0..5 {
             channel.push(Message::system(&i.to_string()));
         }
-        let texts: Vec<_> = channel.messages.iter().map(|m| m.text.as_str()).collect();
+        let texts: Vec<_> = channel.messages.iter().map(|m| &*m.text).collect();
         assert_eq!(texts, ["2", "3", "4"]);
     }
 
@@ -980,7 +985,10 @@ mod tests {
         assert_eq!(state.open("forsen"), 0, "no duplicate tabs");
         state.apply(&ClientEvent::Event(event(":a!a@a PRIVMSG #pajlada :hi")));
         assert!(state.channel("forsen").unwrap().messages.is_empty());
-        assert_eq!(state.channel("pajlada").unwrap().messages[0].text, "hi");
+        assert_eq!(
+            state.channel("pajlada").unwrap().messages[0].text,
+            "hi".into()
+        );
     }
 
     #[test]
@@ -1035,7 +1043,10 @@ mod tests {
         ));
         assert!(channel.messages[0].disabled);
         assert!(!channel.messages[1].disabled);
-        assert_eq!(channel.messages[2].text, "bad has been timed out for 10m.");
+        assert_eq!(
+            channel.messages[2].text,
+            "bad has been timed out for 10m.".into()
+        );
 
         channel.apply(&event(
             "@target-msg-id=2 :tmi.twitch.tv CLEARMSG #chan :hello",
@@ -1064,7 +1075,7 @@ mod tests {
         )));
         let channel = state.channel("chan").unwrap();
         assert_eq!(channel.messages[0].kind, MessageKind::System);
-        assert_eq!(channel.messages[1].text, "hype");
+        assert_eq!(channel.messages[1].text, "hype".into());
         // The Subscriptions highlight colors both.
         let purple = Some(highlights::Rgba::new(196, 102, 255, 100));
         assert!(channel.messages.iter().all(|m| m.highlight_color == purple));
@@ -1087,7 +1098,7 @@ mod tests {
         let a = state.channel("a").unwrap();
         assert!(a.messages.back().unwrap().highlighted);
         assert_eq!(state.mentions.messages.len(), 1);
-        assert_eq!(state.mentions.messages[0].channel, "a");
+        assert_eq!(state.mentions.messages[0].channel, "a".into());
         assert_eq!(state.channel(MENTIONS_CHANNEL).unwrap().messages.len(), 1);
         assert_eq!(state.alerts.len(), 1);
         assert!(state.alerts[0].window_alert);
@@ -1117,14 +1128,14 @@ mod tests {
             "@display-name=Bob :bob!bob@bob WHISPER me :psst",
         )));
         let w = &state.whispers.messages[0];
-        assert_eq!(w.text, "psst");
+        assert_eq!(w.text, "psst".into());
         assert_eq!(w.whisper_to.as_deref(), Some("me"));
         assert_eq!(state.last_user_that_whispered_me.as_deref(), Some("bob"));
         assert!(w.highlighted, "the Whispers highlight");
         assert!(!w.show_in_mentions);
         assert_eq!(
             state.channel("a").unwrap().messages.back().unwrap().text,
-            "psst"
+            "psst".into()
         );
         assert!(state.channels[1].messages.is_empty(), "placeholder tab");
     }
@@ -1155,7 +1166,7 @@ mod tests {
             .unwrap()
             .messages
             .iter()
-            .map(|m| m.text.clone())
+            .map(|m| m.text.to_string())
             .collect();
         assert_eq!(texts, ["oh ***"]);
     }
@@ -1187,7 +1198,7 @@ mod tests {
             state.channels[0]
                 .messages
                 .iter()
-                .map(|m| m.text.clone())
+                .map(|m| m.text.to_string())
                 .collect()
         };
         assert_eq!(texts(&state), ["connected", "disconnected"]);

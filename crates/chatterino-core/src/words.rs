@@ -12,45 +12,146 @@ use chatterino_twitch::EmoteRange;
 use crate::links::Link;
 
 /// One piece of a message's text.
+///
+/// Kept small (24 bytes): plain text is a range of the message's text,
+/// and rare, bigger pieces are boxed.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Word {
-    /// Plain text, followed by a space.
-    Text(String),
+    /// Plain text from the message's own text (`start..end`, in bytes):
+    /// one or more words separated by single spaces, each followed by a
+    /// space. See [`Word::plain`] and [`Word::plain_words`].
+    Span { start: u32, end: u32 },
+    /// Plain text not in the message's text, followed by a space.
+    Text(Box<str>),
     Emote {
         emote: Arc<Emote>,
         /// Zero-width emotes drawn on top, in order (`LayeredEmoteElement`).
-        layers: Vec<Arc<Emote>>,
+        layers: Layers,
         /// Twitch emotes can touch the next word, e.g. `Kappa123`.
         trailing_space: bool,
     },
     /// A link, with any punctuation around it in the same word
     /// (`LinkElement` between two `TextElement`s).
-    Link(Link),
-    /// A username (`MentionElement`): drawn in the user's color when
-    /// `colorUsernames` is on and known, bold when `boldUsernames` is on;
-    /// clicking opens the user's card.
-    Mention {
-        text: String,
-        login: String,
-        color: Option<crate::Rgb>,
-        /// Without a user color: the message text color instead of the
-        /// system color.
-        text_fallback: bool,
-        trailing_space: bool,
-    },
+    Link(Box<Link>),
+    /// A [`Word::Link`] read from the message's own text
+    /// (`start..end`); see [`Word::link`].
+    LinkSpan { start: u32, end: u32 },
+    /// A username (`MentionElement`).
+    Mention(Box<Mention>),
     /// A bold, colored text button, e.g. AutoMod's "Allow" and "Deny".
-    Button {
-        text: String,
-        color: crate::Rgb,
-        action: WordAction,
-    },
+    Button(Box<Button>),
     /// `LinebreakElement`.
     LineBreak,
     /// `#channel` (`MessageElementFlag::ChannelName`), shown only where
     /// messages from several channels meet, like `/automod`.
-    ChannelName(String),
+    ChannelName(Box<str>),
     /// A `TimestampElement` inside the message.
     Timestamp(chrono::DateTime<chrono::Local>),
+}
+
+impl Word {
+    /// Plain text owned by the word.
+    pub fn text(text: impl Into<Box<str>>) -> Self {
+        Word::Text(text.into())
+    }
+
+    /// The text of a plain text word, from its message's `text`. A
+    /// [`Word::Span`] can hold several words.
+    pub fn plain<'a>(&'a self, text: &'a str) -> Option<&'a str> {
+        match self {
+            Word::Span { start, end } => text.get(*start as usize..*end as usize),
+            Word::Text(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// The single words of a plain text word.
+    pub fn plain_words<'a>(&'a self, text: &'a str) -> impl Iterator<Item = &'a str> {
+        let span = matches!(self, Word::Span { .. });
+        let plain = self.plain(text).unwrap_or_default();
+        let (one, many) = if span {
+            (None, Some(plain.split(' ')))
+        } else {
+            (Some(plain), None)
+        };
+        one.into_iter()
+            .chain(many.into_iter().flatten())
+            .filter(|w| !w.is_empty())
+    }
+
+    /// The link of a [`Word::Link`] or [`Word::LinkSpan`].
+    pub fn link<'a>(&'a self, text: &str) -> Option<std::borrow::Cow<'a, Link>> {
+        match self {
+            Word::Link(link) => Some(std::borrow::Cow::Borrowed(link)),
+            Word::LinkSpan { start, end } => text
+                .get(*start as usize..*end as usize)
+                .and_then(Link::from_word)
+                .map(std::borrow::Cow::Owned),
+            _ => None,
+        }
+    }
+}
+
+/// A username in a message (`MentionElement`): drawn in the user's color
+/// when `colorUsernames` is on and known, bold when `boldUsernames` is on;
+/// clicking opens the user's card.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mention {
+    pub text: String,
+    pub login: String,
+    pub color: Option<crate::Rgb>,
+    /// Without a user color: the message text color instead of the
+    /// system color.
+    pub text_fallback: bool,
+    pub trailing_space: bool,
+}
+
+/// A bold, colored text button.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Button {
+    pub text: String,
+    pub color: crate::Rgb,
+    pub action: WordAction,
+}
+
+/// The zero-width emotes on top of an emote; usually none, which takes
+/// no memory beyond one pointer (a `Vec` alone would take three).
+#[derive(Debug, Clone, Default, PartialEq)]
+#[allow(clippy::box_collection)]
+pub struct Layers(Option<Box<Vec<Arc<Emote>>>>);
+
+impl Layers {
+    pub fn push(&mut self, emote: Arc<Emote>) {
+        self.0.get_or_insert_default().push(emote);
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'_, Arc<Emote>> {
+        self.0.as_deref().map_or([].iter(), |v| v.iter())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.as_ref().is_none_or(|v| v.is_empty())
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.as_ref().map_or(0, |v| v.len())
+    }
+}
+
+impl<'a> IntoIterator for &'a Layers {
+    type Item = &'a Arc<Emote>;
+    type IntoIter = std::slice::Iter<'a, Arc<Emote>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl FromIterator<Arc<Emote>> for Layers {
+    fn from_iter<I: IntoIterator<Item = Arc<Emote>>>(iter: I) -> Self {
+        let v: Vec<_> = iter.into_iter().collect();
+        Layers((!v.is_empty()).then(|| Box::new(v)))
+    }
 }
 
 /// What a [`Word::Button`] does (`Link::AutoModAllow` and friends).
@@ -113,7 +214,13 @@ pub fn split(
 
     let mut word_begin: Option<usize> = None;
     let push_text = |words: &mut Vec<Word>, from: usize, to: usize| {
-        add_text_with_emoji(words, &text[byte_at(from)..byte_at(to)], channel, global);
+        add_text_with_emoji(
+            words,
+            text,
+            &text[byte_at(from)..byte_at(to)],
+            channel,
+            global,
+        );
     };
     let mut current = 0;
     while current < chars.len() {
@@ -129,8 +236,8 @@ pub fn split(
             current = range.end + 1;
             let trailing_space = current == chars.len() || chars[current].1 == ' ';
             words.push(Word::Emote {
-                emote: Arc::new(chatterino_providers::twitch::emote(&range.id, name)),
-                layers: Vec::new(),
+                emote: crate::intern::twitch_emote(&range.id, name),
+                layers: Layers::default(),
                 trailing_space,
             });
             continue;
@@ -143,18 +250,49 @@ pub fn split(
     if let Some(begin) = word_begin {
         push_text(&mut words, begin, chars.len());
     }
-    words
+    merge_spans(text, words)
+}
+
+/// Joins plain words separated by one space into one [`Word::Span`], so a
+/// message of plain words takes a few entries instead of one per word.
+fn merge_spans(text: &str, words: Vec<Word>) -> Vec<Word> {
+    let mut out: Vec<Word> = Vec::with_capacity(words.len());
+    for word in words {
+        if let (
+            Some(Word::Span { end, .. }),
+            Word::Span {
+                start,
+                end: next_end,
+            },
+        ) = (out.last_mut(), &word)
+            && *start == *end + 1
+            && text.as_bytes().get(*end as usize) == Some(&b' ')
+        {
+            *end = *next_end;
+            continue;
+        }
+        out.push(word);
+    }
+    out
 }
 
 /// `tokenizeWordsWithEmoji`: emojis in a word become emote words, the text
 /// between them goes through [`add_text_or_emote`].
-fn add_text_with_emoji(words: &mut Vec<Word>, word: &str, channel: &EmoteSets, global: &EmoteSets) {
+fn add_text_with_emoji(
+    words: &mut Vec<Word>,
+    base: &str,
+    word: &str,
+    channel: &EmoteSets,
+    global: &EmoteSets,
+) {
     for piece in crate::emoji::emojis().parse(word) {
         match piece {
-            crate::emoji::Piece::Text(text) => add_text_or_emote(words, text, channel, global),
+            crate::emoji::Piece::Text(text) => {
+                add_text_or_emote(words, base, text, channel, global)
+            }
             crate::emoji::Piece::Emoji(emote) => words.push(Word::Emote {
                 emote,
-                layers: Vec::new(),
+                layers: Layers::default(),
                 trailing_space: true,
             }),
         }
@@ -164,9 +302,15 @@ fn add_text_with_emoji(words: &mut Vec<Word>, word: &str, channel: &EmoteSets, g
 /// `MessageBuilder::addTextOrEmote` without cheermotes (yet): a
 /// third-party emote if the word names one, else a link, else text. A
 /// zero-width emote right after another emote is layered on top of it.
-fn add_text_or_emote(words: &mut Vec<Word>, word: &str, channel: &EmoteSets, global: &EmoteSets) {
+fn add_text_or_emote(
+    words: &mut Vec<Word>,
+    base: &str,
+    word: &str,
+    channel: &EmoteSets,
+    global: &EmoteSets,
+) {
     let Some(emote) = find_emote(word, channel, global) else {
-        words.push(text_or_link(word));
+        words.push(span_or_link(base, word));
         return;
     };
     if emote.zero_width
@@ -177,7 +321,7 @@ fn add_text_or_emote(words: &mut Vec<Word>, word: &str, channel: &EmoteSets, glo
     }
     words.push(Word::Emote {
         emote: emote.clone(),
-        layers: Vec::new(),
+        layers: Layers::default(),
         trailing_space: true,
     });
 }
@@ -185,9 +329,29 @@ fn add_text_or_emote(words: &mut Vec<Word>, word: &str, channel: &EmoteSets, glo
 /// A link if the word has one, else text.
 pub fn text_or_link(word: &str) -> Word {
     match Link::from_word(word) {
-        Some(link) => Word::Link(link),
-        None => Word::Text(word.to_owned()),
+        Some(link) => Word::Link(Box::new(link)),
+        None => Word::text(word),
     }
+}
+
+/// A link if `word` (a slice of `base`) has one, else a span of `base`.
+pub fn span_or_link(base: &str, word: &str) -> Word {
+    match (Link::from_word(word), span(base, word)) {
+        (Some(_), Some(Word::Span { start, end })) => Word::LinkSpan { start, end },
+        (Some(link), _) => Word::Link(Box::new(link)),
+        (None, Some(span)) => span,
+        (None, None) => Word::text(word),
+    }
+}
+
+/// `part` as a [`Word::Span`] of `base`, if it is a slice of it.
+fn span(base: &str, part: &str) -> Option<Word> {
+    let start = (part.as_ptr() as usize).checked_sub(base.as_ptr() as usize)?;
+    let end = start + part.len();
+    (end <= base.len()).then_some(Word::Span {
+        start: u32::try_from(start).ok()?,
+        end: u32::try_from(end).ok()?,
+    })
 }
 
 #[cfg(test)]
@@ -216,11 +380,30 @@ mod tests {
         )
     }
 
+    /// [`super::split`] with spans turned into owned text, for describing.
+    fn split(
+        text: &str,
+        ranges: &[EmoteRange],
+        channel: &EmoteSets,
+        global: &EmoteSets,
+    ) -> Vec<Word> {
+        super::split(text, ranges, channel, global)
+            .into_iter()
+            .flat_map(|w| match w {
+                Word::Span { .. } => w.plain_words(text).map(Word::text).collect(),
+                Word::LinkSpan { .. } => {
+                    vec![Word::Link(Box::new(w.link(text).unwrap().into_owned()))]
+                }
+                w => vec![w],
+            })
+            .collect()
+    }
+
     fn describe(words: &[Word]) -> Vec<String> {
         words
             .iter()
             .map(|w| match w {
-                Word::Text(t) => t.clone(),
+                Word::Text(t) => t.to_string(),
                 Word::Emote {
                     emote,
                     layers,
@@ -254,6 +437,25 @@ mod tests {
         let ranges = EmoteRange::parse_list("25:3-7");
         let words = split("日本 Kappa123", &ranges, &none, &none);
         assert_eq!(describe(&words), ["日本", "<Kappa:Twitch nospace>", "123"]);
+    }
+
+    #[test]
+    fn stores_plain_words_and_links_as_ranges() {
+        let none = EmoteSets::default();
+        let text = "a bb  ccc forsen.tv dd ee";
+        let words = super::split(text, &[], &none, &none);
+        assert_eq!(
+            words,
+            [
+                Word::Span { start: 0, end: 4 },
+                Word::Span { start: 6, end: 9 },
+                Word::LinkSpan { start: 10, end: 19 },
+                Word::Span { start: 20, end: 25 },
+            ]
+        );
+        let plain: Vec<_> = words.iter().flat_map(|w| w.plain_words(text)).collect();
+        assert_eq!(plain, ["a", "bb", "ccc", "dd", "ee"]);
+        assert_eq!(words[2].link(text).unwrap().url, "http://forsen.tv");
     }
 
     #[test]

@@ -1371,7 +1371,7 @@ fn reply_menu_items(
         && let Some(id) = &msg.id
     {
         actions.push(ChatAction::Reply {
-            message_id: id.clone(),
+            message_id: id.to_string(),
         });
         ui.close();
     }
@@ -1385,7 +1385,7 @@ fn reply_menu_items(
             && let Some(id) = &root.id
         {
             actions.push(ChatAction::Reply {
-                message_id: id.clone(),
+                message_id: id.to_string(),
             });
             ui.close();
         }
@@ -1435,7 +1435,7 @@ fn username_right_click(
     match behavior {
         UsernameRightClickBehavior::Mention => Some(ChatAction::Mention(user)),
         UsernameRightClickBehavior::Reply => Some(ChatAction::Reply {
-            message_id: own?.id.clone()?,
+            message_id: own?.id.clone()?.to_string(),
         }),
         UsernameRightClickBehavior::Ignore => None,
     }
@@ -1694,16 +1694,10 @@ impl LayoutCtx<'_> {
     fn special_word(&self, lines: &mut Lines, word: &Word) {
         match word {
             // MentionElement::addToContainer
-            Word::Mention {
-                text,
-                login,
-                color,
-                text_fallback,
-                trailing_space,
-            } => {
-                let color = match color {
-                    Some(c) if self.color_usernames => rgb(*c),
-                    _ if *text_fallback => self.colors.text,
+            Word::Mention(m) => {
+                let color = match m.color {
+                    Some(c) if self.color_usernames => rgb(c),
+                    _ if m.text_fallback => self.colors.text,
                     _ => self.colors.system,
                 };
                 let font = if self.bold_usernames {
@@ -1711,15 +1705,11 @@ impl LayoutCtx<'_> {
                 } else {
                     self.fonts.medium.clone()
                 };
-                let link = Some(ElementLink::UserInfo(login.clone()));
-                self.text_with_link(lines, text, color, *trailing_space, link, &font);
+                let link = Some(ElementLink::UserInfo(m.login.clone()));
+                self.text_with_link(lines, &m.text, color, m.trailing_space, link, &font);
             }
-            Word::Button {
-                text,
-                color,
-                action,
-            } => {
-                let link = match action {
+            Word::Button(b) => {
+                let link = match &b.action {
                     WordAction::AutoModAllow(id) => ElementLink::AutoMod {
                         allow: true,
                         id: id.clone(),
@@ -1730,7 +1720,7 @@ impl LayoutCtx<'_> {
                     },
                 };
                 let bold = self.fonts.bold.clone();
-                self.text_with_link(lines, text, rgb(*color), true, Some(link), &bold);
+                self.text_with_link(lines, &b.text, rgb(b.color), true, Some(link), &bold);
             }
             Word::LineBreak => lines.break_line(),
             // Only where several channels meet (`MessageElementFlag::ChannelName`).
@@ -1744,7 +1734,11 @@ impl LayoutCtx<'_> {
                 let text = time.format(TIMESTAMP_FORMAT).to_string();
                 self.text_with_link(lines, &text, self.colors.system, true, None, &font);
             }
-            Word::Text(_) | Word::Link(_) | Word::Emote { .. } => {}
+            Word::Text(_)
+            | Word::Span { .. }
+            | Word::Link(_)
+            | Word::LinkSpan { .. }
+            | Word::Emote { .. } => {}
         }
     }
 
@@ -1936,8 +1930,16 @@ impl LayoutCtx<'_> {
         if msg.kind == MessageKind::System {
             for word in &msg.words {
                 match word {
-                    Word::Text(t) => self.text(&mut lines, t, colors.system, true),
-                    Word::Link(link) => self.link(&mut lines, link, colors.system),
+                    Word::Text(_) | Word::Span { .. } => {
+                        for text in word.plain_words(&msg.text) {
+                            self.text(&mut lines, text, colors.system, true);
+                        }
+                    }
+                    Word::Link(_) | Word::LinkSpan { .. } => {
+                        if let Some(link) = word.link(&msg.text) {
+                            self.link(&mut lines, &link, colors.system);
+                        }
+                    }
                     Word::Emote { .. } => {}
                     other => self.special_word(&mut lines, other),
                 }
@@ -1959,16 +1961,16 @@ impl LayoutCtx<'_> {
             if let Some(to) = &msg.whisper_to {
                 // appendUsername for a received whisper: `sender -> me:`,
                 // the sender linked as Link::UserWhisper.
-                let link = Some(ElementLink::UserWhisper(msg.display_name.clone()));
+                let link = Some(ElementLink::UserWhisper(msg.display_name.to_string()));
                 self.text_with_link(&mut lines, &msg.display_name, name_color, true, link, &bold);
                 self.text(&mut lines, "->", colors.system, true);
                 self.text_with_link(&mut lines, &format!("{to}:"), text_color, true, None, &bold);
             } else if msg.is_action {
-                let link = Some(ElementLink::UserInfo(user));
+                let link = Some(ElementLink::UserInfo(user.to_string()));
                 self.text_with_link(&mut lines, &msg.display_name, name_color, true, link, &bold);
             } else {
                 let name = format!("{}:", msg.display_name);
-                let link = Some(ElementLink::UserInfo(user));
+                let link = Some(ElementLink::UserInfo(user.to_string()));
                 self.text_with_link(&mut lines, &name, name_color, true, link, &bold);
             }
             lines.part = Part::Body;
@@ -1980,7 +1982,7 @@ impl LayoutCtx<'_> {
             if msg.deleted {
                 self.text(&mut lines, "<message deleted>", text_color, true);
             } else {
-                self.words(&mut lines, &msg.words, body_color, dim);
+                self.words(&mut lines, msg, body_color, dim);
             }
             // The reply button, not on whispers, announcements or subs.
             if self.reply_button
@@ -1991,7 +1993,7 @@ impl LayoutCtx<'_> {
             {
                 let link = match msg.reply.as_ref().and_then(|r| r.thread.clone()) {
                     Some(root) => ElementLink::ViewThread(root),
-                    None => ElementLink::ReplyToMessage(id.clone()),
+                    None => ElementLink::ReplyToMessage(id.to_string()),
                 };
                 let font = self.fonts.medium.clone();
                 self.text_with_link(&mut lines, "↩", colors.system, false, Some(link), &font);
@@ -2022,7 +2024,7 @@ impl LayoutCtx<'_> {
 
     fn badges(&mut self, lines: &mut Lines, msg: &Message, dim: bool) {
         let opts = self.badge_options;
-        for badge in &msg.badges {
+        for badge in msg.badges.iter() {
             if !opts.shows_twitch(&badge.name) {
                 continue;
             }
@@ -2111,11 +2113,19 @@ impl LayoutCtx<'_> {
         }
     }
 
-    fn words(&mut self, lines: &mut Lines, words: &[Word], color: Color32, dim: bool) {
-        for word in words {
+    fn words(&mut self, lines: &mut Lines, msg: &Message, color: Color32, dim: bool) {
+        for word in &msg.words {
             match word {
-                Word::Text(t) => self.text(lines, t, color, true),
-                Word::Link(link) => self.link(lines, link, color),
+                Word::Text(_) | Word::Span { .. } => {
+                    for text in word.plain_words(&msg.text) {
+                        self.text(lines, text, color, true);
+                    }
+                }
+                Word::Link(_) | Word::LinkSpan { .. } => {
+                    if let Some(link) = word.link(&msg.text) {
+                        self.link(lines, &link, color);
+                    }
+                }
                 Word::Mention { .. }
                 | Word::Button { .. }
                 | Word::LineBreak
@@ -2300,7 +2310,8 @@ mod tests {
         msg.badge_info = vec![Badge {
             name: "subscriber".into(),
             version: "14".into(),
-        }];
+        }]
+        .into();
         let badge = |version: &str| Badge {
             name: "subscriber".into(),
             version: version.into(),

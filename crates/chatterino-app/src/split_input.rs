@@ -55,8 +55,8 @@ pub struct ReplyTarget {
 impl ReplyTarget {
     pub fn new(message: &Message) -> Option<Self> {
         Some(Self {
-            id: message.id.clone()?,
-            display_name: message.display_name.clone(),
+            id: message.id.clone()?.to_string(),
+            display_name: message.display_name.to_string(),
             message: message.clone(),
         })
     }

@@ -16,7 +16,7 @@ use chrono::{DateTime, Local, Utc};
 use serde_json::Value;
 
 use crate::moderation::ModerationOptions;
-use crate::{Channel, Message, Rgb, Word, WordAction, format_duration};
+use crate::{Button, Channel, Mention, Message, Rgb, Word, WordAction, format_duration};
 
 /// The subscriptions `TwitchChannel::refreshPubSub` keeps for a channel.
 /// Moderators get moderation actions; everyone else gets the AutoMod
@@ -81,7 +81,7 @@ impl<'a> Line<'a> {
     fn word(&mut self, word: &str) -> &mut Self {
         self.space();
         self.text.push_str(word);
-        self.words.push(Word::Text(word.to_owned()));
+        self.words.push(Word::text(word));
         self
     }
 
@@ -89,12 +89,12 @@ impl<'a> Line<'a> {
     fn glue(&mut self, word: &str) -> &mut Self {
         self.text.push_str(word);
         match self.words.last_mut() {
-            Some(Word::Text(t)) => t.push_str(word),
-            Some(Word::Mention { trailing_space, .. }) => {
-                *trailing_space = false;
-                self.words.push(Word::Text(word.to_owned()));
+            Some(Word::Text(t)) => *t = format!("{t}{word}").into(),
+            Some(Word::Mention(m)) => {
+                m.trailing_space = false;
+                self.words.push(Word::text(word));
             }
-            _ => self.words.push(Word::Text(word.to_owned())),
+            _ => self.words.push(Word::text(word)),
         }
         self
     }
@@ -103,13 +103,13 @@ impl<'a> Line<'a> {
     fn user(&mut self, name: &str, login: &str) -> &mut Self {
         self.space();
         self.text.push_str(login);
-        self.words.push(Word::Mention {
+        self.words.push(Word::Mention(Box::new(Mention {
             text: name.to_owned(),
             login: login.to_owned(),
             color: self.colors.get(login).copied(),
             text_fallback: false,
             trailing_space: true,
-        });
+        })));
         self
     }
 
@@ -150,22 +150,20 @@ pub fn clear_chat_message(actor: &str, count: u32, time: DateTime<Local>) -> Mes
     }
     let mut msg = system(&text, time);
     // MentionElement(actor, actor, System, System): no user color.
-    if let Some(Word::Text(first)) = msg.words.first().cloned()
-        && first == actor
-    {
-        msg.words[0] = Word::Mention {
+    if msg.words.first().and_then(|w| w.plain(&msg.text)) == Some(actor) {
+        msg.words[0] = Word::Mention(Box::new(Mention {
             text: actor.to_owned(),
             login: actor.to_owned(),
             color: None,
             text_fallback: false,
             trailing_space: true,
-        };
+        }));
     }
     msg.clear_chat = true;
     msg.moderation_action = true;
     msg.pubsub = true;
     msg.count = count;
-    msg.timeout_user = Some(actor.to_owned());
+    msg.timeout_user = Some(actor.to_owned().into());
     msg
 }
 
@@ -248,7 +246,7 @@ pub fn moderate(
             msg.timeout = true;
             msg.moderation_action = true;
             msg.pubsub = true;
-            msg.timeout_user = Some(target_login);
+            msg.timeout_user = Some(target_login.into());
             return ModerateOutcome::Timeout(msg);
         }
         _ => {}
@@ -438,7 +436,7 @@ pub fn moderate(
     msg.untimeout = untimeout;
     msg.pubsub = untimeout;
     if !target_login.is_empty() && action != "raid" && action != "unraid" {
-        msg.timeout_user = Some(target_login);
+        msg.timeout_user = Some(target_login.into());
     }
     ModerateOutcome::Message(msg)
 }
@@ -476,12 +474,12 @@ pub fn user_message_notice(kind: &str, event: &Value, time: DateTime<Utc>) -> Op
     };
     let mut msg = system(text, time.with_timezone(&Local));
     msg.kind = crate::MessageKind::Chat;
-    msg.id = Some(format!("automod_{}", str_of(event, "message_id")));
-    msg.sender_login = Some("automod".to_owned());
-    msg.display_name = "AutoMod".to_owned();
+    msg.id = Some(format!("automod_{}", str_of(event, "message_id")).into());
+    msg.sender_login = Some("automod".to_owned().into());
+    msg.display_name = "AutoMod".to_owned().into();
     // QColor(0, 0, 255), shown as the name.
     msg.name_color = [0, 0, 255];
-    msg.channel = str_of(event, "broadcaster_user_login").to_owned();
+    msg.channel = str_of(event, "broadcaster_user_login").to_owned().into();
     Some(msg)
 }
 
@@ -557,7 +555,7 @@ fn localized_display_name(login: &str, name: &str) -> String {
 fn automod_style(name: &str, text: &str, time: DateTime<Local>) -> Message {
     let mut msg = system(text, time);
     msg.kind = crate::MessageKind::Chat;
-    msg.display_name = name.to_owned();
+    msg.display_name = name.to_owned().into();
     // QColor(0, 0, 255)
     msg.name_color = [0, 0, 255];
     msg.words.clear();
@@ -565,9 +563,7 @@ fn automod_style(name: &str, text: &str, time: DateTime<Local>) -> Message {
 }
 
 fn text_words(text: &str) -> impl Iterator<Item = Word> + '_ {
-    text.split(' ')
-        .filter(|w| !w.is_empty())
-        .map(|w| Word::Text(w.to_owned()))
+    text.split(' ').filter(|w| !w.is_empty()).map(Word::text)
 }
 
 /// The second line both AutoMod and suspicious-user messages end with:
@@ -582,15 +578,15 @@ fn held_message_tail(
     colors: &HashMap<String, Rgb>,
 ) {
     msg.words.push(Word::LineBreak);
-    msg.words.push(Word::ChannelName(channel.to_owned()));
+    msg.words.push(Word::ChannelName(channel.into()));
     msg.words.push(Word::Timestamp(time));
-    msg.words.push(Word::Mention {
+    msg.words.push(Word::Mention(Box::new(Mention {
         text: format!("{name}:"),
         login: login.to_owned(),
         color: colors.get(login).copied(),
         text_fallback: true,
         trailing_space: true,
-    });
+    })));
     msg.words.extend(text_words(text));
 }
 
@@ -613,22 +609,22 @@ pub fn automod_hold_message(
         &format!("AutoMod: {header} Allow Deny {display}: {text}"),
         time,
     );
-    msg.id = Some(format!("automod_{id}"));
-    msg.channel = str_of(event, "broadcaster_user_login").to_owned();
-    msg.sender_login = Some(login.to_owned());
+    msg.id = Some(format!("automod_{id}").into());
+    msg.channel = str_of(event, "broadcaster_user_login").to_owned().into();
+    msg.sender_login = Some(login.to_owned().into());
     msg.moderation_action = true;
     msg.pubsub = true;
     msg.words.extend(text_words(&header));
-    msg.words.push(Word::Button {
+    msg.words.push(Word::Button(Box::new(Button {
         text: "Allow".to_owned(),
         color: [0, 255, 0],
         action: WordAction::AutoModAllow(id.to_owned()),
-    });
-    msg.words.push(Word::Button {
+    })));
+    msg.words.push(Word::Button(Box::new(Button {
         text: "Deny".to_owned(),
         color: [255, 0, 0],
         action: WordAction::AutoModDeny(id.to_owned()),
-    });
+    })));
     let channel = msg.channel.clone();
     held_message_tail(&mut msg, &channel, time, &display, login, text, colors);
     msg
@@ -671,8 +667,8 @@ pub fn suspicious_user_message(
         &format!("Suspicious User: {header} {name}: {text}"),
         time,
     );
-    msg.channel = str_of(event, "broadcaster_user_login").to_owned();
-    msg.sender_login = Some(login.clone());
+    msg.channel = str_of(event, "broadcaster_user_login").to_owned().into();
+    msg.sender_login = Some(login.clone().into());
     msg.pubsub = true;
     msg.words.extend(text_words(&header));
     let channel = msg.channel.clone();
@@ -831,12 +827,10 @@ mod tests {
         let mut out = String::new();
         for word in &msg.words {
             let (text, space) = match word {
-                Word::Text(t) => (t.as_str(), true),
-                Word::Mention {
-                    text,
-                    trailing_space,
-                    ..
-                } => (text.as_str(), *trailing_space),
+                Word::Text(_) | Word::Span { .. } => {
+                    (word.plain(&msg.text).unwrap_or_default(), true)
+                }
+                Word::Mention(m) => (&*m.text, m.trailing_space),
                 _ => continue,
             };
             out.push_str(text);
@@ -903,8 +897,8 @@ mod tests {
             panic!()
         };
         assert_eq!(shown(&m), "ModGuy banned WEEB123 in Forsen.");
-        assert_eq!(m.text, "modguy banned weeb123 in forsen.");
-        assert!(matches!(&m.words[0], Word::Mention { login, .. } if login == "modguy"));
+        assert_eq!(m.text, "modguy banned weeb123 in forsen.".into());
+        assert!(matches!(&m.words[0], Word::Mention(m) if m.login == "modguy"));
     }
 
     #[test]
@@ -1085,7 +1079,11 @@ mod tests {
             Utc::now(),
             &ModerationOptions::default(),
         );
-        let texts: Vec<_> = channel.messages.iter().map(|m| m.text.clone()).collect();
+        let texts: Vec<_> = channel
+            .messages
+            .iter()
+            .map(|m| m.text.to_string())
+            .collect();
         assert_eq!(texts, ["modguy cleared the chat. (2 times)"]);
     }
 
@@ -1098,12 +1096,12 @@ mod tests {
         let held = user_message_notice("channel.chat.user_message_hold", &e, now()).unwrap();
         assert_eq!(
             held.text,
-            "Hey! Your message is being checked by mods and has not been sent."
+            "Hey! Your message is being checked by mods and has not been sent.".into()
         );
-        assert_eq!(held.display_name, "AutoMod");
+        assert_eq!(held.display_name, "AutoMod".into());
         assert_eq!(held.id.as_deref(), Some("automod_abc"));
         let update = user_message_notice("channel.chat.user_message_update", &e, now()).unwrap();
-        assert_eq!(update.text, "Mods have denied your message.");
+        assert_eq!(update.text, "Mods have denied your message.".into());
     }
 
     #[test]
@@ -1163,17 +1161,19 @@ mod tests {
             .clone();
         assert_eq!(
             msg.text,
-            "AutoMod: Held a message for reason: swearing level 4. Allow will post it in chat. Allow Deny weeb123(Weeb): bad Word here BAD"
+            "AutoMod: Held a message for reason: swearing level 4. Allow will post it in chat. Allow Deny weeb123(Weeb): bad Word here BAD".into()
         );
-        assert_eq!(msg.display_name, "AutoMod");
+        assert_eq!(msg.display_name, "AutoMod".into());
         assert_eq!(msg.id.as_deref(), Some("automod_m1"));
-        assert!(msg.words.contains(&Word::Button {
+        assert!(msg.words.contains(&Word::Button(Box::new(Button {
             text: "Allow".into(),
             color: [0, 255, 0],
             action: WordAction::AutoModAllow("m1".into()),
-        }));
+        }))));
         assert!(msg.words.contains(&Word::ChannelName("pajlada".into())));
-        assert!(msg.words.iter().any(|w| matches!(w, Word::Mention { text, login, .. } if text == "weeb123(Weeb):" && login == "weeb123")));
+        assert!(msg.words.iter().any(
+            |w| matches!(w, Word::Mention(m) if m.text == "weeb123(Weeb):" && m.login == "weeb123")
+        ));
         assert_eq!(
             state
                 .channel(crate::AUTOMOD_CHANNEL)
@@ -1209,9 +1209,9 @@ mod tests {
         let msg = suspicious_user_message(&e, now(), &HashMap::new()).unwrap();
         assert_eq!(
             msg.text,
-            "Suspicious User: Restricted. Detected as likely ban evader. Banned in 2 shared channels Sus: hi there"
+            "Suspicious User: Restricted. Detected as likely ban evader. Banned in 2 shared channels Sus: hi there".into()
         );
-        assert_eq!(msg.display_name, "Suspicious User");
+        assert_eq!(msg.display_name, "Suspicious User".into());
         let mut monitored = e.clone();
         monitored["low_trust_status"] = "active_monitoring".into();
         assert!(suspicious_user_message(&monitored, now(), &HashMap::new()).is_none());
@@ -1246,11 +1246,13 @@ mod tests {
         else {
             panic!()
         };
-        assert!(m.words.iter().any(|w| matches!(w, Word::Mention { login, color: Some([1, 2, 3]), .. } if login == "weeb123")));
+        assert!(m.words.iter().any(
+            |w| matches!(w, Word::Mention(m) if m.color == Some([1, 2, 3]) && m.login == "weeb123")
+        ));
         assert!(
-            m.words.iter().any(
-                |w| matches!(w, Word::Mention { login, color: None, .. } if login == "modguy")
-            )
+            m.words
+                .iter()
+                .any(|w| matches!(w, Word::Mention(m) if m.color.is_none() && m.login == "modguy"))
         );
     }
 }

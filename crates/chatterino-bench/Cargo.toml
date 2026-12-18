@@ -1,0 +1,21 @@
+[package]
+name = "chatterino-bench"
+description = "Memory benchmarks for Chatterino's message storage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+chatterino-core.workspace = true
+chatterino-twitch.workspace = true
+
+[dev-dependencies]
+chrono.workspace = true
+
+# No `[lints] workspace = true`: the counting allocator needs `unsafe`,
+# which the workspace forbids everywhere else.
+[lints.clippy]
+all = { level = "warn", priority = -1 }

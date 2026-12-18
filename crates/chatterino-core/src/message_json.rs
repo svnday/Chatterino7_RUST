@@ -20,31 +20,29 @@ impl Message {
     pub fn to_json(&self) -> Value {
         let mut msg = Map::new();
         msg.insert("flags".into(), self.flag_names().join("|").into());
-        msg.insert("id".into(), self.id.clone().unwrap_or_default().into());
+        msg.insert("id".into(), self.id.as_deref().unwrap_or_default().into());
         msg.insert("searchText".into(), self.search_text().into());
-        msg.insert("messageText".into(), self.text.clone().into());
+        msg.insert("messageText".into(), (*self.text).into());
         msg.insert(
             "loginName".into(),
-            self.sender_login.clone().unwrap_or_default().into(),
+            self.sender_login.as_deref().unwrap_or_default().into(),
         );
-        msg.insert("displayName".into(), self.display_name.clone().into());
+        msg.insert("displayName".into(), (*self.display_name).into());
         // The Rust message keeps one name; a localized one is the display name.
         let localized = match &self.sender_login {
-            Some(login) if !self.display_name.eq_ignore_ascii_case(login) => {
-                self.display_name.clone()
-            }
-            _ => String::new(),
+            Some(login) if !self.display_name.eq_ignore_ascii_case(login) => &*self.display_name,
+            _ => "",
         };
         msg.insert("localizedName".into(), localized.into());
         msg.insert(
             "userID".into(),
-            self.user_id.clone().unwrap_or_default().into(),
+            self.user_id.as_deref().unwrap_or_default().into(),
         );
         msg.insert(
             "timeoutUser".into(),
-            self.timeout_user.clone().unwrap_or_default().into(),
+            self.timeout_user.as_deref().unwrap_or_default().into(),
         );
-        msg.insert("channelName".into(), self.channel.clone().into());
+        msg.insert("channelName".into(), (*self.channel).into());
         let color = self.author_color.unwrap_or(self.name_color);
         msg.insert("usernameColor".into(), hex_argb_rgb(color).into());
         msg.insert("count".into(), self.count.into());
@@ -101,7 +99,11 @@ impl Message {
         }
         msg.insert(
             "elements".into(),
-            self.words.iter().map(word_json).collect(),
+            self.words
+                .iter()
+                .flat_map(|w| split_word(w, &self.text))
+                .map(|w| word_json(&w, &self.text))
+                .collect(),
         );
         let mut msg = Value::Object(msg);
         // Sorted even where serde_json keeps insertion order.
@@ -159,17 +161,34 @@ impl Message {
             (MessageKind::Chat, Some(login)) => {
                 format!("{login} {}: {}", self.display_name, self.text)
             }
-            _ => self.text.clone(),
+            _ => self.text.to_string(),
         }
     }
 }
 
+/// A word as Chatterino keeps it: one element per plain word, links
+/// parsed.
+fn split_word(word: &Word, text: &str) -> Vec<Word> {
+    match word {
+        Word::Span { .. } => word.plain_words(text).map(Word::text).collect(),
+        Word::LinkSpan { .. } => word
+            .link(text)
+            .map(|l| Word::Link(Box::new(l.into_owned())))
+            .into_iter()
+            .collect(),
+        w => vec![w.clone()],
+    }
+}
+
 /// `MessageElement::toJson` for each kind of word.
-fn word_json(word: &Word) -> Value {
+fn word_json(word: &Word, text: &str) -> Value {
     let mut out = Map::new();
     let (kind, trailing, link) = match word {
-        Word::Text(text) => {
-            out.insert("words".into(), json!([text]));
+        Word::Text(_) | Word::Span { .. } | Word::LinkSpan { .. } => {
+            out.insert(
+                "words".into(),
+                json!([word.plain(text).unwrap_or_default()]),
+            );
             ("TextElement", true, None)
         }
         Word::Emote {
@@ -199,27 +218,21 @@ fn word_json(word: &Word) -> Value {
             );
             ("LinkElement", true, Some(("Url", link.url.clone())))
         }
-        Word::Mention {
-            text,
-            login,
-            color,
-            trailing_space,
-            ..
-        } => {
-            out.insert("words".into(), json!([text]));
-            out.insert("userLoginName".into(), login.clone().into());
-            if let Some(c) = color {
-                out.insert("userColor".into(), hex_argb_rgb(*c).into());
+        Word::Mention(m) => {
+            out.insert("words".into(), json!([m.text]));
+            out.insert("userLoginName".into(), m.login.clone().into());
+            if let Some(c) = m.color {
+                out.insert("userColor".into(), hex_argb_rgb(c).into());
             }
             (
                 "MentionElement",
-                *trailing_space,
-                Some(("UserInfo", login.clone())),
+                m.trailing_space,
+                Some(("UserInfo", m.login.clone())),
             )
         }
-        Word::Button { text, action, .. } => {
-            out.insert("words".into(), json!([text]));
-            let link = match action {
+        Word::Button(b) => {
+            out.insert("words".into(), json!([b.text]));
+            let link = match &b.action {
                 WordAction::AutoModAllow(id) => ("AutoModAllow", id.clone()),
                 WordAction::AutoModDeny(id) => ("AutoModDeny", id.clone()),
             };
@@ -228,7 +241,11 @@ fn word_json(word: &Word) -> Value {
         Word::LineBreak => ("LinebreakElement", false, None),
         Word::ChannelName(name) => {
             out.insert("words".into(), json!([format!("#{name}")]));
-            ("TextElement", true, Some(("JumpToChannel", name.clone())))
+            (
+                "TextElement",
+                true,
+                Some(("JumpToChannel", name.to_string())),
+            )
         }
         Word::Timestamp(time) => {
             out.insert("time".into(), time.format("%H:%M:%S").to_string().into());
