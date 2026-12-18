@@ -7,6 +7,7 @@ pub mod channel_action;
 pub mod chatter_list;
 pub mod cheers;
 pub mod color;
+pub mod command_line;
 pub mod commands;
 pub mod completion;
 pub mod emoji;

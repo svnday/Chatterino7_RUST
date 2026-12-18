@@ -1549,6 +1549,166 @@ impl Helix {
         Ok(())
     }
 
+    /// `Helix::createPoll`: `points_per_vote` above 0 turns on channel
+    /// points voting.
+    /// <https://dev.twitch.tv/docs/api/reference#create-poll>
+    ///
+    /// Errors: `Forwarded` with Twitch's message (or the HTTP status), or
+    /// `Unknown` with the network error.
+    pub async fn create_poll(
+        &self,
+        broadcaster_id: &str,
+        title: &str,
+        choices: &[String],
+        duration_secs: i64,
+        points_per_vote: i64,
+    ) -> Result<(), Error> {
+        let choices: Vec<_> = choices
+            .iter()
+            .map(|c| serde_json::json!({ "title": c }))
+            .collect();
+        let mut payload = serde_json::json!({
+            "broadcaster_id": broadcaster_id,
+            "title": title,
+            "duration": duration_secs,
+            "choices": choices,
+        });
+        if points_per_vote > 0 {
+            payload["channel_points_voting_enabled"] = true.into();
+            payload["channel_points_per_vote"] = points_per_vote.into();
+        }
+        let response = self
+            .send(self.request(Method::POST, "polls", &[]).json(&payload))
+            .await
+            .map_err(forwarded_or_status)?;
+        warn_unexpected_status("creating a poll", response.status, 200);
+        Ok(())
+    }
+
+    /// `Helix::getPolls` with no IDs: the latest `first` polls.
+    /// <https://dev.twitch.tv/docs/api/reference#get-polls>
+    ///
+    /// Errors like [`Self::create_poll`].
+    pub async fn get_polls(&self, broadcaster_id: &str, first: u32) -> Result<Vec<Poll>, Error> {
+        let first = first.to_string();
+        let response = self
+            .get(
+                "polls",
+                &[("broadcaster_id", broadcaster_id), ("first", &first)],
+            )
+            .await
+            .map_err(forwarded_or_status)?;
+        Ok(response.json::<Data<Poll>>()?.data)
+    }
+
+    /// `Helix::endPoll`: ends a poll, hiding it right away (`ARCHIVED`)
+    /// or not (`TERMINATED`). Errors like [`Self::create_poll`].
+    /// <https://dev.twitch.tv/docs/api/reference#end-poll>
+    pub async fn end_poll(
+        &self,
+        broadcaster_id: &str,
+        id: &str,
+        immediately_hide: bool,
+    ) -> Result<Poll, Error> {
+        let status = if immediately_hide {
+            "ARCHIVED"
+        } else {
+            "TERMINATED"
+        };
+        let response = self
+            .send(
+                self.request(Method::PATCH, "polls", &[])
+                    .json(&serde_json::json!({
+                        "broadcaster_id": broadcaster_id,
+                        "id": id,
+                        "status": status,
+                    })),
+            )
+            .await
+            .map_err(forwarded_or_status)?;
+        warn_unexpected_status("ending a poll", response.status, 200);
+        first_or_not_found(response.json::<Data<Poll>>()?.data)
+    }
+
+    /// `Helix::createPrediction`. Errors like [`Self::create_poll`].
+    /// <https://dev.twitch.tv/docs/api/reference#create-prediction>
+    pub async fn create_prediction(
+        &self,
+        broadcaster_id: &str,
+        title: &str,
+        outcomes: &[String],
+        duration_secs: i64,
+    ) -> Result<(), Error> {
+        let outcomes: Vec<_> = outcomes
+            .iter()
+            .map(|o| serde_json::json!({ "title": o }))
+            .collect();
+        let response = self
+            .send(
+                self.request(Method::POST, "predictions", &[])
+                    .json(&serde_json::json!({
+                        "broadcaster_id": broadcaster_id,
+                        "title": title,
+                        "prediction_window": duration_secs,
+                        "outcomes": outcomes,
+                    })),
+            )
+            .await
+            .map_err(forwarded_or_status)?;
+        warn_unexpected_status("creating a prediction", response.status, 200);
+        Ok(())
+    }
+
+    /// `Helix::getPredictions` with no IDs. Errors like
+    /// [`Self::create_poll`].
+    /// <https://dev.twitch.tv/docs/api/reference#get-predictions>
+    pub async fn get_predictions(
+        &self,
+        broadcaster_id: &str,
+        first: u32,
+    ) -> Result<Vec<Prediction>, Error> {
+        let first = first.to_string();
+        let response = self
+            .get(
+                "predictions",
+                &[("broadcaster_id", broadcaster_id), ("first", &first)],
+            )
+            .await
+            .map_err(forwarded_or_status)?;
+        Ok(response.json::<Data<Prediction>>()?.data)
+    }
+
+    /// `Helix::endPrediction`: refunds (`CANCELED`), locks (no winner) or
+    /// resolves it with `winning_outcome_id`. Errors like
+    /// [`Self::create_poll`].
+    /// <https://dev.twitch.tv/docs/api/reference#end-prediction>
+    pub async fn end_prediction(
+        &self,
+        broadcaster_id: &str,
+        id: &str,
+        refund_points: bool,
+        winning_outcome_id: &str,
+    ) -> Result<Prediction, Error> {
+        let mut payload = serde_json::json!({ "broadcaster_id": broadcaster_id, "id": id });
+        if refund_points {
+            payload["status"] = "CANCELED".into();
+        } else if winning_outcome_id.is_empty() {
+            payload["status"] = "LOCKED".into();
+        } else {
+            payload["status"] = "RESOLVED".into();
+            payload["winning_outcome_id"] = winning_outcome_id.into();
+        }
+        let response = self
+            .send(
+                self.request(Method::PATCH, "predictions", &[])
+                    .json(&payload),
+            )
+            .await
+            .map_err(forwarded_or_status)?;
+        warn_unexpected_status("ending a prediction", response.status, 200);
+        first_or_not_found(response.json::<Data<Prediction>>()?.data)
+    }
+
     /// `Helix::manageAutoModMessages`: allows or denies a message AutoMod
     /// held. `action` is `"ALLOW"` or `"DENY"`.
     /// <https://dev.twitch.tv/docs/api/reference#manage-held-automod-messages>

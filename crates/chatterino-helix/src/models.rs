@@ -279,3 +279,45 @@ pub struct CommercialResponse {
     /// Seconds until the next commercial can run.
     pub retry_after: i64,
 }
+
+/// `HelixPollChoice`.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default)]
+pub struct PollChoice {
+    pub id: String,
+    pub title: String,
+    pub votes: i64,
+}
+
+/// `HelixPoll`.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default)]
+pub struct Poll {
+    pub id: String,
+    pub title: String,
+    pub choices: Vec<PollChoice>,
+    /// `ACTIVE`, `COMPLETED`, `TERMINATED`, `ARCHIVED`, ...
+    pub status: String,
+}
+
+/// `HelixPredictionOutcome`.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default)]
+pub struct PredictionOutcome {
+    pub id: String,
+    pub title: String,
+    pub users: i64,
+    pub channel_points: i64,
+}
+
+/// `HelixPrediction`.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default)]
+pub struct Prediction {
+    pub id: String,
+    pub title: String,
+    pub winning_outcome_id: Option<String>,
+    /// `ACTIVE`, `LOCKED`, `RESOLVED`, `CANCELED`.
+    pub status: String,
+    pub outcomes: Vec<PredictionOutcome>,
+}
