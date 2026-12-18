@@ -631,10 +631,29 @@ impl Tab {
     }
 }
 
-/// A window (`WindowDescriptor`). Only the main window is used so far;
-/// popups are kept so saving doesn't lose them.
+/// Identifies a window while the app runs (the `Window` pointer in C++).
+/// Not saved; equal whatever the numbers, like [`TabUid`].
+#[derive(Debug, Clone, Copy)]
+pub struct WindowUid(pub u64);
+
+impl WindowUid {
+    pub fn next() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+impl PartialEq for WindowUid {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// A window (`WindowDescriptor`): the main window or a popup window.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Window {
+    /// Not saved.
+    pub uid: WindowUid,
     pub main: bool,
     /// `maximized`, `minimized`, or `None`.
     pub state: Option<String>,
@@ -647,6 +666,7 @@ pub struct Window {
 impl Window {
     pub fn main(tabs: Vec<Tab>) -> Self {
         Self {
+            uid: WindowUid::next(),
             main: true,
             state: None,
             geometry: None,
@@ -711,6 +731,7 @@ impl WindowLayout {
                 extra.remove(key);
             }
             layout.windows.push(Window {
+                uid: WindowUid::next(),
                 main,
                 state: obj.get("state").and_then(Value::as_str).map(str::to_owned),
                 geometry,

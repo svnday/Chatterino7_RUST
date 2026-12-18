@@ -53,6 +53,9 @@ pub enum Word {
     ChannelName(Box<str>),
     /// A `TimestampElement` inside the message.
     Timestamp(chrono::DateTime<chrono::Local>),
+    /// Plain words in Technorino's markdown styles ([`crate::markdown`]),
+    /// markers left out: a range of the message text.
+    Styled { start: u32, end: u32, style: u8 },
 }
 
 impl Word {
@@ -65,7 +68,9 @@ impl Word {
     /// [`Word::Span`] can hold several words.
     pub fn plain<'a>(&'a self, text: &'a str) -> Option<&'a str> {
         match self {
-            Word::Span { start, end } => text.get(*start as usize..*end as usize),
+            Word::Span { start, end } | Word::Styled { start, end, .. } => {
+                text.get(*start as usize..*end as usize)
+            }
             Word::Text(t) => Some(t),
             _ => None,
         }
@@ -85,7 +90,7 @@ impl Word {
 
     /// The single words of a plain text word.
     pub fn plain_words<'a>(&'a self, text: &'a str) -> impl Iterator<Item = &'a str> {
-        let span = matches!(self, Word::Span { .. });
+        let span = matches!(self, Word::Span { .. } | Word::Styled { .. });
         let plain = self.plain(text).unwrap_or_default();
         let (one, many) = if span {
             (None, Some(plain.split(' ')))
@@ -231,6 +236,8 @@ pub struct MentionCtx<'a> {
     pub find_all: bool,
     /// `channelLinks` (Technorino): `#name` becomes a channel link.
     pub channel_links: bool,
+    /// `markdownParsing` (Technorino): bold, italic, strikethrough, code.
+    pub markdown: bool,
 }
 
 /// `Channel::isValidChannelName`: `^[0-9a-z][0-9a-z_]{0,24}$`, any case.
@@ -369,6 +376,9 @@ pub fn split_with(
     if let Some(begin) = word_begin {
         push_text(&mut words, begin, chars.len());
     }
+    if mentions.is_some_and(|m| m.markdown) {
+        words = crate::markdown::apply(text, words);
+    }
     merge_spans(text, words)
 }
 
@@ -384,6 +394,22 @@ pub(crate) fn merge_spans(text: &str, words: Vec<Word>) -> Vec<Word> {
                 end: next_end,
             },
         ) = (out.last_mut(), &word)
+            && *start == *end + 1
+            && text.as_bytes().get(*end as usize) == Some(&b' ')
+        {
+            *end = *next_end;
+            continue;
+        }
+        // Styled words with the same style join the same way.
+        if let (
+            Some(Word::Styled { end, style, .. }),
+            Word::Styled {
+                start,
+                end: next_end,
+                style: next_style,
+            },
+        ) = (out.last_mut(), &word)
+            && style == next_style
             && *start == *end + 1
             && text.as_bytes().get(*end as usize) == Some(&b' ')
         {
@@ -692,6 +718,7 @@ mod tests {
                 chatters: &chatters,
                 find_all: true,
                 channel_links,
+                markdown: false,
             };
             split_with(text, &[], &[], &sets, &sets, Some(&ctx), None)
                 .iter()
@@ -719,6 +746,7 @@ mod tests {
         let mut chatters = crate::completion::ChatterSet::default();
         chatters.add_recent_chatter("Alice");
         let ctx = |find_all| MentionCtx {
+            markdown: false,
             colors: &colors,
             chatters: &chatters,
             find_all,

@@ -67,9 +67,9 @@ fn paths_are_unique() {
     // C++ classes, plus chatterino7's animateSevenTVBadges,
     // enableSevenTVPersonalEmotes and three paint settings, displaySevenTVAnimatedProfile, allowAvifImages and
     // twitchReadConnectionMode, plus Technorino's channelLinks,
-    // showTextInputPlaceholder, logsUrl, stvUsercardButton and client
-    // detection (8 keys).
-    assert_eq!(keys::ALL_PATHS.len(), 256);
+    // showTextInputPlaceholder, logsUrl, stvUsercardButton, client
+    // detection (8 keys) and markdownParsing.
+    assert_eq!(keys::ALL_PATHS.len(), 257);
 }
 
 #[test]

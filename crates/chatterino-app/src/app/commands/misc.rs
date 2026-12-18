@@ -1,7 +1,7 @@
 //! Ported from `controllers/commands/builtin/Misc.cpp`.
 //!
 //! Not ported here yet: `/marker`, `/clip`, `/settitle`, `/setgame`,
-//! `/streamlink`, `/popup`.
+//! `/streamlink`.
 
 use chatterino_core::commands::{strip_channel_name, strip_user_name};
 use chatterino_twitch::irc::IrcMessage;
@@ -154,6 +154,25 @@ arguments in any Twitch channel to open its popout chat.";
             &ctx.channel,
             &format!("https://www.twitch.tv/popout/{target}/chat?popout="),
         );
+    }
+    String::new()
+}
+
+/// `/popup [channel]`: the channel in a new popup window, or without one
+/// the main window's selected split.
+pub fn popup(app: &mut ChatterinoApp, ctx: &CommandContext) -> String {
+    const USAGE: &str = "Usage: /popup [channel]. Open specified Twitch channel in a new \
+window. If no channel argument is specified, open the currently selected split instead.";
+    match ctx
+        .words
+        .get(1)
+        .map(|t| strip_channel_name(t).to_lowercase())
+    {
+        Some(target) if !target.is_empty() => app.open_in_popup(&target),
+        _ => match app.main_selected_split() {
+            Some(split) => app.popup_split(split),
+            None => app.add_system_message(&ctx.channel, USAGE),
+        },
     }
     String::new()
 }
