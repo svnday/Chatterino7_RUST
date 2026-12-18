@@ -52,6 +52,14 @@ pub fn parse_action(words: &[String]) -> Result<PinAction, String> {
         duration = Some(secs);
     }
     let positionals = parsed.positionals.join(" ");
+    // An empty --id sends an empty message instead (`pin` checks
+    // `messageID.isEmpty()`), without the default duration.
+    if parsed.is_set(ID) && parsed.value(ID).is_empty() && positionals.is_empty() {
+        return Ok(PinAction::Send {
+            text: String::new(),
+            duration,
+        });
+    }
     if parsed.is_set(ID) {
         if !positionals.is_empty() {
             return Err("No positional arguments can be specified when using --id.".to_owned());
@@ -90,6 +98,12 @@ pub fn pin_success_message(text: &str, id: &str) -> Message {
         shorten(text)
     };
     let mut msg = Message::system(&format!("Pinned {text}"));
+    // Plain words: the text isn't searched for links.
+    msg.words = format!("Pinned {text}")
+        .split(' ')
+        .filter(|w| !w.is_empty())
+        .map(Word::text)
+        .collect();
     msg.moderation_action = true;
     msg
 }
@@ -383,6 +397,13 @@ mod tests {
         assert_eq!(
             parse_action(&words("/pin --id abc text")),
             Err("No positional arguments can be specified when using --id.".to_owned())
+        );
+        assert_eq!(
+            parse_action(&words("/pin -d 5m --id")),
+            Ok(PinAction::Send {
+                text: String::new(),
+                duration: Some(300),
+            })
         );
         assert_eq!(
             parse_action(&words("/pin -d 0 x")),

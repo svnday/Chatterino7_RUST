@@ -1782,7 +1782,13 @@ impl Helix {
                 error
             })?;
         warn_unexpected_status("sending chat message", response.status, 200);
-        first_or_not_found(response.json::<Data<SentMessage>>()?.data)
+        // An empty answer reads as "not sent", like HelixSentMessage({}).
+        Ok(response
+            .json::<Data<SentMessage>>()?
+            .data
+            .into_iter()
+            .next()
+            .unwrap_or_default())
     }
 
     /// `Helix::pinChatMessage` (`update` false) and
