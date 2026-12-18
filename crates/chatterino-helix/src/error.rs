@@ -24,6 +24,21 @@ pub enum ErrorKind {
     // Chat settings
     /// A duration outside Twitch's range ("must be in the range").
     OutOfRange,
+    // Raids
+    CantRaidYourself,
+    NoRaidPending,
+    // Shoutouts
+    UserIsBroadcaster,
+    BroadcasterNotLive,
+    // Commercials
+    TokenMustMatchBroadcaster,
+    BroadcasterNotStreaming,
+    MissingLengthParameter,
+    // Clips
+    ClipsUnavailable,
+    ClipsDisabled,
+    ClipsRestricted,
+    ClipsRestrictedCategory,
     // Shield mode
     /// "Requester does not have permissions" (not a moderator).
     MissingPermission,

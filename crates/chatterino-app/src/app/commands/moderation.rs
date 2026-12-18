@@ -17,10 +17,12 @@ use chatterino_helix::{Error, ErrorKind, Helix};
 use super::CommandContext;
 use crate::app::ChatterinoApp;
 
-const MISSING_SCOPE: &str = "Missing required scope. Re-login with your account and try again.";
-const NOT_AUTHORIZED: &str = "You don't have permission to perform that action.";
-const RATELIMITED: &str = "You are being ratelimited by Twitch. Try again in a few seconds.";
-const UNKNOWN: &str = "An unknown error has occurred.";
+pub(super) const MISSING_SCOPE: &str =
+    "Missing required scope. Re-login with your account and try again.";
+pub(super) const NOT_AUTHORIZED: &str = "You don't have permission to perform that action.";
+pub(super) const RATELIMITED: &str =
+    "You are being ratelimited by Twitch. Try again in a few seconds.";
+pub(super) const UNKNOWN: &str = "An unknown error has occurred.";
 
 /// `formatBanTimeoutError`.
 pub fn format_ban_timeout_error(operation: &str, error: &Error, user_target: &str) -> String {
@@ -255,7 +257,11 @@ fn channel_context(app: &ChatterinoApp, name: &str) -> Option<Option<IncompleteU
 
 /// The current channel's room ID, or `None` (after saying so) when it
 /// isn't a Twitch channel.
-fn twitch_room_id(app: &mut ChatterinoApp, ctx: &CommandContext, command: &str) -> Option<String> {
+pub(super) fn twitch_room_id(
+    app: &mut ChatterinoApp,
+    ctx: &CommandContext,
+    command: &str,
+) -> Option<String> {
     match channel_context(app, &ctx.channel) {
         None => None,
         Some(None) => {
@@ -271,7 +277,7 @@ fn twitch_room_id(app: &mut ChatterinoApp, ctx: &CommandContext, command: &str) 
 
 /// [`twitch_room_id`] with the whole "only works in Twitch channels"
 /// line given, for commands whose wording differs.
-fn twitch_room_id_named(
+pub(super) fn twitch_room_id_named(
     app: &mut ChatterinoApp,
     ctx: &CommandContext,
     not_twitch: &str,
@@ -286,7 +292,7 @@ fn twitch_room_id_named(
     }
 }
 
-fn my_user_id(app: &ChatterinoApp) -> Option<String> {
+pub(super) fn my_user_id(app: &ChatterinoApp) -> Option<String> {
     app.account.as_ref().map(|a| a.user_id.clone())
 }
 

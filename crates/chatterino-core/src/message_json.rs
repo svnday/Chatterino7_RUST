@@ -240,6 +240,8 @@ fn word_json(word: &Word, text: &str) -> Value {
             let link = match &b.action {
                 WordAction::AutoModAllow(id) => ("AutoModAllow", id.clone()),
                 WordAction::AutoModDeny(id) => ("AutoModDeny", id.clone()),
+                WordAction::CopyToClipboard(text) => ("CopyToClipboard", text.clone()),
+                WordAction::Url(url) => ("Url", url.clone()),
             };
             ("TextElement", true, Some(link))
         }
