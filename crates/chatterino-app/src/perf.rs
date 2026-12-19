@@ -62,12 +62,32 @@ pub struct Snapshot {
     pub focused: bool,
 }
 
+/// "# Rusterino 0.1.1 (commit abc1234) built with rustc 1.x".
+fn build_line() -> String {
+    format!(
+        "# Rusterino {}{} (commit {}{}) built with {}",
+        env!("CARGO_PKG_VERSION"),
+        if cfg!(debug_assertions) { " DEBUG" } else { "" },
+        env!("CHATTERINO_GIT_HASH"),
+        if env!("CHATTERINO_GIT_MODIFIED") == "1" {
+            " modified"
+        } else {
+            ""
+        },
+        env!("CHATTERINO_RUSTC_VERSION"),
+    )
+}
+
 fn create(path: &std::path::Path) -> Option<File> {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     match File::create(path) {
-        Ok(file) => Some(file),
+        Ok(mut file) => {
+            // Which build the log is from, as the About page says it.
+            let _ = writeln!(file, "{}", build_line()).and_then(|()| file.flush());
+            Some(file)
+        }
         Err(err) => {
             tracing::warn!(?path, %err, "could not create the performance log");
             None
@@ -260,6 +280,12 @@ mod tests {
         assert_eq!(log.counts.events, 0, "nothing is counted while off");
         log.set_enabled(true, || Some(path.clone()));
         assert!(log.enabled() && path.exists());
+        let text = std::fs::read_to_string(&path).unwrap();
+        let wanted = format!("# Rusterino {} (commit ", env!("CARGO_PKG_VERSION"));
+        assert!(
+            text.replace(" DEBUG", "").starts_with(&wanted),
+            "the log begins with the build: {text}"
+        );
         log.events(3);
         assert_eq!(log.counts.events, 3);
         log.set_enabled(false, || None);
