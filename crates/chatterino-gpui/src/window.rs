@@ -8,6 +8,7 @@ mod confirm;
 mod dialogs;
 mod emote_picker;
 mod followed;
+mod go_bottom;
 mod header;
 mod hotkeys;
 mod login;
@@ -771,6 +772,7 @@ impl ChatWindow {
             .min_h_0()
             .w_full()
             .child(chat.size_full())
+            .children(self.go_bottom_bar(split.id, cx))
             .children(picker)
             .children(self.completion_popup(split.id, rect.w - 8.0, cx));
         div()

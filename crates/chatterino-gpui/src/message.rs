@@ -526,6 +526,12 @@ impl Row<'_, '_> {
     /// `appendTwitchBadges` and the third-party badges after them.
     fn badges(&mut self, msg: &Message) {
         let opts = self.style.badges;
+        // `BadgeSharedChannel`: the shared chat source comes first.
+        for b in &msg.rare.external_badges {
+            if b.source == BadgeSource::SharedChat {
+                self.external_badge(b);
+            }
+        }
         for badge in msg.badges.iter() {
             if !opts.shows_twitch(&badge.name) {
                 continue;
