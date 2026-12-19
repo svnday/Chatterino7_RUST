@@ -23,6 +23,12 @@ on:
         ".github/workflows/rust.yml",
       ]
 
+# A new push to a pull request cancels the run for the old commit, so the
+# result for the latest commit comes back sooner. Master runs every push.
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
