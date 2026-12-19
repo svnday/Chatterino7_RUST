@@ -23,6 +23,9 @@ pub fn custom_frame() -> bool {
 pub const TITLE_BAR_HEIGHT: f32 = 30.0;
 /// How far in from the window edge a press resizes the window.
 const RESIZE_BORDER: f32 = 4.0;
+/// Room left for the title, where the window is dragged from, when
+/// deciding whether another button fits.
+const MIN_DRAG_WIDTH: f32 = 48.0;
 
 /// `TitleBarButtonStyle`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -75,10 +78,14 @@ impl ChatterinoApp {
         let button_width = system_button_width(full.width());
         // From the right: close, maximize, minimize.
         let mut right = bar.right();
-        let mut next = |width: f32| {
-            right -= width;
-            Rect::from_min_size(pos2(right, bar.top()), vec2(width, TITLE_BAR_HEIGHT))
+        let left = bar.left();
+        let top = bar.top();
+        let next = |right: &mut f32, width: f32| {
+            *right -= width;
+            Rect::from_min_size(pos2(*right, top), vec2(width, TITLE_BAR_HEIGHT))
         };
+        // Whether a button of this width still leaves room to drag.
+        let fits = |right: f32, width: f32| right - width >= left + MIN_DRAG_WIDTH;
         let styles = [
             Style::Close,
             if maximized {
@@ -89,7 +96,7 @@ impl ChatterinoApp {
             Style::Minimize,
         ];
         for style in styles {
-            let rect = next(button_width);
+            let rect = next(&mut right, button_width);
             if system_button(ui, rect, style, text, background).clicked() {
                 let command = match style {
                     Style::Close => egui::ViewportCommand::Close,
@@ -105,8 +112,10 @@ impl ChatterinoApp {
         if main {
             // `insertWidget(1, ...)`: settings ends up nearest the system
             // buttons, then update, account and streamer mode.
-            if !self.session.settings.get(&keys::HIDE_PREFERENCES_BUTTON) {
-                let rect = next(TITLE_BAR_HEIGHT);
+            if !self.session.settings.get(&keys::HIDE_PREFERENCES_BUTTON)
+                && fits(right, TITLE_BAR_HEIGHT)
+            {
+                let rect = next(&mut right, TITLE_BAR_HEIGHT);
                 let response = ui
                     .put(
                         rect.shrink(3.0),
@@ -119,8 +128,8 @@ impl ChatterinoApp {
                 clicks.settings = response.clicked();
             }
             let update = crate::updates::snapshot();
-            if update.status.shows_button() && !update.dismissed {
-                let rect = next(TITLE_BAR_HEIGHT);
+            if update.status.shows_button() && !update.dismissed && fits(right, TITLE_BAR_HEIGHT) {
+                let rect = next(&mut right, TITLE_BAR_HEIGHT);
                 crate::updates::button_ui(ui, rect.shrink(3.0), &mut self.notebook.update_popup);
             } else {
                 self.notebook.update_popup = false;
@@ -139,8 +148,10 @@ impl ChatterinoApp {
                     .x
                     + 2.0 * ui.spacing().button_padding.x
                     + 8.0;
-                // `setMinimumWidth(20 * scale)`.
-                let rect = next(width.max(20.0).ceil());
+                // `setMinimumWidth(20 * scale)`; narrower than its name
+                // in a narrow window.
+                let room = right - left - MIN_DRAG_WIDTH;
+                let rect = next(&mut right, width.max(20.0).min(room.max(20.0)).ceil());
                 ui.scope_builder(
                     egui::UiBuilder::new().max_rect(rect).layout(
                         egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
@@ -153,8 +164,10 @@ impl ChatterinoApp {
                     },
                 );
             }
-            if crate::streamer_mode::is_active(&self.session.settings) {
-                let rect = next(TITLE_BAR_HEIGHT);
+            if crate::streamer_mode::is_active(&self.session.settings)
+                && fits(right, TITLE_BAR_HEIGHT)
+            {
+                let rect = next(&mut right, TITLE_BAR_HEIGHT);
                 let response = ui
                     .put(
                         rect.shrink(3.0),
@@ -312,26 +325,46 @@ fn resize_cursor(direction: ResizeDirection) -> CursorIcon {
 }
 
 /// `WM_NCHITTEST`'s border hits: the window edges resize it, except while
-/// maximized.
+/// maximized. The edges are areas above everything else, so a press there
+/// reaches no button, tab or message underneath.
 fn resize_borders(ui: &egui::Ui) {
-    let (pos, pressed, maximized, screen) = ui.input(|i| {
-        (
-            i.pointer.hover_pos(),
-            i.pointer.primary_pressed(),
-            i.viewport().maximized.unwrap_or(false),
-            i.viewport_rect(),
-        )
-    });
+    let ctx = ui.ctx();
+    let viewport = ctx.viewport_id();
+    let (maximized, screen) =
+        ui.input(|i| (i.viewport().maximized.unwrap_or(false), i.viewport_rect()));
     if maximized {
         return;
     }
-    let Some(direction) = pos.and_then(|p| resize_direction(p, screen)) else {
-        return;
-    };
-    ui.ctx().set_cursor_icon(resize_cursor(direction));
-    if pressed {
-        ui.ctx()
-            .send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+    let b = RESIZE_BORDER;
+    let strips = [
+        screen.with_max_y(screen.top() + b),
+        screen.with_min_y(screen.bottom() - b),
+        screen.with_max_x(screen.left() + b),
+        screen.with_min_x(screen.right() - b),
+    ];
+    for (n, strip) in strips.into_iter().enumerate() {
+        egui::Area::new(egui::Id::unique(("resize-border", viewport, n)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(strip.min)
+            .constrain(false)
+            .interactable(true)
+            .show(ctx, |ui| {
+                let response = ui.allocate_rect(
+                    Rect::from_min_size(strip.min, strip.size()),
+                    Sense::click_and_drag(),
+                );
+                let pos = ui.input(|i| i.pointer.interact_pos());
+                let Some(direction) = pos.and_then(|p| resize_direction(p, screen)) else {
+                    return;
+                };
+                if response.hovered() || response.is_pointer_button_down_on() {
+                    ctx.set_cursor_icon(resize_cursor(direction));
+                }
+                if response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed())
+                {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+                }
+            });
     }
 }
 

@@ -400,7 +400,8 @@ impl ChatterinoApp {
         let show_update = main && update.status.shows_button() && !update.dismissed;
         if show_update {
             buttons.push(TAB_HEIGHT);
-        } else {
+        } else if !super::custom_frame() {
+            // With the custom frame the title bar owns the popup.
             self.notebook.update_popup = false;
         }
         // SplitNotebook's streamer mode icon, shown while streamer mode is

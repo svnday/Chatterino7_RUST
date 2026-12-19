@@ -799,8 +799,14 @@ impl ChatterinoApp {
         if !self.account_popup {
             return;
         }
-        // Open away from the window edge the button sits on.
-        let (popup_pos, popup_pivot) = match self.session.settings.get(&keys::TAB_DIRECTION) {
+        // Open away from the window edge the button sits on: the title bar
+        // with the custom frame, else the tab bar's.
+        let direction = if custom_frame() {
+            chatterino_settings::enums::NotebookTabLocation::Top
+        } else {
+            self.session.settings.get(&keys::TAB_DIRECTION)
+        };
+        let (popup_pos, popup_pivot) = match direction {
             chatterino_settings::enums::NotebookTabLocation::Bottom => {
                 (button.rect.left_top(), egui::Align2::RIGHT_BOTTOM)
             }
