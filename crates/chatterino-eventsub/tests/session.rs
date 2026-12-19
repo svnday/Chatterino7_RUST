@@ -168,3 +168,73 @@ async fn subscribes_receives_and_recovers() {
         "no new subscription after a reconnect URL"
     );
 }
+
+/// A WebSocket server that serves every connection at once, each with a
+/// welcome for session `c<n>`, and keeps them open.
+async fn concurrent_ws_server() -> (String, mpsc::UnboundedReceiver<usize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+    let (connected_tx, connected) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut n = 0;
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            n += 1;
+            let connected_tx = connected_tx.clone();
+            tokio::spawn(async move {
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                ws.send(Message::text(welcome(&format!("c{n}"))))
+                    .await
+                    .unwrap();
+                let _ = connected_tx.send(n);
+                while let Some(Ok(_)) = ws.next().await {}
+            });
+        }
+    });
+    (url, connected)
+}
+
+fn request_for(room: &str) -> SubscriptionRequest {
+    let mut r = request();
+    r.conditions
+        .insert("broadcaster_user_id".into(), room.to_owned());
+    r
+}
+
+#[tokio::test]
+async fn a_full_connection_makes_the_next_subscriptions_open_another() {
+    let (ws_url, mut connected) = concurrent_ws_server().await;
+    let (helix_url, mut posts) = helix_server().await;
+    let helix = Helix::with_base_url(chatterino_providers::http_client(), &helix_url);
+    helix.update("client", "token");
+    // Two subscriptions per connection.
+    let (eventsub, _notifications) = EventSub::start_with_limit(&ws_url, helix, 2);
+
+    let mut sessions = Vec::new();
+    for room in ["1", "2", "3", "4", "5"] {
+        eventsub.subscribe(request_for(room));
+        let body = next(&mut posts).await;
+        sessions.push(body["transport"]["session_id"].as_str().unwrap().to_owned());
+    }
+    sessions.sort();
+    assert_eq!(sessions, ["c1", "c1", "c2", "c2", "c3"]);
+    assert_eq!(next(&mut connected).await, 1);
+    assert_eq!(next(&mut connected).await, 2);
+    assert_eq!(next(&mut connected).await, 3);
+
+    // Twitch allows three: the sixth waits instead of opening a fourth.
+    eventsub.subscribe(request_for("6"));
+    let fourth = tokio::time::timeout(Duration::from_secs(2), connected.recv()).await;
+    assert!(fourth.is_err(), "no fourth connection");
+    // Room frees up on c3.
+    eventsub.unsubscribe(request_for("5"));
+    let body = next(&mut posts).await;
+    // (The DELETE for room 5 isn't recorded: it has no JSON body.)
+    let body = if body["transport"].is_null() {
+        next(&mut posts).await
+    } else {
+        body
+    };
+    assert_eq!(body["condition"]["broadcaster_user_id"], "6");
+    assert_eq!(body["transport"]["session_id"], "c3");
+}
