@@ -183,6 +183,12 @@ impl MessageIndex {
         self.entries.is_empty()
     }
 
+    /// Entry `i`'s number counted since the index was last built, which
+    /// stays the same while older entries leave the front.
+    pub fn ordinal(&self, i: usize) -> u64 {
+        self.head + i as u64
+    }
+
     /// The height of all shown messages together.
     pub fn total_height(&self) -> f32 {
         self.total as f32

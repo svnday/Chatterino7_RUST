@@ -3055,6 +3055,11 @@ impl eframe::App for ChatterinoApp {
             &self.session.settings,
         ));
         self.chat_view.fade_history = self.session.settings.get(&keys::FADE_MESSAGE_HISTORY);
+        let paint = crate::chat_view::PaintOptions::from_settings(&self.session.settings);
+        self.chat_view.paint = paint;
+        self.search_popups.set_paint_options(paint);
+        self.thread_popups.set_paint_options(paint);
+        self.user_cards.set_paint_options(paint);
         crate::chat_view::set_client_view(client_view(&self.session.settings));
         self.chat_view.pause_on_hover = self.session.settings.get(&keys::PAUSE_ON_HOVER_DURATION);
         self.chat_view.pause_modifier = self.session.settings.get(&keys::PAUSE_CHAT_MODIFIER);
@@ -3078,6 +3083,11 @@ impl eframe::App for ChatterinoApp {
         self.search_popups.set_header_options(header_options);
         self.thread_popups.set_header_options(header_options);
         self.user_cards.set_header_options(header_options);
+        let elements = crate::chat_view::ElementOptions::from_settings(&self.session.settings);
+        self.chat_view.set_element_options(elements);
+        self.search_popups.set_element_options(elements);
+        self.thread_popups.set_element_options(elements);
+        self.user_cards.set_element_options(elements);
         let timestamps = crate::chat_view::TimestampOptions::from_settings(&self.session.settings);
         self.chat_view.set_timestamp_options(&timestamps);
         self.search_popups.set_timestamp_options(&timestamps);

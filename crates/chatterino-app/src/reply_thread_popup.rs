@@ -156,6 +156,18 @@ impl ReplyThreadPopups {
         }
     }
 
+    pub fn set_element_options(&mut self, options: crate::chat_view::ElementOptions) {
+        for p in &mut self.popups {
+            p.view.set_element_options(options);
+        }
+    }
+
+    pub fn set_paint_options(&mut self, options: crate::chat_view::PaintOptions) {
+        for p in &mut self.popups {
+            p.view.paint = options;
+        }
+    }
+
     pub fn set_fade_history(&mut self, fade: bool) {
         for p in &mut self.popups {
             p.view.fade_history = fade;
