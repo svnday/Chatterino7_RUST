@@ -267,10 +267,10 @@ impl ChatWindow {
                     self.split_view_hotkey(id, &name, &args, cx);
                 }
             }
+            WindowAction::OpenQuickSwitcher => self.open_quick_switcher(cx),
+            WindowAction::OpenFollowedChannels => self.open_followed_channels(cx),
             // Not in the GPUI renderer yet, or nothing to do here.
-            WindowAction::OpenQuickSwitcher
-            | WindowAction::OpenFollowedChannels
-            | WindowAction::HistoryBack
+            WindowAction::HistoryBack
             | WindowAction::HistoryForward
             | WindowAction::SetTabVisibility(_)
             | WindowAction::Popup(_)

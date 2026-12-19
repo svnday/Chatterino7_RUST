@@ -406,6 +406,15 @@ mod mirror {
                 println!("7TV presence: POST {p}");
                 json("{}".into())
             }
+            // Helix followed streams and channels, for the followed
+            // channels window: pajlada is live, forsen and xqc aren't.
+            p if p.starts_with("/api.twitch.tv/helix/streams/followed?") => json(format!(
+                r#"{{"data":[{{"id":"s1","user_id":"1","user_login":"pajlada","user_name":"Pajlada","game_id":"509658","game_name":"Just Chatting","type":"live","title":"Rewriting Chatterino in Rust","viewer_count":1234,"started_at":"{}","language":"en","tags":[]}}],"pagination":{{}}}}"#,
+                started_at()
+            )),
+            p if p.starts_with("/api.twitch.tv/helix/channels/followed?") => json(
+                r#"{"total":3,"data":[{"broadcaster_id":"1","broadcaster_login":"pajlada","broadcaster_name":"Pajlada","followed_at":"2020-01-01T00:00:00Z"},{"broadcaster_id":"22","broadcaster_login":"forsen","broadcaster_name":"forsen","followed_at":"2021-01-01T00:00:00Z"},{"broadcaster_id":"23","broadcaster_login":"xqc","broadcaster_name":"xQc","followed_at":"2022-01-01T00:00:00Z"}],"pagination":{}}"#.into(),
+            ),
             // Helix (`TwitchLiveController`): channel 1 is live.
             p if p.starts_with("/api.twitch.tv/helix/streams?") => json(if p.contains("user_id=1") {
                 format!(

@@ -10,6 +10,7 @@ pub mod chatter_list;
 pub mod commands;
 pub mod crash;
 pub mod emotes;
+pub mod followed_channels;
 pub mod hotkeys;
 pub mod link_info;
 pub mod notifications;
@@ -28,7 +29,10 @@ pub mod updates;
 pub mod uploads;
 pub mod user_card;
 
-pub use chat_options::{BadgeOptions, badge_tooltip, completion_settings, disk_cache};
+pub use chat_options::{
+    BadgeOptions, automod_error_message, badge_tooltip, completion_settings, disk_cache,
+    moderation_actions, read_local_image,
+};
 pub use repaint::Repaint;
 pub use session::{
     Legacy, NOTIFIED_CHANNELS, Pumped, Session, TokenNotice, WINDOW_LAYOUT_FILENAME, helix_auth,
