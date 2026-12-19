@@ -82,7 +82,7 @@ pub fn filter_search_results<R: Row>(rows: &[R], query: &str, columns: &[usize])
 }
 
 /// Whether `row` contains `query` (ignoring case) in one of `columns`.
-pub fn row_matches<R: Row>(row: &R, query: &str, columns: &[usize]) -> bool {
+pub fn row_matches<R: Row + ?Sized>(row: &R, query: &str, columns: &[usize]) -> bool {
     let query = query.to_lowercase();
     columns
         .iter()

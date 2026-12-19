@@ -11,9 +11,6 @@ use eframe::egui;
 use super::table::{EditableTable, TableOptions};
 pub use chatterino_session::settings_pages::ignores::*;
 
-/// `ShowBlockedUsersMessages` in combo-box order.
-const SHOW_BLOCKED: [&str; 3] = ["Never", "If you are Moderator", "If you are Broadcaster"];
-
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum IgnoresTab {
     #[default]
@@ -80,16 +77,13 @@ impl IgnoresPage {
             rows.push(new_phrase());
         }
         if response.changed || response.add_pressed {
-            settings.set_serde(keys::IGNORED_MESSAGES, &rows);
+            store(settings, &rows);
         }
     }
 }
 
 fn users(ui: &mut egui::Ui, settings: &mut Settings, blocked_users: &[String]) {
-    ui.label(
-        "/block <user> in chat blocks a user.\n/unblock <user> in chat unblocks a user.\n\
-         You can also click on a user to open the usercard.",
-    );
+    ui.label(USERS_NOTE);
     let mut enabled = settings.get(&keys::ENABLE_TWITCH_BLOCKED_USERS);
     if ui
         .checkbox(&mut enabled, "Enable Twitch blocked users")

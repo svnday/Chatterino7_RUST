@@ -8,6 +8,7 @@ pub mod general;
 pub mod highlights;
 pub mod ignores;
 pub mod nicknames;
+pub mod notifications;
 pub mod table;
 pub mod tabs;
 pub mod view;

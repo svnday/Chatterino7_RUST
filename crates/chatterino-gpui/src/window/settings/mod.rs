@@ -10,7 +10,9 @@
 
 mod accounts;
 mod font;
+mod lists;
 mod rows;
+mod table;
 mod widgets;
 
 use std::collections::HashMap;
@@ -18,7 +20,9 @@ use std::rc::Rc;
 
 use chatterino_session::settings_pages::tabs::{self, Gap, Preference, TABS, Tab};
 use chatterino_session::settings_pages::view::{self, Item, PageContext};
-use chatterino_session::settings_pages::{external_tools, general, page_context};
+use chatterino_session::settings_pages::{
+    external_tools, general, ignores, nicknames, notifications, page_context,
+};
 use chatterino_settings::enums::Renderer;
 use chatterino_settings::{Settings, keys};
 use gpui::{
@@ -51,6 +55,14 @@ pub(super) struct SettingsWindow {
     focus_search: bool,
     general: Rc<Vec<Item>>,
     external: Rc<Vec<Item>>,
+    /// The Ignores page's "Users" tab and the Live Notifications
+    /// "Options" tab, as setting rows.
+    ignores_users: Rc<Vec<Item>>,
+    notify_options: Rc<Vec<Item>>,
+    /// The table pages' selections and edited cells.
+    tables: table::Tables,
+    /// The open tab of the pages with two.
+    sub_tabs: HashMap<Tab, lists::SubTab>,
     /// Per page: its text fields, scroll position and open dropdown.
     pages: HashMap<Tab, rows::PageState>,
     accounts: accounts::AccountsPage,
@@ -214,6 +226,10 @@ impl SettingsWindow {
             focus_search: true,
             general: Rc::new(general::layout()),
             external: Rc::new(external_tools::layout()),
+            ignores_users: Rc::new(ignores::users_layout()),
+            notify_options: Rc::new(notifications::options_layout()),
+            tables: table::Tables::default(),
+            sub_tabs: HashMap::new(),
             pages: HashMap::new(),
             accounts: accounts::AccountsPage::default(),
             font: None,
@@ -307,6 +323,8 @@ impl SettingsWindow {
             Tab::General => query.is_empty() || view::filter(&self.general, query).any,
             Tab::ExternalTools => query.is_empty() || view::filter(&self.external, query).any,
             Tab::Accounts => query.is_empty() || accounts::matches(settings, query),
+            Tab::Nicknames => nicknames::filter(settings, query),
+            Tab::LiveNotifications => notifications::filter(query),
             Tab::About => query.is_empty(),
             // Not in the GPUI renderer yet: matched by name only.
             _ => false,
@@ -378,6 +396,9 @@ impl SettingsWindow {
                     .into_any_element()
             }
             Tab::Accounts => self.accounts_page(cx).into_any_element(),
+            Tab::Nicknames => self.nicknames_page(cx),
+            Tab::Ignores => self.ignores_page(page_ctx, window, cx),
+            Tab::LiveNotifications => self.notifications_page(page_ctx, window, cx),
             other => {
                 let name = TABS
                     .iter()
@@ -441,6 +462,9 @@ impl Render for SettingsWindow {
                 if keys.modifiers.control && keys.key == "f" {
                     this.focus_search = true;
                     cx.notify();
+                } else if keys.key == "escape" && this.table_editing() {
+                    // The cell's own Escape drops the typed text.
+                    this.cancel_table_edits(cx);
                 } else if keys.key == "escape" && this.font.is_some() {
                     this.font = None;
                     cx.notify();

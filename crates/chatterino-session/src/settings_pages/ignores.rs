@@ -7,6 +7,7 @@ use chatterino_core::ignores::IgnorePhrase;
 use chatterino_settings::{Settings, keys};
 
 use super::table::{Column, ColumnKind, Row};
+use super::view::{Item, Layout, Selected, Widget};
 
 /// `EditableModelView::addRegexHelpLink`.
 pub const REGEX_HELP_URL: &str = "https://chatterino.com/help/regex";
@@ -68,6 +69,42 @@ pub fn new_phrase() -> IgnorePhrase {
 
 pub fn load(settings: &Settings) -> Vec<IgnorePhrase> {
     settings.get_serde(keys::IGNORED_MESSAGES)
+}
+
+/// `ShowBlockedUsersMessages` in combo-box order.
+pub const SHOW_BLOCKED: [&str; 3] = ["Never", "If you are Moderator", "If you are Broadcaster"];
+
+/// The "Users" tab's text at the top.
+pub const USERS_NOTE: &str = "/block <user> in chat blocks a user.\n/unblock <user> in chat unblocks a user.\n\
+     You can also click on a user to open the usercard.";
+
+pub fn store(settings: &mut Settings, rows: &[IgnorePhrase]) {
+    settings.set_serde(keys::IGNORED_MESSAGES, &rows);
+}
+
+/// The "Users" tab's settings as rows; the blocked users list goes below.
+pub fn users_layout() -> Vec<Item> {
+    let mut l = Layout::default();
+    l.description(USERS_NOTE);
+    l.add(Widget::checkbox(
+        "Enable Twitch blocked users",
+        &keys::ENABLE_TWITCH_BLOCKED_USERS,
+    ));
+    l.add(Widget::dropdown(
+        "Show messages from blocked users",
+        &SHOW_BLOCKED,
+        false,
+        |s| {
+            Selected::Index(usize::try_from(s.get(&keys::SHOW_BLOCKED_USERS_MESSAGES)).unwrap_or(0))
+        },
+        |s, args| {
+            if let Some(i) = args.index.and_then(|i| i32::try_from(i).ok()) {
+                s.set(&keys::SHOW_BLOCKED_USERS_MESSAGES, i);
+            }
+        },
+    ));
+    l.description("List of blocked users:");
+    l.items
 }
 
 #[cfg(test)]
