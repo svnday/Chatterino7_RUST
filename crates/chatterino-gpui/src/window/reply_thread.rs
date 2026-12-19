@@ -5,6 +5,8 @@
 use std::sync::Arc;
 
 use chatterino_core::Message;
+use chatterino_core::completion::{CompletionSources, TabCompletion};
+use chatterino_core::input_history::InputHistory;
 use chatterino_core::layout::SplitId;
 use chatterino_session::commands;
 use chatterino_settings::keys;
@@ -15,7 +17,8 @@ use gpui::{
 
 use super::ChatWindow;
 use super::dialogs::Dialog;
-use crate::input::{Cancelled, ChatInput, Submit};
+use super::typing::complete;
+use crate::input::{Cancelled, ChatInput, InputEvent, Submit};
 use crate::message::{Assets, message_row, theme_color};
 
 const THREAD_SIZE: (f32, f32) = (400.0, 400.0);
@@ -30,9 +33,13 @@ pub(super) struct ThreadDialog {
     shown: Vec<Arc<Message>>,
     list: ListState,
     input: Entity<ChatInput>,
+    /// The completion Tab is cycling through, until the text changes, and
+    /// what was sent from the box (Up / Down).
+    tab: Option<TabCompletion>,
+    history: InputHistory,
     pinned: bool,
     focus: bool,
-    _events: [Subscription; 2],
+    _events: [Subscription; 3],
 }
 
 impl ThreadDialog {
@@ -101,6 +108,9 @@ impl ChatWindow {
         let cancelled = cx.subscribe(&input, move |this, _, _: &Cancelled, cx| {
             this.close_dialog(id, cx);
         });
+        let keys = cx.subscribe(&input, move |this, _, event: &InputEvent, cx| {
+            this.thread_input_event(id, *event, cx);
+        });
         let list = ListState::new(0, ListAlignment::Bottom, px(200.0));
         list.set_follow_mode(FollowMode::Tail);
         let dialog = ThreadDialog {
@@ -111,9 +121,11 @@ impl ChatWindow {
             shown: Vec::new(),
             list,
             input,
+            tab: None,
+            history: InputHistory::default(),
             pinned: false,
             focus: true,
-            _events: [submitted, cancelled],
+            _events: [submitted, cancelled, keys],
         };
         self.open_dialog(id, Dialog::Thread(Box::new(dialog)), THREAD_SIZE, cx);
     }
@@ -128,6 +140,11 @@ impl ChatWindow {
         if self.session.state.channel(&channel).is_none() {
             return;
         }
+        if let Some(Dialog::Thread(thread)) = self.dialogs.get_mut(id) {
+            thread.history.push(text);
+            thread.history.clear_draft();
+            thread.tab = None;
+        }
         self.command_channel.clone_from(&channel);
         commands::run_input(self, &channel, split, text, Some(&root_id));
         if let Some(text) = self.copied.take() {
@@ -136,6 +153,63 @@ impl ChatWindow {
         self.open_requested_dialogs(cx);
         self.sync_views(cx);
         cx.notify();
+    }
+
+    /// Tab completion and the sent lines (Up / Down) in the box, as in a
+    /// split's input.
+    fn thread_input_event(&mut self, id: u64, event: InputEvent, cx: &mut Context<Self>) {
+        let Some(Dialog::Thread(thread)) = self.dialogs.open.get_mut(&id).map(|o| &mut o.dialog)
+        else {
+            return;
+        };
+        match event {
+            InputEvent::Edited => thread.tab = None,
+            InputEvent::Complete(forward) => {
+                let Some(channel) = self.session.state.channel(&thread.channel) else {
+                    return;
+                };
+                let (text, cursor) = {
+                    let input = thread.input.read(cx);
+                    (input.text().to_owned(), input.cursor_chars())
+                };
+                let sources = CompletionSources {
+                    channel,
+                    commands: &commands::completion_items(&self.commands),
+                    settings: chatterino_session::completion_settings(&self.session.settings),
+                };
+                if let Some((text, cursor)) =
+                    complete(&text, cursor, &mut thread.tab, forward, "", &sources)
+                {
+                    thread
+                        .input
+                        .update(cx, |input, cx| input.set_text_and_cursor(&text, cursor, cx));
+                }
+            }
+            InputEvent::History(up) => {
+                let text = thread.input.read(cx).text().to_owned();
+                let step = if up {
+                    thread.history.previous(&text)
+                } else {
+                    thread.history.next(&text)
+                };
+                let Some(step) = step else {
+                    return;
+                };
+                let Some(text) = step.text else {
+                    return;
+                };
+                thread.tab = None;
+                thread.input.update(cx, |input, cx| {
+                    let cursor = if step.cursor_to_end {
+                        usize::MAX
+                    } else {
+                        input.cursor_chars()
+                    };
+                    input.set_text_and_cursor(&text, cursor, cx);
+                });
+            }
+            _ => {}
+        }
     }
 
     /// "Subscribe to thread".

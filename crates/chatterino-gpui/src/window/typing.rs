@@ -136,7 +136,7 @@ impl SplitInput {
 
 /// One Tab press: starts a completion or steps the running one, and
 /// gives the new text and cursor (in characters) when there is a match.
-fn complete(
+pub(super) fn complete(
     text: &str,
     cursor: usize,
     tab: &mut Option<TabCompletion>,

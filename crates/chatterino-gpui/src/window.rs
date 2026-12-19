@@ -12,6 +12,7 @@ mod quick_switcher;
 mod reply_thread;
 mod search;
 mod selection;
+mod tab_history;
 mod typing;
 mod user_card;
 
@@ -166,6 +167,7 @@ pub struct ChatWindow {
     /// The split whose input gets the keys when focus is handed out.
     focus_split: Option<SplitId>,
     focus_prompt: bool,
+    tab_visits: tab_history::TabVisits,
     /// The built-in and custom commands a typed line is looked up in.
     commands: Commands,
     /// The channel the running command was typed in: where a command that
@@ -244,6 +246,7 @@ impl ChatWindow {
             prompt: None,
             focus_split: None,
             focus_prompt: false,
+            tab_visits: Default::default(),
             commands: commands::load(),
             command_channel: String::new(),
             copied: None,
@@ -380,6 +383,7 @@ impl ChatWindow {
 
     /// Brings the selected tab's splits up to date with their channels.
     fn sync_views(&mut self, cx: &mut Context<Self>) {
+        self.record_tab_visit();
         let selected = self.selected_tab();
         let Some(main) = self.session.layout.main_index() else {
             return;
