@@ -8,6 +8,7 @@
 //! [`chatterino_session::settings_pages`]; the settings themselves live in
 //! the main window's session, reached through [`SettingsWindow::chat`].
 
+mod about;
 mod accounts;
 mod choice;
 mod commands;
@@ -73,6 +74,8 @@ pub(super) struct SettingsWindow {
     filter_creator: Option<commands::FilterCreator>,
     /// The Moderation and Plugins pages' state.
     moderation: moderation::ModerationState,
+    /// The license shown over the About page.
+    license: Option<usize>,
     /// The open dropdown of a page control.
     choice: choice::ChoiceState,
     /// The open tab of the pages with two.
@@ -258,6 +261,7 @@ impl SettingsWindow {
             filter_creator: None,
             moderation: moderation::ModerationState::default(),
             choice: choice::ChoiceState::default(),
+            license: None,
             pages: HashMap::new(),
             accounts: accounts::AccountsPage::default(),
             font: None,
@@ -352,6 +356,9 @@ impl SettingsWindow {
     /// the settings, or the settings (as Cancel).
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.close_choice(cx) || self.close_filter_creator_layer(cx) {
+        } else if self.license.is_some() {
+            self.license = None;
+            cx.notify();
         } else if self.font.is_some() {
             self.font = None;
             cx.notify();
@@ -457,6 +464,7 @@ impl SettingsWindow {
             Tab::Filters => self.filters_page(cx),
             Tab::Moderation => self.moderation_page(window, cx),
             Tab::Plugins => self.plugins_page(cx),
+            Tab::About => self.about_page(page_ctx, cx),
             Tab::Ignores => self.ignores_page(page_ctx, window, cx),
             Tab::LiveNotifications => self.notifications_page(page_ctx, window, cx),
             other => {
@@ -584,6 +592,7 @@ impl Render for SettingsWindow {
             )
             .children(self.font_overlay(cx))
             .children(self.filter_creator_overlay(cx))
+            .children(self.license_overlay(cx))
     }
 }
 
