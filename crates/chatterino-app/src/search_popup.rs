@@ -83,6 +83,11 @@ fn build_snapshot(sources: &[Source<'_>]) -> Vec<Arc<Message>> {
 }
 
 impl SearchPopups {
+    /// Whether none is open.
+    pub fn is_empty(&self) -> bool {
+        self.popups.is_empty()
+    }
+
     /// `Split::showSearch`. `initial` is the selected text, if any.
     pub fn open(&mut self, sources: &[Source<'_>], initial: &str) {
         let Some(first) = sources.first() else {

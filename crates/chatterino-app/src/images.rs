@@ -30,10 +30,19 @@ use tokio::sync::Semaphore;
 /// `Image::maxBytesRam`: images whose frames take more memory than this
 /// are not shown.
 const MAX_BYTES_RAM: usize = 20 * 1024 * 1024;
-/// `IMAGE_POOL_CLEANUP_INTERVAL`.
-const CLEANUP_INTERVAL: Duration = Duration::from_secs(60);
-/// `IMAGE_POOL_IMAGE_LIFETIME`.
-const IMAGE_LIFETIME: Duration = Duration::from_secs(10 * 60);
+/// How often images that aren't needed are freed
+/// (`IMAGE_POOL_CLEANUP_INTERVAL` is a minute).
+const CLEANUP_INTERVAL: Duration = Duration::from_secs(15);
+/// How long an image that isn't drawn stays loaded
+/// (`IMAGE_POOL_IMAGE_LIFETIME` is ten minutes; ours come back from the
+/// disk cache in milliseconds, so they needn't wait that long).
+const IMAGE_LIFETIME: Duration = Duration::from_secs(2 * 60);
+/// How many bytes of pixels stay loaded. Over this, the images drawn
+/// longest ago go first, whatever their age...
+const TEXTURE_BUDGET: usize = 96 * 1024 * 1024;
+/// ...except those drawn this recently, which are on screen or about to
+/// be again: freeing them would only load them straight back.
+const BUDGET_GRACE: Duration = Duration::from_secs(10);
 
 /// `readFrames`: like Chrome and Firefox, frames of 10 ms or less are shown
 /// for 100 ms, and no frame is shorter than 20 ms.
@@ -57,6 +66,8 @@ pub struct LoadedImage {
     pages: Vec<TextureHandle>,
     frames: Vec<FrameAt>,
     total: Duration,
+    /// The pages' pixels, at four bytes each.
+    bytes: usize,
 }
 
 /// Where one frame of an image is, and how long it shows.
@@ -510,14 +521,7 @@ impl ImageStore {
                     stats.ready += 1;
                     stats.animated += usize::from(image.is_animated());
                     stats.textures += image.pages.len();
-                    stats.texture_bytes += image
-                        .pages
-                        .iter()
-                        .map(|page| {
-                            let [w, h] = page.resolution();
-                            w * h * 4
-                        })
-                        .sum::<usize>();
+                    stats.texture_bytes += image.bytes;
                 }
             }
         }
@@ -525,16 +529,46 @@ impl ImageStore {
     }
 
     /// `ImageExpirationPool::freeOld`: forgets images that haven't been
-    /// drawn for [`IMAGE_LIFETIME`]; they load again (from disk) if needed.
+    /// drawn for [`IMAGE_LIFETIME`], and, while more than
+    /// [`TEXTURE_BUDGET`] is loaded, the ones drawn longest ago. They load
+    /// again (from disk) when something draws them.
     fn free_old(&mut self, now: Instant) {
         let before = self.entries.len();
         self.entries.retain(|_, entry| match entry {
             Entry::Ready(_, used) => now.duration_since(*used) <= IMAGE_LIFETIME,
             _ => true,
         });
+        let mut loaded: usize = self
+            .entries
+            .values()
+            .map(|entry| match entry {
+                Entry::Ready(image, _) => image.bytes,
+                _ => 0,
+            })
+            .sum();
+        if loaded > TEXTURE_BUDGET {
+            let mut idle: Vec<(Instant, String, usize)> = self
+                .entries
+                .iter()
+                .filter_map(|(url, entry)| match entry {
+                    Entry::Ready(image, used) if now.duration_since(*used) > BUDGET_GRACE => {
+                        Some((*used, url.clone(), image.bytes))
+                    }
+                    _ => None,
+                })
+                .collect();
+            idle.sort();
+            for (_, url, bytes) in idle {
+                if loaded <= TEXTURE_BUDGET {
+                    break;
+                }
+                self.entries.remove(&url);
+                loaded -= bytes;
+            }
+        }
         let freed = before - self.entries.len();
         if freed > 0 {
-            tracing::debug!(freed, "freed images not drawn for 10 minutes");
+            tracing::debug!(freed, loaded, "freed images that are not drawn");
         }
     }
 
@@ -597,6 +631,7 @@ impl ImageStore {
                 pages,
                 frames,
                 total,
+                bytes: sizes.iter().map(|[w, h]| w * h * 4).sum(),
             },
             Instant::now(),
         )
@@ -619,6 +654,27 @@ impl ImageStore {
         );
         self.entries.insert(url.to_owned(), entry);
         self.generation += 1;
+    }
+
+    /// Test support: a still image of `side` by `side` pixels at `url`,
+    /// last drawn `ago`.
+    #[cfg(test)]
+    fn insert_drawn_ago(&mut self, url: &str, side: usize, ago: Duration) {
+        let frame = (
+            ColorImage::filled([side, side], egui::Color32::WHITE),
+            Duration::ZERO,
+        );
+        let mut entry = self.upload(
+            url,
+            pack(Decoded {
+                size: [side as u32, side as u32],
+                frames: vec![frame],
+            }),
+        );
+        if let Entry::Ready(_, used) = &mut entry {
+            *used = Instant::now().checked_sub(ago).unwrap();
+        }
+        self.entries.insert(url.to_owned(), entry);
     }
 
     /// Test support: moves the animation clock on as if `by` had passed.
@@ -928,6 +984,31 @@ mod tests {
             sheets.pages[page].pixels()[y * w + x],
             egui::Color32::from_gray(101)
         );
+    }
+
+    #[test]
+    fn frees_old_images_and_the_least_recent_ones_over_the_budget() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let mut store = ImageStore::new(
+            runtime.handle().clone(),
+            reqwest::Client::new(),
+            egui::Context::default(),
+            DiskCache::new(std::env::temp_dir().join("rusterino-budget-test"), None),
+        );
+        let secs = Duration::from_secs;
+        // 2048 x 2048 is 16 MB: seven are over the 96 MB budget.
+        store.insert_drawn_ago("expired", 8, IMAGE_LIFETIME + secs(1));
+        store.insert_drawn_ago("on screen", 2048, secs(0));
+        store.insert_drawn_ago("just drawn", 2048, secs(5));
+        for (name, ago) in [("a", 20), ("b", 30), ("c", 40), ("d", 50), ("e", 60)] {
+            store.insert_drawn_ago(name, 2048, secs(ago));
+        }
+        store.free_old(Instant::now());
+        let mut left: Vec<&str> = store.entries.keys().map(String::as_str).collect();
+        left.sort_unstable();
+        // The oldest goes; what was drawn in the last seconds never does.
+        assert_eq!(left, ["a", "b", "c", "d", "just drawn", "on screen"]);
+        assert_eq!(store.stats().texture_bytes, 6 * 2048 * 2048 * 4);
     }
 
     #[test]

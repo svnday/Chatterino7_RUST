@@ -85,6 +85,11 @@ fn thread_channel(channel: &Channel, root: &Arc<Message>, root_id: &str) -> Chan
 }
 
 impl ReplyThreadPopups {
+    /// Whether none is open.
+    pub fn is_empty(&self) -> bool {
+        self.popups.is_empty()
+    }
+
     /// `ChannelView::showReplyThreadPopup` for the thread whose root is
     /// `root`.
     pub fn open(&mut self, ctx: &egui::Context, split: u64, channel: &str, root: &Arc<Message>) {
