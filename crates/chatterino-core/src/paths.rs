@@ -40,7 +40,24 @@ impl Paths {
     /// `portable_dir` is `--portable-dir` style override. Without it, the
     /// app is portable if `modes` next to the executable has a line
     /// `portable`, and then the executable's folder is the root.
+    ///
+    /// The answer without an override is found once per process: looking
+    /// reads `modes` and checks every folder on disk, and callers ask often
+    /// (some while drawing).
     pub fn new(portable_dir: Option<PathBuf>) -> io::Result<Self> {
+        if portable_dir.is_some() {
+            return Self::find(portable_dir);
+        }
+        static FOUND: std::sync::OnceLock<Paths> = std::sync::OnceLock::new();
+        if let Some(paths) = FOUND.get() {
+            return Ok(paths.clone());
+        }
+        // A failure isn't kept: the next call tries again.
+        let paths = Self::find(None)?;
+        Ok(FOUND.get_or_init(|| paths).clone())
+    }
+
+    fn find(portable_dir: Option<PathBuf>) -> io::Result<Self> {
         let exe_dir = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(Path::to_path_buf));

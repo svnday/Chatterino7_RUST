@@ -61,7 +61,7 @@ pub fn split_channel_name(split: &Split) -> Option<String> {
         "automod" => Some(AUTOMOD_CHANNEL.to_owned()),
         "live" => Some(LIVE_CHANNEL.to_owned()),
         "whispers" => Some(WHISPERS_CHANNEL.to_owned()),
-        _ => split.twitch_channel().map(|c| Channel::new(c).name),
+        _ => split.twitch_channel().map(Channel::normalize_name),
     }
 }
 
@@ -269,7 +269,7 @@ impl Session {
             }
             MenuAction::ToggleMuted => {
                 let mut muted = self.settings.get(&keys::MUTED_CHANNELS);
-                toggle_muted_channel(&mut muted, &Channel::new(&twitch_name?).name);
+                toggle_muted_channel(&mut muted, &Channel::normalize_name(&twitch_name?));
                 self.settings.set(&keys::MUTED_CHANNELS, muted);
                 self.settings.save();
                 return None;

@@ -361,8 +361,14 @@ impl Channel {
         Self::with_limit(name, DEFAULT_MESSAGE_LIMIT)
     }
 
+    /// A channel name as channels are keyed: trimmed, without `#`,
+    /// lowercase.
+    pub fn normalize_name(name: &str) -> String {
+        name.trim().trim_start_matches('#').to_lowercase()
+    }
+
     pub fn with_limit(name: &str, limit: usize) -> Self {
-        let name = name.trim().trim_start_matches('#').to_lowercase();
+        let name = Self::normalize_name(name);
         Self {
             room_state: RoomState {
                 channel: name.clone(),

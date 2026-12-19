@@ -600,9 +600,11 @@ impl ChatterinoApp {
             self.tab_event(event);
         }
 
+        self.perf.part("tabs");
         ui.scope_builder(egui::UiBuilder::new().max_rect(page), |ui| {
             self.split_container(ui);
         });
+        self.perf.part("chats");
     }
 
     /// One `NotebookTab`, drawn like `NotebookTab::paintEvent`.

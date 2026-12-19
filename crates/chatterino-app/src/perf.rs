@@ -33,6 +33,8 @@ struct Counts {
     /// Time spent in our own code while drawing.
     draw_time: Duration,
     slowest: Duration,
+    /// The draw time by part of the window, in the order drawn.
+    parts: Vec<(&'static str, Duration)>,
     /// Events from Twitch chat.
     events: usize,
     /// Who asked for each frame (`Context::repaint_causes`).
@@ -48,6 +50,8 @@ pub struct PerfLog {
     since: Instant,
     counts: Counts,
     frame_started: Option<Instant>,
+    /// When the last part of this frame was done.
+    part_started: Option<Instant>,
 }
 
 /// The rest of a log line, which only the app knows.
@@ -83,6 +87,7 @@ impl PerfLog {
             since: Instant::now(),
             counts: Counts::default(),
             frame_started: None,
+            part_started: None,
         }
     }
 
@@ -128,6 +133,7 @@ impl PerfLog {
             return;
         }
         self.frame_started = Some(Instant::now());
+        self.part_started = self.frame_started;
         self.counts.frames += 1;
         for cause in ctx.repaint_causes() {
             let file = cause.file.rsplit(['/', '\\']).next().unwrap_or(cause.file);
@@ -139,8 +145,22 @@ impl PerfLog {
         }
     }
 
+    /// The part of the frame drawn since the last call (or since the
+    /// frame began) is done.
+    pub fn part(&mut self, name: &'static str) {
+        let Some(started) = self.part_started.replace(Instant::now()) else {
+            return;
+        };
+        let took = started.elapsed();
+        match self.counts.parts.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, total)) => *total += took,
+            None => self.counts.parts.push((name, took)),
+        }
+    }
+
     /// Drawing is done.
     pub fn frame_end(&mut self) {
+        self.part_started = None;
         if let Some(started) = self.frame_started.take() {
             let took = started.elapsed();
             self.counts.draw_time += took;
@@ -183,6 +203,14 @@ fn format_line(elapsed: Duration, counts: &Counts, snap: &Snapshot) -> String {
     } else {
         counts.draw_time.as_secs_f64() * 1000.0 / f64::from(counts.frames)
     };
+    let parts: Vec<String> = counts
+        .parts
+        .iter()
+        .map(|(name, total)| {
+            let ms = total.as_secs_f64() * 1000.0 / f64::from(counts.frames.max(1));
+            format!("{name}:{ms:.2}")
+        })
+        .collect();
     let i = &snap.images;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -190,7 +218,8 @@ fn format_line(elapsed: Duration, counts: &Counts, snap: &Snapshot) -> String {
     format!(
         "t={now} fps={:.1} logic_only/s={:.1} draw_ms avg={avg_ms:.2} max={:.2} events/s={:.1} \
          focused={} channels={} messages={} images ready={} loading={} failed={} animated={} \
-         textures={} texture_mb={:.1} downloaded={} downloaded_mb={:.2} causes=[{}]",
+         textures={} texture_mb={:.1} downloaded={} downloaded_mb={:.2} causes=[{}] \
+         parts_ms=[{}]",
         f64::from(counts.frames) / secs,
         f64::from(counts.logic.saturating_sub(counts.frames)) / secs,
         counts.slowest.as_secs_f64() * 1000.0,
@@ -207,6 +236,7 @@ fn format_line(elapsed: Duration, counts: &Counts, snap: &Snapshot) -> String {
         i.downloads,
         i.downloaded_bytes as f64 / (1024.0 * 1024.0),
         causes.join(" "),
+        parts.join(" "),
     )
 }
 
@@ -224,6 +254,7 @@ mod tests {
             since: Instant::now(),
             counts: Counts::default(),
             frame_started: None,
+            part_started: None,
         };
         log.events(3);
         assert_eq!(log.counts.events, 0, "nothing is counted while off");
@@ -245,6 +276,8 @@ mod tests {
             slowest: Duration::from_millis(7),
             ..Counts::default()
         };
+        counts.parts.push(("setup", Duration::from_millis(25)));
+        counts.parts.push(("tabs", Duration::from_millis(75)));
         counts.causes.insert("app.rs:1".to_owned(), 3);
         counts.causes.insert("images.rs:2".to_owned(), 40);
         let snap = Snapshot {
@@ -267,5 +300,6 @@ mod tests {
             line.contains("causes=[images.rs:2x40 app.rs:1x3]"),
             "{line}"
         );
+        assert!(line.ends_with("parts_ms=[setup:0.50 tabs:1.50]"), "{line}");
     }
 }
