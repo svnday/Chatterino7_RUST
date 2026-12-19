@@ -1167,15 +1167,8 @@ impl ChatView {
                 // put `viewport.min`; the scroll position catches up next
                 // frame.
                 let rect = alloc.translate(vec2(0.0, viewport.min.y - settled.start));
-                let copy = handle_selection(
-                    ctx.ui,
-                    rect,
-                    &order,
-                    cache,
-                    select,
-                    split,
-                    !self.overlay,
-                );
+                let copy =
+                    handle_selection(ctx.ui, rect, &order, cache, select, split, !self.overlay);
                 let double_clicked = std::mem::take(&mut select.double_clicked);
                 // `mousePressEvent`: with "Double click to open links" a
                 // press pauses the chat briefly.
@@ -4451,7 +4444,10 @@ mod cost {
     fn timestamp_settings_apply() {
         let shown = TimestampOptions::default();
         let copied = copy_all_with(&shown, false);
-        assert!(copied.contains("15:04") && copied.contains("hello"), "{copied:?}");
+        assert!(
+            copied.contains("15:04") && copied.contains("hello"),
+            "{copied:?}"
+        );
 
         let format = TimestampOptions {
             format: "hh:mm:ss a".to_owned(),
@@ -4465,7 +4461,10 @@ mod cost {
             ..TimestampOptions::default()
         };
         let copied = copy_all_with(&hidden, false);
-        assert!(!copied.contains("15:04") && copied.contains("hello"), "{copied:?}");
+        assert!(
+            !copied.contains("15:04") && copied.contains("hello"),
+            "{copied:?}"
+        );
 
         // `hideMessageTimestampsWhenLive` only hides them while live.
         let when_live = TimestampOptions {
@@ -4474,7 +4473,10 @@ mod cost {
         };
         assert!(copy_all_with(&when_live, false).contains("15:04"));
         let copied = copy_all_with(&when_live, true);
-        assert!(!copied.contains("15:04") && copied.contains("hello"), "{copied:?}");
+        assert!(
+            !copied.contains("15:04") && copied.contains("hello"),
+            "{copied:?}"
+        );
     }
 
     /// Dragging the scrollbar scrolls without selecting messages.
