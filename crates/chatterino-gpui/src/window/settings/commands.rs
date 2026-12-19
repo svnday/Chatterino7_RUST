@@ -253,9 +253,9 @@ impl SettingsWindow {
                     input.set_text_and_cursor(text, usize::MAX, cx)
                 });
             }));
+            // The input takes Escape: close the open list, else the creator.
             events.push(cx.subscribe(input, |this, _, _: &Cancelled, cx| {
-                this.filter_creator = None;
-                cx.notify();
+                this.close_filter_creator_layer(cx);
             }));
         }
         for side in [Side::Left, Side::Right] {
@@ -321,11 +321,22 @@ impl SettingsWindow {
         true
     }
 
-    fn pick(&mut self, menu: Menu, i: usize, cx: &mut Context<Self>) {
+    fn pick(&mut self, menu: Menu, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(creator) = &mut self.filter_creator else {
             return;
         };
         creator.menu = None;
+        // A value field that this hides can't keep the keyboard.
+        let hides = match menu {
+            Menu::Type(side) if i == 2 => Some(side),
+            Menu::Op if BINARY_OPS[i].1.is_empty() => Some(Side::Right),
+            _ => None,
+        };
+        if let Some(side) = hides
+            && creator.input(side).focus_handle(cx).is_focused(window)
+        {
+            window.focus(&creator.title.focus_handle(cx), cx);
+        }
         match menu {
             Menu::Op => creator.dialog.op = i,
             Menu::Variable(side) => creator.spec(side).variable = i,
@@ -392,7 +403,9 @@ impl SettingsWindow {
                         .cursor_pointer()
                         .when(selected == i, |r| r.bg(color(0x1e5a75)))
                         .hover(move |s| s.bg(hover))
-                        .on_click(cx.listener(move |this, _, _, cx| this.pick(menu, i, cx)))
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.pick(menu, i, window, cx)),
+                        )
                         .child(item),
                 );
             }

@@ -317,7 +317,11 @@ impl SettingsWindow {
                     this.closed = true;
                     if let Some(chat) = this.chat.upgrade() {
                         // Saves every setting, as Ok does, and restarts.
-                        chat.update(cx, |chat, cx| chat.switch_to_egui(cx));
+                        chat.update(cx, |chat, cx| {
+                            // The Commands page's edits too.
+                            chatterino_session::commands::save(&chat.commands);
+                            chat.switch_to_egui(cx);
+                        });
                     }
                 } else {
                     this.update_settings(cx, |s| s.set(&keys::RENDERER, Renderer::Gpui));
@@ -501,7 +505,11 @@ impl Render for SettingsWindow {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let keys = &event.keystroke;
                 // Ctrl+F: the PopupWindow "search" hotkey.
-                if keys.modifiers.control && keys.key == "f" {
+                if keys.modifiers.control
+                    && keys.key == "f"
+                    && this.filter_creator.is_none()
+                    && this.font.is_none()
+                {
                     this.focus_search = true;
                     cx.notify();
                 } else if keys.key == "escape" {
