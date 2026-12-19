@@ -532,8 +532,17 @@ impl SplitInput {
                     send_clicked = true;
                 }
                 // The emote button (`ui_.emoteButton`).
+                // `SvgButton` with `emote.svg`, 24x18, flat until hovered.
+                let icon =
+                    egui::Image::new(egui::include_image!("../../../resources/buttons/emote.svg"))
+                        .fit_to_exact_size(egui::vec2(16.0, 16.0))
+                        .tint(ui.visuals().text_color());
                 if ui
-                    .add(egui::Button::new("☺").frame(false))
+                    .add(
+                        egui::Button::image(icon)
+                            .frame_when_inactive(false)
+                            .min_size(egui::vec2(24.0, 20.0)),
+                    )
                     .on_hover_text("Emotes (Ctrl+E)")
                     .clicked()
                 {

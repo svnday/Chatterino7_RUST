@@ -475,7 +475,7 @@ impl ChatterinoApp {
                     egui::Button::image(egui::include_image!(
                         "../../../../resources/buttons/settings-darkMode.svg"
                     ))
-                    .frame(false),
+                    .frame_when_inactive(false),
                 )
                 .on_hover_text("Settings");
             if response.clicked() {
@@ -493,7 +493,7 @@ impl ChatterinoApp {
                     egui::Button::image(egui::include_image!(
                         "../../../../resources/buttons/streamerModeEnabledDark.svg"
                     ))
-                    .frame(false),
+                    .frame_when_inactive(false),
                 )
                 .on_hover_text("Streamer Mode");
             if response.clicked() {

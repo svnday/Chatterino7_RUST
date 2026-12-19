@@ -38,6 +38,9 @@ enum Style {
 
 /// `TitleBarButtons::setSmallSize`/`setRegularSize`: 30 or 46 px wide,
 /// by whether the window is narrower than 300 px.
+/// Icons in the title bar's buttons.
+const ICON_SIZE: f32 = 16.0;
+
 fn system_button_width(window_width: f32) -> f32 {
     if window_width < 300.0 { 30.0 } else { 46.0 }
 }
@@ -119,10 +122,13 @@ impl ChatterinoApp {
                 let response = ui
                     .put(
                         rect.shrink(3.0),
-                        egui::Button::image(egui::include_image!(
-                            "../../../../resources/buttons/settings-darkMode.svg"
-                        ))
-                        .frame(false),
+                        egui::Button::image(
+                            egui::Image::new(egui::include_image!(
+                                "../../../../resources/buttons/settings-darkMode.svg"
+                            ))
+                            .fit_to_exact_size(egui::vec2(ICON_SIZE, ICON_SIZE)),
+                        )
+                        .frame_when_inactive(false),
                     )
                     .on_hover_text("Settings");
                 clicks.settings = response.clicked();
@@ -171,10 +177,13 @@ impl ChatterinoApp {
                 let response = ui
                     .put(
                         rect.shrink(3.0),
-                        egui::Button::image(egui::include_image!(
-                            "../../../../resources/buttons/streamerModeEnabledDark.svg"
-                        ))
-                        .frame(false),
+                        egui::Button::image(
+                            egui::Image::new(egui::include_image!(
+                                "../../../../resources/buttons/streamerModeEnabledDark.svg"
+                            ))
+                            .fit_to_exact_size(egui::vec2(ICON_SIZE, ICON_SIZE)),
+                        )
+                        .frame_when_inactive(false),
                     )
                     .on_hover_text("Streamer Mode");
                 clicks.streamer = response.clicked();

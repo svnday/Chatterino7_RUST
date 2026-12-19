@@ -23,7 +23,14 @@ pub fn button_ui(ui: &mut egui::Ui, rect: egui::Rect, open: &mut bool) {
         egui::include_image!("../../../resources/buttons/update-darkMode.svg")
     };
     let button = ui
-        .put(rect, egui::Button::image(image).frame(false))
+        .put(
+            rect,
+            egui::Button::image(
+                egui::Image::new(image)
+                    .fit_to_exact_size((rect.size() - egui::vec2(8.0, 8.0)).max(egui::Vec2::ZERO)),
+            )
+            .frame_when_inactive(false),
+        )
         .on_hover_text("Update");
     if button.clicked() {
         *open = !*open;
