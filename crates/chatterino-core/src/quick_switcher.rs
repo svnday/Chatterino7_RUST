@@ -4,7 +4,7 @@
 //! `widgets/dialogs/switcher/QuickSwitcherPopup.cpp`. The popup itself is
 //! in the app.
 
-use crate::layout::SplitId;
+use crate::layout::{SplitId, Tab};
 
 /// A tab and its splits, as the switcher sees them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,6 +13,29 @@ pub struct TabEntry {
     pub title: String,
     /// Each split with its channel name (`Channel::getName`).
     pub splits: Vec<(SplitId, String)>,
+}
+
+impl TabEntry {
+    /// `QuickSwitcherPopup`'s view of a tab.
+    pub fn from_tab(tab: &Tab) -> Self {
+        Self {
+            uid: tab.uid.0,
+            title: tab.title(),
+            splits: tab
+                .splits
+                .splits()
+                .iter()
+                .map(|s| {
+                    let name = match s.kind.as_str() {
+                        "twitch" => s.channel.clone(),
+                        "" => String::new(),
+                        kind => format!("/{kind}"),
+                    };
+                    (s.id, name)
+                })
+                .collect(),
+        }
+    }
 }
 
 /// What a suggestion does when chosen.
@@ -35,6 +58,24 @@ impl Item {
     /// `NewPopupItem::TEXT_FORMAT`.
     pub fn new_popup_text(channel: &str) -> String {
         format!("Open channel \"{channel}\" in new popup")
+    }
+
+    /// The row's text (`SwitchSplitItem::paint`, `NewTabItem`,
+    /// `NewPopupItem`): a split's channel and its tab's title.
+    pub fn label(&self, tabs: &[TabEntry]) -> String {
+        match self {
+            Self::NewTab(name) => Self::new_tab_text(name),
+            Self::NewPopup(name) => Self::new_popup_text(name),
+            Self::Switch { tab, split } => {
+                let Some(entry) = tabs.iter().find(|t| t.uid == *tab) else {
+                    return String::new();
+                };
+                match split.and_then(|s| entry.splits.iter().find(|(id, _)| *id == s)) {
+                    Some((_, channel)) => format!("{channel}    ({})", entry.title),
+                    None => entry.title.clone(),
+                }
+            }
+        }
     }
 }
 
