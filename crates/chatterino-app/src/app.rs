@@ -3395,6 +3395,10 @@ impl ChatterinoApp {
     fn background(&mut self) {
         self.apply_highlight_settings();
         self.session.apply_frame_settings();
+        self.perf.set_enabled(
+            self.session.settings.get(&keys::PERFORMANCE_LOG),
+            chatterino_session::performance_log_path,
+        );
         self.check_token();
         // `Updates::checkForUpdates`: on start, when the beta setting
         // changes, and every few hours.

@@ -447,6 +447,11 @@ impl SettingsDialog {
                     open_folder(dir);
                 }
             }
+            Action::ShowPerformanceLog => {
+                if let Some(file) = chatterino_session::performance_log_path() {
+                    show_file(&file);
+                }
+            }
             Action::ChooseCachePath => {
                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                     settings.set(&keys::CACHE_PATH, dir.display().to_string());
@@ -743,6 +748,24 @@ fn open_folder(dir: &Path) {
     let program = "xdg-open";
     if let Err(err) = std::process::Command::new(program).arg(dir).spawn() {
         tracing::warn!("could not open {}: {err}", dir.display());
+    }
+}
+
+/// Shows `file` selected in Explorer; elsewhere, or if it doesn't exist
+/// yet, opens its folder.
+fn show_file(file: &Path) {
+    #[cfg(windows)]
+    if file.exists() {
+        let mut select = std::ffi::OsString::from("/select,");
+        select.push(file);
+        if let Err(err) = std::process::Command::new("explorer").arg(select).spawn() {
+            tracing::warn!("could not show {}: {err}", file.display());
+        }
+        return;
+    }
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+        open_folder(dir);
     }
 }
 

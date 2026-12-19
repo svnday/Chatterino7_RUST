@@ -1,8 +1,9 @@
 //! A performance log, for finding out what a running app spends its time,
 //! memory and network on.
 //!
-//! With `CHATTERINO_PERF_LOG` set to a file name, a line is written to that
-//! file every few seconds: how often the window was drawn and why, how
+//! With the "Performance log" setting on (it writes
+//! `Misc/performance-log.txt`), or `CHATTERINO_PERF_LOG` set to a file
+//! name, a line is written to that file every few seconds: how often the window was drawn and why, how
 //! long drawing took, how many chat events arrived, and what the image
 //! store holds and downloaded. Without it nothing is counted.
 
@@ -40,6 +41,10 @@ struct Counts {
 
 pub struct PerfLog {
     file: Option<File>,
+    /// Set by [`PERF_LOG`]; the setting then changes nothing.
+    from_env: bool,
+    /// What the "Performance log" setting last said.
+    setting: bool,
     since: Instant,
     counts: Counts,
     frame_started: Option<Instant>,
@@ -53,23 +58,48 @@ pub struct Snapshot {
     pub focused: bool,
 }
 
+fn create(path: &std::path::Path) -> Option<File> {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    match File::create(path) {
+        Ok(file) => Some(file),
+        Err(err) => {
+            tracing::warn!(?path, %err, "could not create the performance log");
+            None
+        }
+    }
+}
+
 impl PerfLog {
     pub fn from_env() -> Self {
         let file = std::env::var_os(PERF_LOG)
             .filter(|p| !p.is_empty())
-            .and_then(|path| match File::create(&path) {
-                Ok(file) => Some(file),
-                Err(err) => {
-                    tracing::warn!(?path, %err, "could not create the performance log");
-                    None
-                }
-            });
+            .and_then(|path| create(std::path::Path::new(&path)));
         Self {
+            from_env: file.is_some(),
             file,
+            setting: false,
             since: Instant::now(),
             counts: Counts::default(),
             frame_started: None,
         }
+    }
+
+    /// The "Performance log" setting: turning it on starts a new log at
+    /// `path`, turning it off closes it.
+    pub fn set_enabled(&mut self, on: bool, path: impl FnOnce() -> Option<std::path::PathBuf>) {
+        if self.from_env || on == self.setting {
+            return;
+        }
+        self.setting = on;
+        self.file = if on {
+            path().and_then(|p| create(&p))
+        } else {
+            None
+        };
+        self.since = Instant::now();
+        self.counts = Counts::default();
     }
 
     pub fn enabled(&self) -> bool {
@@ -78,11 +108,17 @@ impl PerfLog {
 
     /// Chat events were applied.
     pub fn events(&mut self, n: usize) {
+        if !self.enabled() {
+            return;
+        }
         self.counts.events += n;
     }
 
     /// The logic ran.
     pub fn logic(&mut self) {
+        if !self.enabled() {
+            return;
+        }
         self.counts.logic += 1;
     }
 
@@ -177,6 +213,28 @@ fn format_line(elapsed: Duration, counts: &Counts, snap: &Snapshot) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_setting_starts_and_stops_the_log() {
+        let path = std::env::temp_dir().join(format!("rusterino-perf-{}.txt", std::process::id()));
+        let mut log = PerfLog {
+            file: None,
+            from_env: false,
+            setting: false,
+            since: Instant::now(),
+            counts: Counts::default(),
+            frame_started: None,
+        };
+        log.events(3);
+        assert_eq!(log.counts.events, 0, "nothing is counted while off");
+        log.set_enabled(true, || Some(path.clone()));
+        assert!(log.enabled() && path.exists());
+        log.events(3);
+        assert_eq!(log.counts.events, 3);
+        log.set_enabled(false, || None);
+        assert!(!log.enabled());
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn a_line_has_rates_and_the_busiest_causes_first() {

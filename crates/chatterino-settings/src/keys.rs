@@ -560,6 +560,9 @@ settings! {
     PLUGINS_ENABLED: bool = "/plugins/supportEnabled", false;
     /// C++ `enabledPlugins`.
     ENABLED_PLUGINS: Vec<String> = "/plugins/enabledPlugins", Vec::new();
+    /// Whether the performance log is written (a Rust addition; see the
+    /// app's `perf` module).
+    PERFORMANCE_LOG: bool = "/dev/performanceLog", false;
     /// The UI toolkit that draws the app (a Rust addition).
     RENDERER: Renderer = "/appearance/renderer", Renderer::Egui;
     /// C++ `soundBackend`.

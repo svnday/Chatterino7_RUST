@@ -42,6 +42,8 @@ pub enum Action {
     OpenFontDialog,
     ImportImageUploader,
     ExportImageUploader,
+    /// Shows the performance log file in the file manager.
+    ShowPerformanceLog,
 }
 
 pub enum Kind {
