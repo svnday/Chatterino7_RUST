@@ -173,6 +173,19 @@ impl ChatWindow {
         if !self.window().main {
             return (buttons, None);
         }
+        // The update button and the streamer mode icon (window/updates.rs).
+        for button in self.tab_bar_buttons(cx) {
+            buttons.push((
+                26.0,
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(button)
+                    .into_any_element(),
+            ));
+        }
         let tabs = &self.theme.tabs;
         let state = &self.session.state;
         if !state.connected && !state.status.is_empty() {

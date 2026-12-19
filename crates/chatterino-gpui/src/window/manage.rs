@@ -4,6 +4,7 @@
 //! one-line prompt in place of the dialogs.
 
 use chatterino_core::layout::{self, Direction, Split, SplitId, SplitTree, Tab};
+use chatterino_session::room_modes::RoomMode;
 use gpui::{Context, Div, Focusable, SharedString, Window, div, prelude::*, px, rgba};
 
 use super::ChatWindow;
@@ -26,6 +27,9 @@ pub(super) enum PromptKind {
     RenameGroup(u64),
     /// The tab (by uid) moves to a new group named by the text.
     NewGroup(u64),
+    /// Slow or followers only mode for the split's channel, with the
+    /// seconds or time typed (`createChatModeMenu`'s `QInputDialog`).
+    RoomMode(SplitId, RoomMode),
 }
 
 impl PromptKind {
@@ -37,6 +41,8 @@ impl PromptKind {
             Self::RenameTab(_) => "Tab title (empty for the default)",
             Self::RenameGroup(_) => "Group name",
             Self::NewGroup(_) => "New group: name",
+            Self::RoomMode(_, RoomMode::Slow) => "Seconds:",
+            Self::RoomMode(..) => "Time:",
         }
     }
 }
@@ -108,7 +114,8 @@ impl ChatWindow {
             PromptKind::NewTab
             | PromptKind::RenameTab(_)
             | PromptKind::RenameGroup(_)
-            | PromptKind::NewGroup(_) => {}
+            | PromptKind::NewGroup(_)
+            | PromptKind::RoomMode(..) => {}
         }
         self.menu = None;
         let colors = self.input_colors();
@@ -129,6 +136,8 @@ impl ChatWindow {
             PromptKind::NewGroup(_) => {
                 chatterino_core::tab_groups::new_group_name(&self.window().tabs)
             }
+            PromptKind::RoomMode(_, RoomMode::Slow) => "10".to_owned(),
+            PromptKind::RoomMode(..) => "15m".to_owned(),
             PromptKind::NewTab | PromptKind::AddSplit(_) => String::new(),
         };
         let input = cx.new(|cx| {
@@ -176,7 +185,10 @@ impl ChatWindow {
             return;
         };
         // Afterwards typing goes to the split the prompt was about.
-        if let PromptKind::AddSplit(Some(id)) | PromptKind::ChangeChannel(id) = prompt.kind {
+        if let PromptKind::AddSplit(Some(id))
+        | PromptKind::ChangeChannel(id)
+        | PromptKind::RoomMode(id, _) = prompt.kind
+        {
             self.focus_split = Some(id);
         }
         if let Some(text) = text {
@@ -189,6 +201,7 @@ impl ChatWindow {
                 }
                 PromptKind::RenameGroup(group) => self.rename_group(group, text),
                 PromptKind::NewGroup(tab) => self.move_to_new_group(tab, text, cx),
+                PromptKind::RoomMode(id, mode) => self.room_mode_prompt_done(id, mode, text, cx),
                 kind => {
                     let channel = normalize_channel(text);
                     if !channel.is_empty() {
@@ -265,7 +278,10 @@ impl ChatWindow {
                     self.splits.remove(&id);
                 }
             }
-            PromptKind::RenameTab(_) | PromptKind::RenameGroup(_) | PromptKind::NewGroup(_) => {}
+            PromptKind::RenameTab(_)
+            | PromptKind::RenameGroup(_)
+            | PromptKind::NewGroup(_)
+            | PromptKind::RoomMode(..) => {}
         }
     }
 

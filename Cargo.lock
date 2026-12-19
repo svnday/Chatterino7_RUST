@@ -1069,17 +1069,14 @@ dependencies = [
  "fastrand",
  "fontdb 0.24.0",
  "image",
- "mime_guess",
  "reqwest",
  "rfd",
  "serde",
  "serde_json",
- "tauri-winrt-notification 0.8.1",
  "tokio",
  "tracing",
  "tracing-subscriber",
  "webbrowser",
- "windows-registry 0.101.0",
  "winresource",
 ]
 
@@ -1202,6 +1199,7 @@ dependencies = [
 name = "chatterino-session"
 version = "0.1.1"
 dependencies = [
+ "arboard",
  "chatterino-core",
  "chatterino-eventsub",
  "chatterino-helix",
@@ -1210,14 +1208,18 @@ dependencies = [
  "chatterino-settings",
  "chatterino-twitch",
  "chrono",
+ "image",
  "keyring",
+ "mime_guess",
  "reqwest",
  "rodio",
  "serde",
  "serde_json",
+ "tauri-winrt-notification 0.8.1",
  "tokio",
  "tracing",
  "webbrowser",
+ "windows-registry 0.101.0",
 ]
 
 [[package]]

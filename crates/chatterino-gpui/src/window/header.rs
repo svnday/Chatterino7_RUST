@@ -1,0 +1,330 @@
+//! A split's header (`SplitHeader`): its title with the live status, its
+//! buttons, and the main menu on "⋮" or a right click.
+
+use chatterino_core::layout::Split;
+use chatterino_core::split_header::{HeaderSettings, header_text};
+use chatterino_core::split_menu::MenuAction;
+use std::sync::{Arc, LazyLock};
+
+use chatterino_session::room_modes::room_modes_text;
+use chatterino_session::split_menu::split_channel_name;
+use chatterino_session::streamer_mode;
+use chatterino_settings::keys;
+use gpui::{
+    AnyElement, App, Context, Div, Image, ImageFormat, MouseButton, SharedString, Window, div, img,
+    prelude::*, px,
+};
+
+use super::manage::PromptKind;
+use super::{ChatWindow, HEADER_HEIGHT};
+use crate::message::theme_color;
+
+impl ChatWindow {
+    /// `SplitHeader::updateChannelText`: the title and its tooltip.
+    fn header_title(&self, split: &Split) -> (String, String) {
+        let s = &self.session.settings;
+        let channel = split_channel_name(split).and_then(|c| self.session.state.channel(&c));
+        let (title, tooltip) = match channel {
+            None => ("<empty>".to_owned(), String::new()),
+            Some(channel) if channel.is_special() => (super::split_title(split), String::new()),
+            Some(channel) => header_text(
+                channel,
+                HeaderSettings {
+                    uptime: s.get(&keys::HEADER_UPTIME),
+                    viewer_count: s.get(&keys::HEADER_VIEWER_COUNT),
+                    game: s.get(&keys::HEADER_GAME),
+                    stream_title: s.get(&keys::HEADER_STREAM_TITLE),
+                    hide_viewer_count_and_duration: streamer_mode::hides(
+                        s,
+                        &keys::STREAMER_MODE_HIDE_VIEWER_COUNT_AND_DURATION,
+                    ),
+                },
+            ),
+        };
+        // " - filtered" when the split has filters.
+        let title = if !split.filters.is_empty() {
+            format!("{title} - filtered")
+        } else {
+            title
+        };
+        (title, tooltip)
+    }
+
+    pub(super) fn split_header(&self, split: &Split, cx: &mut Context<Self>) -> Div {
+        let colors = &self.theme.splits.header;
+        // `SplitHeader::paintEvent`: the focused split's header stands out.
+        let focused = self.focus_split == Some(split.id);
+        let (background, border, text) = if focused {
+            (
+                colors.focused_background,
+                colors.focused_border,
+                colors.focused_text,
+            )
+        } else {
+            (colors.background, colors.border, colors.text)
+        };
+        let split_id = split.id;
+        let hover = theme_color(colors.border);
+        let button = |name: &'static str, label: &'static str| {
+            div()
+                .id((name, split_id))
+                // Over the title: its clicks stay with the button.
+                .occlude()
+                .flex_none()
+                .px(px(7.0))
+                .rounded(px(3.0))
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover))
+                .child(label)
+        };
+        let (title, tooltip) = self.header_title(split);
+        let tooltip = SharedString::from(tooltip);
+        div()
+            .h(px(HEADER_HEIGHT))
+            .w_full()
+            .flex()
+            .flex_none()
+            .items_center()
+            .text_size(px(12.0))
+            .bg(theme_color(background))
+            .border_1()
+            .border_color(theme_color(border))
+            .text_color(theme_color(text))
+            .relative()
+            // The title is centered over the whole header, under the
+            // buttons (`SplitHeader`'s layout).
+            .child(
+                div()
+                    .id(("split-title", split_id))
+                    .absolute()
+                    .inset_0()
+                    .px(px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .overflow_hidden()
+                    // `SplitHeader::mouseDoubleClickEvent`: change the channel.
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                        // A drag of the header (`Split::drag`) is no click.
+                        if !this.drag_just_ended() && event.click_count() >= 2 {
+                            this.open_prompt(PromptKind::ChangeChannel(split_id), cx);
+                        }
+                    }))
+                    // `SplitHeader::mousePressEvent`: a click focuses the
+                    // split.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            this.focus_split = Some(split_id);
+                            this.focus_input = true;
+                            // `Split::drag`: the header picks the split up.
+                            this.split_header_pressed(split_id, event, cx);
+                            cx.notify();
+                        }),
+                    )
+                    // A right click opens the main menu.
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            this.open_split_menu(split_id, event.position, cx);
+                        }),
+                    )
+                    // `SplitHeader::mousePressEvent`: a middle click opens
+                    // the stream.
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _, _, cx| {
+                            this.split_menu_action(split_id, MenuAction::OpenInBrowser, cx);
+                        }),
+                    )
+                    .when(!tooltip.is_empty(), |title| {
+                        title.tooltip(move |_, cx| text_tooltip(tooltip.clone(), cx))
+                    })
+                    .child(SharedString::from(title)),
+            )
+            .child(div().flex_1())
+            .children(self.header_extras(split, cx))
+            .child(button("split-menu-button", "⋮").on_click(cx.listener(
+                move |this, event: &gpui::ClickEvent, _, cx| {
+                    this.open_split_menu(split_id, event.position(), cx);
+                },
+            )))
+            .child(
+                button("add-split", "+").on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_prompt(PromptKind::AddSplit(Some(split_id)), cx);
+                })),
+            )
+            .child(
+                button("close-split", "×")
+                    .on_click(cx.listener(move |this, _, _, cx| this.close_split(split_id, cx))),
+            )
+    }
+}
+
+/// A plain text tooltip.
+struct TextTooltip(SharedString);
+
+impl Render for TextTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(360.0))
+            .px(px(8.0))
+            .py(px(5.0))
+            .rounded(px(3.0))
+            .bg(gpui::rgb(0x1e1e1e))
+            .border_1()
+            .border_color(gpui::rgb(0x505050))
+            .text_size(px(12.0))
+            .text_color(gpui::rgb(0xe0e0e0))
+            .children(
+                self.0
+                    .lines()
+                    .map(|line| {
+                        div()
+                            .min_h(px(14.0))
+                            .child(SharedString::from(line.to_owned()))
+                    })
+                    .collect::<Vec<_>>(),
+            )
+    }
+}
+
+pub(super) fn text_tooltip(text: SharedString, cx: &mut App) -> gpui::AnyView {
+    cx.new(|_| TextTooltip(text)).into()
+}
+
+/// An SVG from `resources/buttons`, drawn once.
+fn icon(bytes: &'static [u8]) -> Arc<Image> {
+    Arc::new(Image::from_bytes(ImageFormat::Svg, bytes.to_vec()))
+}
+
+static MODERATION_ON_DARK: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    icon(include_bytes!(
+        "../../../../resources/buttons/moderationEnabled-darkMode.svg"
+    ))
+});
+static MODERATION_ON_LIGHT: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    icon(include_bytes!(
+        "../../../../resources/buttons/moderationEnabled-lightMode.svg"
+    ))
+});
+static MODERATION_OFF_DARK: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    icon(include_bytes!(
+        "../../../../resources/buttons/moderationDisabled-darkMode.svg"
+    ))
+});
+static MODERATION_OFF_LIGHT: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    icon(include_bytes!(
+        "../../../../resources/buttons/moderationDisabled-lightMode.svg"
+    ))
+});
+static CHATTERS_DARK: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    icon(include_bytes!(
+        "../../../../resources/buttons/chatters-darkMode.svg"
+    ))
+});
+static CHATTERS_LIGHT: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    icon(include_bytes!(
+        "../../../../resources/buttons/chatters-lightMode.svg"
+    ))
+});
+
+impl ChatWindow {
+    /// `SplitHeader::updateIcons` and `updateRoomModes`: the room modes,
+    /// and for moderators the moderation and chatter list buttons.
+    fn header_extras(&self, split: &Split, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        if !matches!(split.kind.as_str(), "twitch" | "multi") {
+            return out;
+        }
+        let Some(channel) = split_channel_name(split).and_then(|c| self.session.state.channel(&c))
+        else {
+            return out;
+        };
+        let split_id = split.id;
+        let is_mod = self.session.has_mod_rights(channel);
+        let hover = theme_color(self.theme.splits.header.border);
+        let icon_button = |name: &'static str, image: Arc<Image>, tooltip: &'static str| {
+            div()
+                .id((name, split_id))
+                // Over the title: its clicks stay with the button.
+                .occlude()
+                .flex_none()
+                .size(px(20.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(3.0))
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover))
+                .tooltip(move |_, cx| text_tooltip(tooltip.into(), cx))
+                .child(img(image).size(px(16.0)))
+        };
+        // `modeButton_`: the modes; moderators change them from its menu
+        // (`createChatModeMenu`).
+        // `pinButton_`.
+        out.extend(self.pin_button(split, cx));
+        let modes = room_modes_text(&channel.room_state, is_mod);
+        if !modes.is_empty() {
+            let text = div()
+                .id(("room-modes", split_id))
+                .occlude()
+                .flex_none()
+                .px(px(4.0))
+                .rounded(px(3.0))
+                .text_size(px(10.0))
+                .line_height(px(11.0))
+                .opacity(0.8)
+                .tooltip(|_, cx| text_tooltip("Room modes".into(), cx))
+                .children(
+                    modes
+                        .lines()
+                        .map(|line| div().child(SharedString::from(line.to_owned())))
+                        .collect::<Vec<_>>(),
+                );
+            let text = if is_mod && split.kind == "twitch" {
+                text.cursor_pointer()
+                    .hover(move |style| style.bg(hover))
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                        this.open_room_mode_menu(split_id, event.position(), cx);
+                    }))
+            } else {
+                text
+            };
+            out.push(text.into_any_element());
+        }
+        let light = self.theme.is_light;
+        // `moderationButton_`: for mods, or while moderation mode is on.
+        if is_mod || split.moderation_mode {
+            let image = match (split.moderation_mode, light) {
+                (true, false) => MODERATION_ON_DARK.clone(),
+                (true, true) => MODERATION_ON_LIGHT.clone(),
+                (false, false) => MODERATION_OFF_DARK.clone(),
+                (false, true) => MODERATION_OFF_LIGHT.clone(),
+            };
+            out.push(
+                icon_button("moderation-mode", image, "Moderation mode")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.split_menu_action(split_id, MenuAction::ToggleModerationMode, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        // The chatter list button, for mods.
+        if is_mod {
+            let image = if light {
+                CHATTERS_LIGHT.clone()
+            } else {
+                CHATTERS_DARK.clone()
+            };
+            out.push(
+                icon_button("chatter-list", image, "Chatter list")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.split_menu_action(split_id, MenuAction::ChatterList, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+}

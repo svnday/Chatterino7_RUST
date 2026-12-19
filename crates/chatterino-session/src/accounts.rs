@@ -79,14 +79,16 @@ pub fn forget(login: &str) {
     }
 }
 
-/// An account from `TWITCH_LOGIN`/`TWITCH_TOKEN`, for development.
+/// An account from `TWITCH_LOGIN`/`TWITCH_TOKEN` (and optionally
+/// `TWITCH_USER_ID`/`TWITCH_CLIENT_ID`, which Helix calls need), for
+/// development.
 pub fn from_env() -> Option<Account> {
     let login = std::env::var("TWITCH_LOGIN").ok()?;
     let token = std::env::var("TWITCH_TOKEN").ok()?;
     (!login.is_empty() && !token.is_empty()).then(|| Account {
         login: login.to_lowercase(),
-        user_id: String::new(),
-        client_id: String::new(),
+        user_id: std::env::var("TWITCH_USER_ID").unwrap_or_default(),
+        client_id: std::env::var("TWITCH_CLIENT_ID").unwrap_or_default(),
         token: chatterino_twitch::auth::clean_token(&token),
     })
 }

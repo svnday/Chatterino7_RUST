@@ -47,7 +47,6 @@ impl ChatWindow {
     /// `Split::openChatterList`: the chatters of the channel `split`
     /// shows (a multi split's selected one).
     // Reached from the hotkeys and the split menu.
-    #[allow(dead_code)]
     pub fn open_chatter_list(&mut self, split: SplitId, cx: &mut Context<Self>) {
         let Some(name) = self
             .session

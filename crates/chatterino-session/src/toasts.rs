@@ -11,7 +11,7 @@ use chatterino_helix::Helix;
 use chatterino_settings::enums::ToastReaction;
 use tokio::runtime::Handle;
 
-use crate::settings_dialog::notifications::reaction_text;
+pub use crate::settings_pages::notifications::reaction_text;
 
 /// `Version::appUserModelID`.
 #[cfg(windows)]
