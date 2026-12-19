@@ -14,9 +14,10 @@ an `update.json` that the app's updater reads (`crates/chatterino-app/src/update
 - stable reads `releases/latest/download/update.json`,
 - beta reads `releases/download/nightly/update.json`.
 
-The app checks when it starts, when the beta setting changes and every hour
-(or right away with **Settings > About > Check for updates**). If the build online is from a newer commit than the running one, an
-update button appears in the tab bar. **Install** downloads the installer (or
+The app checks when it starts, when the beta setting changes and, while it
+stays open, every hour until 2026-12-26, then every 6 hours (or right away
+with **Settings > About > Check for updates**). If the build online is from a
+newer commit than the running one, an update button appears in the tab bar. **Install** downloads the installer (or
 the portable zip, for portable copies), closes the app, installs and starts it
 again. Settings are kept. A build is never "updated" to an older commit, so
 someone who leaves beta stays on their build until stable catches up.
@@ -49,7 +50,7 @@ There is nothing to do for beta: merging to `master` publishes it.
    (it fails if you skipped step 2), builds the installer and portable zip, and
    publishes the release as **Latest** with generated release notes.
 
-Within an hour (or on their next start) everyone on stable sees the update
+Within 6 hours (or on their next start) everyone on stable sees the update
 button. You can edit the release notes on GitHub afterwards.
 
 ## If something goes wrong
