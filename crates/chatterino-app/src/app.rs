@@ -3170,7 +3170,6 @@ struct Appearance {
 impl ChatterinoApp {
     /// One frame of the main window (`App::ui`).
     fn draw(&mut self, ui: &mut egui::Ui) {
-        self.apply_appearance_settings();
         crate::link_info::set_options(crate::link_info::TooltipOptions::from_settings(
             &self.session.settings,
         ));
@@ -3393,6 +3392,8 @@ impl ChatterinoApp {
     /// The work that doesn't draw anything: reads what arrived from Twitch
     /// and the background services, and acts on it.
     fn background(&mut self) {
+        // First: it also says which images new emotes and emojis use.
+        self.apply_appearance_settings();
         self.apply_highlight_settings();
         self.session.apply_frame_settings();
         self.perf.set_enabled(
@@ -3463,9 +3464,12 @@ impl ChatterinoApp {
 /// Lets the session's background work wake egui.
 fn repaint_handle(ctx: &egui::Context) -> chatterino_session::Repaint {
     let ctx = ctx.clone();
+    // The main window by name: from another thread, "the current
+    // viewport" is whichever window happens to be drawing.
+    let root = egui::ViewportId::ROOT;
     chatterino_session::Repaint::new(move |after| match after {
-        None => ctx.request_repaint(),
-        Some(after) => ctx.request_repaint_after(after),
+        None => ctx.request_repaint_of(root),
+        Some(after) => ctx.request_repaint_after_for(after, root),
     })
 }
 

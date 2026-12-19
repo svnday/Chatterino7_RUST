@@ -3200,7 +3200,7 @@ impl LayoutCtx<'_> {
             return None;
         }
         let scale = self.elements.emote_scale;
-        let image = set.best_for(self.ppp * scale)?;
+        let image = set.best_usable(self.ppp * scale, |url| self.images.failed(url))?;
         let size = match self.images.get(&image.url) {
             Some(loaded) => vec2(
                 loaded.size[0] as f32 * image.scale,

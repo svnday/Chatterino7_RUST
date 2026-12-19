@@ -756,9 +756,14 @@ fn open_folder(dir: &Path) {
 fn show_file(file: &Path) {
     #[cfg(windows)]
     if file.exists() {
-        let mut select = std::ffi::OsString::from("/select,");
-        select.push(file);
-        if let Err(err) = std::process::Command::new("explorer").arg(select).spawn() {
+        // Explorer wants the quotes around the path only, which `arg`
+        // can't write.
+        use std::os::windows::process::CommandExt as _;
+        let select = format!("/select,\"{}\"", file.display());
+        if let Err(err) = std::process::Command::new("explorer")
+            .raw_arg(select)
+            .spawn()
+        {
             tracing::warn!("could not show {}: {err}", file.display());
         }
         return;
