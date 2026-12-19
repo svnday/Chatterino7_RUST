@@ -7,6 +7,11 @@
 //! and `lib/twitch-eventsub-ws` `Session` (message types, keepalive
 //! timeout of twice what Twitch announces).
 //!
+//! Unlike C++ (one connection, see the TODO in `getViableConnection`), a
+//! connection that holds Twitch's 300 subscriptions makes the next ones
+//! go to a new connection, up to the 3 Twitch allows: a moderator of
+//! dozens of channels needs 5 per channel.
+//!
 //! The caller says which subscriptions it wants with
 //! [`EventSub::subscribe`] and [`EventSub::unsubscribe`]; notifications
 //! arrive on the receiver returned by [`EventSub::start`].
@@ -26,6 +31,13 @@ pub use protocol::{Frame, Notification, parse};
 
 /// `getEventSubHost()`.
 pub const URL: &str = "wss://eventsub.wss.twitch.tv/ws";
+
+/// Twitch's limit of enabled subscriptions on one WebSocket connection.
+pub const MAX_SUBSCRIPTIONS_PER_CONNECTION: usize = 300;
+
+/// Twitch's limit of WebSocket connections with subscriptions per user
+/// (and client ID).
+pub const MAX_CONNECTIONS: usize = 3;
 
 /// `ExponentialBackoff<6>{500ms}`: 0.5, 1, 2, 4, 8, 16 s.
 #[derive(Debug, Clone, Default)]
@@ -61,6 +73,8 @@ enum State {
 struct Subscription {
     state: State,
     id: Option<String>,
+    /// The session it is on, or being subscribed on.
+    session: Option<String>,
     backoff: Backoff,
     retry_at: Option<Instant>,
 }
@@ -94,6 +108,16 @@ pub struct EventSub {
 impl EventSub {
     /// Starts the EventSub task. Must be called inside a tokio runtime.
     pub fn start(url: &str, helix: Helix) -> (Self, UnboundedReceiver<Notification>) {
+        Self::start_with_limit(url, helix, MAX_SUBSCRIPTIONS_PER_CONNECTION)
+    }
+
+    /// [`EventSub::start`] with another limit of subscriptions per
+    /// connection (for tests).
+    pub fn start_with_limit(
+        url: &str,
+        helix: Helix,
+        per_connection: usize,
+    ) -> (Self, UnboundedReceiver<Notification>) {
         chatterino_twitch::install_crypto_provider();
         let (tx, rx) = unbounded_channel();
         let (out, notifications) = unbounded_channel();
@@ -102,7 +126,8 @@ impl EventSub {
             url: url.to_owned(),
             helix,
             subscriptions: BTreeMap::new(),
-            connection: None,
+            connections: Vec::new(),
+            per_connection: per_connection.max(1),
             generation: 0,
             out,
             internal: internal_tx,
@@ -125,6 +150,9 @@ impl EventSub {
 struct Connection {
     generation: u64,
     session_id: Option<String>,
+    /// While a `session_reconnect` replacement waits for its welcome: the
+    /// session it takes over, whose subscriptions it carries.
+    pending_session: Option<String>,
     /// `Connection::twitchUserID`: whose subscriptions it carries.
     owner: Option<String>,
     keepalive: Option<Duration>,
@@ -143,7 +171,9 @@ struct Controller {
     url: String,
     helix: Helix,
     subscriptions: BTreeMap<SubscriptionRequest, Subscription>,
-    connection: Option<Connection>,
+    /// At most [`MAX_CONNECTIONS`].
+    connections: Vec<Connection>,
+    per_connection: usize,
     generation: u64,
     out: UnboundedSender<Notification>,
     internal: UnboundedSender<Internal>,
@@ -171,7 +201,7 @@ impl Controller {
 
     fn next_deadline(&self) -> Option<Instant> {
         let retries = self.subscriptions.values().filter_map(|s| s.retry_at);
-        let keepalive = self.connection.as_ref().and_then(|c| c.keepalive_at);
+        let keepalive = self.connections.iter().filter_map(|c| c.keepalive_at);
         retries.chain(keepalive).min()
     }
 
@@ -182,6 +212,7 @@ impl Controller {
             .or_insert(Subscription {
                 state: State::Failed,
                 id: None,
+                session: None,
                 backoff: Backoff::default(),
                 retry_at: None,
             });
@@ -199,13 +230,16 @@ impl Controller {
         let Some(sub) = self.subscriptions.remove(request) else {
             return;
         };
-        if let Some(conn) = &mut self.connection
-            && !self
-                .subscriptions
-                .keys()
-                .any(|r| Some(&r.owner_user_id) == conn.owner.as_ref())
-        {
-            conn.owner = None;
+        // A connection without subscriptions may carry another user's.
+        let empty: Vec<bool> = self
+            .connections
+            .iter()
+            .map(|c| c.session_id.is_some() && self.count_on(c.session_id.as_deref()) == 0)
+            .collect();
+        for (conn, empty) in self.connections.iter_mut().zip(empty) {
+            if empty {
+                conn.owner = None;
+            }
         }
         let Some(id) = sub.id else {
             return;
@@ -224,13 +258,27 @@ impl Controller {
         if let Some(sub) = self.subscriptions.get_mut(request) {
             sub.retry_at = None;
         }
-        let viable = self.connection.as_ref().and_then(|c| {
-            let session = c.session_id.as_ref()?;
-            let free = c.owner.is_none() || c.owner.as_ref() == Some(&request.owner_user_id);
-            free.then(|| session.clone())
-        });
+        // `getViableConnection`, plus room for another subscription.
+        let viable = self
+            .connections
+            .iter()
+            .filter(|c| c.owner.is_none() || c.owner.as_ref() == Some(&request.owner_user_id))
+            .filter_map(|c| c.session_id.clone())
+            .find(|session| self.count_on(Some(session)) < self.per_connection);
         if let Some(session_id) = viable {
             tracing::debug!("Make helix request for {request}");
+            if let Some(sub) = self.subscriptions.get_mut(request) {
+                sub.session = Some(session_id.clone());
+            }
+            // The connection is this user's from now on, so another user's
+            // requests go elsewhere.
+            if let Some(conn) = self
+                .connections
+                .iter_mut()
+                .find(|c| c.session_id.as_ref() == Some(&session_id))
+            {
+                conn.owner = Some(request.owner_user_id.clone());
+            }
             let (helix, tx, request) = (self.helix.clone(), self.internal.clone(), request.clone());
             tokio::spawn(async move {
                 let result = helix
@@ -244,10 +292,27 @@ impl Controller {
             });
             return;
         }
-        if self.connection.is_none() {
-            self.connect(self.url.clone());
+        // Wait for a connection that's opening; else open one, if Twitch
+        // allows another.
+        let opening = self.connections.iter().any(|c| c.session_id.is_none());
+        if !opening && self.connections.len() < MAX_CONNECTIONS {
+            self.connect(self.url.clone(), None);
+        } else if !opening {
+            tracing::warn!("Every EventSub connection is full, waiting to subscribe to {request}");
         }
         self.retry(request);
+    }
+
+    /// The subscriptions on (or being subscribed on) `session`.
+    fn count_on(&self, session: Option<&str>) -> usize {
+        self.subscriptions
+            .values()
+            .filter(|s| {
+                matches!(s.state, State::Subscribing | State::Subscribed)
+                    && s.session.as_deref() == session
+                    && session.is_some()
+            })
+            .count()
     }
 
     /// `Controller::retrySubscription`.
@@ -260,7 +325,9 @@ impl Controller {
         sub.retry_at = Some(Instant::now() + sub.backoff.next() + jitter);
     }
 
-    fn connect(&mut self, url: String) {
+    /// Opens a connection, or replaces the one with generation `replacing`
+    /// (`session_reconnect`: the subscriptions move with the session).
+    fn connect(&mut self, url: String, replacing: Option<u64>) {
         self.generation += 1;
         let generation = self.generation;
         let tx = self.internal.clone();
@@ -287,11 +354,16 @@ impl Controller {
             }
             let _ = tx.send(Internal::Closed { generation });
         });
-        let owner = self.connection.as_ref().and_then(|c| c.owner.clone());
-        self.connection = Some(Connection {
+        let old = replacing.and_then(|g| {
+            let i = self.connections.iter().position(|c| c.generation == g)?;
+            Some(self.connections.remove(i))
+        });
+        self.connections.push(Connection {
             generation,
             session_id: None,
-            owner,
+            // The new welcome brings the same session ID.
+            pending_session: old.as_ref().and_then(|c| c.session_id.clone()),
+            owner: old.as_ref().and_then(|c| c.owner.clone()),
             keepalive: None,
             received: false,
             keepalive_at: None,
@@ -303,9 +375,9 @@ impl Controller {
         match event {
             Internal::Frame { generation, frame } => {
                 let Some(conn) = self
-                    .connection
-                    .as_mut()
-                    .filter(|c| c.generation == generation)
+                    .connections
+                    .iter_mut()
+                    .find(|c| c.generation == generation)
                 else {
                     return;
                 };
@@ -316,21 +388,27 @@ impl Controller {
                         keepalive_seconds,
                     } => {
                         tracing::debug!("On session welcome: {session_id}");
+                        let moved = conn.pending_session.take().filter(|old| *old != session_id);
                         conn.session_id = Some(session_id);
                         // We're graceful with the keepalive timeout.
                         let keepalive = Duration::from_secs(keepalive_seconds.unwrap_or(60) * 2);
                         conn.keepalive = (!keepalive.is_zero()).then_some(keepalive);
                         conn.received = false;
                         conn.keepalive_at = conn.keepalive.map(|k| Instant::now() + k);
+                        // A reconnect that came back with another session
+                        // lost the old one's subscriptions.
+                        if let Some(old) = moved {
+                            self.resubscribe_session(&old);
+                        }
                     }
                     Frame::Keepalive | Frame::Revocation { .. } => {}
                     Frame::Reconnect { url } => {
                         // Subscriptions move with the session to the new URL.
                         if let Some(url) = url {
                             tracing::debug!("Using reconnect URL to reconnect");
-                            self.connect(url);
+                            self.connect(url, Some(generation));
                         } else {
-                            self.lost_connection();
+                            self.lost_connection(generation);
                         }
                     }
                     Frame::Notification(notification) => {
@@ -339,12 +417,8 @@ impl Controller {
                 }
             }
             Internal::Closed { generation } => {
-                if self
-                    .connection
-                    .as_ref()
-                    .is_some_and(|c| c.generation == generation)
-                {
-                    self.lost_connection();
+                if self.connections.iter().any(|c| c.generation == generation) {
+                    self.lost_connection(generation);
                 }
             }
             Internal::Subscribed {
@@ -355,17 +429,41 @@ impl Controller {
         }
     }
 
-    /// `Controller::reconnectConnection` without a URL: subscribe again.
-    fn lost_connection(&mut self) {
+    /// `Controller::reconnectConnection` without a URL: subscribe again to
+    /// what the connection carried.
+    fn lost_connection(&mut self, generation: u64) {
         tracing::debug!("Resubscribing to topics after connection failure");
-        self.connection = None;
-        let requests: Vec<_> = self.subscriptions.keys().cloned().collect();
+        let Some(i) = self
+            .connections
+            .iter()
+            .position(|c| c.generation == generation)
+        else {
+            return;
+        };
+        let lost = self.connections.remove(i);
+        // Waiting subscriptions keep their own retry timers: a connection
+        // that never got a session doesn't reconnect at once.
+        if let Some(session) = lost
+            .session_id
+            .clone()
+            .or_else(|| lost.pending_session.clone())
+        {
+            self.resubscribe_session(&session);
+        }
+    }
+
+    /// Subscribes again to what was on `session`.
+    fn resubscribe_session(&mut self, session: &str) {
+        let requests: Vec<_> = self
+            .subscriptions
+            .iter()
+            .filter(|(_, s)| s.state != State::Failed && s.session.as_deref() == Some(session))
+            .map(|(r, _)| r.clone())
+            .collect();
         for request in &requests {
             if let Some(sub) = self.subscriptions.get_mut(request) {
-                if sub.state == State::Failed {
-                    continue;
-                }
                 sub.id = None;
+                sub.session = None;
                 sub.backoff.reset();
                 sub.state = State::Subscribing;
             }
@@ -379,10 +477,10 @@ impl Controller {
         session_id: &str,
         result: Result<String, chatterino_helix::Error>,
     ) {
-        let current = self
-            .connection
-            .as_ref()
-            .and_then(|c| c.session_id.as_deref());
+        let live = self.connections.iter().any(|c| {
+            c.session_id.as_deref() == Some(session_id)
+                || c.pending_session.as_deref() == Some(session_id)
+        });
         let Some(sub) = self.subscriptions.get_mut(&request) else {
             // Unsubscribed while subscribing.
             if let Ok(id) = result {
@@ -393,17 +491,28 @@ impl Controller {
             }
             return;
         };
+        if !live || sub.session.as_deref() != Some(session_id) {
+            // We disconnected meanwhile and resubscribing is underway (or
+            // done): this answer is stale.
+            if let Ok(id) = result {
+                let helix = self.helix.clone();
+                tokio::spawn(async move {
+                    let _ = helix.delete_eventsub_subscription(&id).await;
+                });
+            }
+            return;
+        }
         match result {
             Ok(id) => {
-                if current != Some(session_id) {
-                    // We disconnected meanwhile; resubscribing is underway.
-                    return;
-                }
                 tracing::debug!("Subscription success {request}");
                 sub.id = Some(id);
                 sub.state = State::Subscribed;
                 sub.backoff.reset();
-                if let Some(conn) = &mut self.connection {
+                if let Some(conn) = self
+                    .connections
+                    .iter_mut()
+                    .find(|c| c.session_id.as_deref() == Some(session_id))
+                {
                     conn.owner = Some(request.owner_user_id.clone());
                 }
             }
@@ -426,6 +535,7 @@ impl Controller {
                         true
                     }
                 };
+                sub.session = None;
                 if retry {
                     self.retry(&request);
                 } else {
@@ -439,17 +549,20 @@ impl Controller {
     fn on_timer(&mut self) {
         let now = Instant::now();
         // Session::checkKeepalive
-        if let Some(conn) = &mut self.connection
-            && conn.keepalive_at.is_some_and(|t| t <= now)
-        {
-            if conn.received {
-                conn.received = false;
-                conn.keepalive_at = conn.keepalive.map(|k| now + k);
-            } else {
-                tracing::debug!("Keepalive timeout, closing");
-                self.lost_connection();
-                return;
+        let mut timed_out = Vec::new();
+        for conn in &mut self.connections {
+            if conn.keepalive_at.is_some_and(|t| t <= now) {
+                if conn.received {
+                    conn.received = false;
+                    conn.keepalive_at = conn.keepalive.map(|k| now + k);
+                } else {
+                    tracing::debug!("Keepalive timeout, closing");
+                    timed_out.push(conn.generation);
+                }
             }
+        }
+        for generation in timed_out {
+            self.lost_connection(generation);
         }
         let due: Vec<_> = self
             .subscriptions
