@@ -142,7 +142,7 @@ const MIGRATED_MARKER: &str = "MOVED-TO-RUSTERINO.txt";
 pub fn migrate_legacy_root(legacy: &Path, root: &Path) -> bool {
     if root.exists() {
         if legacy.join(MIGRATED_MARKER).is_file() {
-            let _ = std::fs::remove_dir_all(legacy);
+            remove_copied_legacy(legacy);
         }
         return true;
     }
@@ -155,6 +155,8 @@ pub fn migrate_legacy_root(legacy: &Path, root: &Path) -> bool {
                 tracing::info!("moved {} to {}", legacy.display(), root.display());
                 return true;
             }
+            // Another instance starting at the same time moved it first.
+            Err(_) if root.exists() || !legacy.is_dir() => return true,
             Err(err) => {
                 tracing::debug!("couldn't rename the old app-data folder (try {attempt}): {err}");
                 std::thread::sleep(std::time::Duration::from_millis(200));
@@ -162,7 +164,8 @@ pub fn migrate_legacy_root(legacy: &Path, root: &Path) -> bool {
         }
     }
     let mut tmp = root.as_os_str().to_owned();
-    tmp.push(".migrating");
+    // Per process, so two instances copying at once never share it.
+    tmp.push(format!(".migrating-{}", std::process::id()));
     let tmp = PathBuf::from(tmp);
     let _ = std::fs::remove_dir_all(&tmp);
     let copied = copy_dir(legacy, &tmp, true).and_then(|()| std::fs::rename(&tmp, root));
@@ -173,7 +176,11 @@ pub fn migrate_legacy_root(legacy: &Path, root: &Path) -> bool {
                 legacy.join(MIGRATED_MARKER),
                 format!("Rusterino now keeps its files in {}\n", root.display()),
             );
-            let _ = std::fs::remove_dir_all(legacy);
+            remove_copied_legacy(legacy);
+            true
+        }
+        Err(_) if root.exists() || !legacy.is_dir() => {
+            let _ = std::fs::remove_dir_all(&tmp);
             true
         }
         Err(err) => {
@@ -181,6 +188,30 @@ pub fn migrate_legacy_root(legacy: &Path, root: &Path) -> bool {
             let _ = std::fs::remove_dir_all(&tmp);
             false
         }
+    }
+}
+
+/// Deletes an old folder that was copied over, keeping the marker until
+/// everything else is gone so a later start can finish the job.
+fn remove_copied_legacy(legacy: &Path) {
+    let Ok(entries) = std::fs::read_dir(legacy) else {
+        return;
+    };
+    let mut done = true;
+    for entry in entries.flatten() {
+        if entry.file_name() == MIGRATED_MARKER {
+            continue;
+        }
+        let path = entry.path();
+        let removed = if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        done &= removed.is_ok();
+    }
+    if done {
+        let _ = std::fs::remove_dir_all(legacy);
     }
 }
 

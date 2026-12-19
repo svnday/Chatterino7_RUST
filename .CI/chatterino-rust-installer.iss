@@ -86,3 +86,4 @@ Type: filesandordirs; Name: "{userappdata}\Chatterino2-Rust"; Tasks: freshinstal
 [UninstallDelete]
 ; Delete cache on uninstall
 Type: filesandordirs; Name: "{userappdata}\Rusterino\Cache"
+Type: filesandordirs; Name: "{userappdata}\Chatterino2-Rust\Cache"
