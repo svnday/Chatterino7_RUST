@@ -23,6 +23,7 @@ mod search;
 mod selection;
 mod settings;
 mod split_drag;
+mod split_filters;
 mod split_menu;
 mod streamlink;
 mod tab_history;
@@ -40,6 +41,7 @@ use chatterino_core::paths::Paths;
 use chatterino_core::theme::{self, Theme, available_themes};
 use chatterino_core::{AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, WHISPERS_CHANNEL};
 use chatterino_session::commands::{self, CommandHost, Commands};
+use chatterino_session::split_filters::SplitFilter;
 use chatterino_session::{Legacy, Session, TokenNotice, streamer_mode};
 use chatterino_settings::enums::Renderer;
 use chatterino_settings::{SaveResult, keys};
@@ -71,6 +73,8 @@ struct Seen {
     /// `MessageLog::channel` and `structure`.
     channel: u64,
     structure: u64,
+    /// The filter's generation (`None` unfiltered).
+    filter: Option<u64>,
     len: usize,
     /// The number of the last message shown.
     last: Option<u64>,
@@ -90,21 +94,32 @@ impl SplitView {
     /// Catches up with the channel and tells the list what changed:
     /// messages only ever leave at the front and arrive at the back,
     /// unless the channel says its structure changed.
-    fn sync(&mut self, channel: &Channel) {
+    fn sync(&mut self, channel: &Channel, filter: Option<&SplitFilter<'_>>) {
         // Where a scrolled-up view is, to stay there if the list has to
         // start over.
         let top = (!self.list.is_following_tail())
             .then(|| self.list.logical_scroll_top())
             .filter(|top| top.item_ix < self.index.len())
             .map(|top| (self.index.seq(top.item_ix), top.offset_in_item));
-        self.index.sync(channel, None, &mut |_| 0.0);
+        let filter = filter.filter(|f| f.active());
+        let generation = filter.map(SplitFilter::generation);
+        let include = |m: &chatterino_core::Message| filter.is_none_or(|f| f.includes(m));
+        self.index.sync(
+            channel,
+            generation.map(|g| (&include as &dyn Fn(&chatterino_core::Message) -> bool, g)),
+            &mut |_| 0.0,
+        );
         let log = channel.message_log();
         let len = self.index.len();
         let last = len.checked_sub(1).map(|i| self.index.seq(i));
         let kept = self
             .seen
             .as_ref()
-            .filter(|seen| seen.channel == log.channel && seen.structure == log.structure)
+            .filter(|seen| {
+                seen.channel == log.channel
+                    && seen.structure == log.structure
+                    && seen.filter == generation
+            })
             .and_then(|seen| {
                 // How many of the messages shown before are still there.
                 let kept = match seen.last {
@@ -137,6 +152,7 @@ impl SplitView {
         self.seen = Some(Seen {
             channel: log.channel,
             structure: log.structure,
+            filter: generation,
             len,
             last,
         });
@@ -198,6 +214,7 @@ pub struct ChatWindow {
     confirm: Option<confirm::Confirm>,
     /// The splits' overlay windows.
     overlays: overlay::Overlays,
+    split_filters: split_filters::SplitFilters,
     focus_prompt: bool,
     tab_visits: tab_history::TabVisits,
     /// The built-in and custom commands a typed line is looked up in.
@@ -307,6 +324,7 @@ impl ChatWindow {
             context_menu: None,
             confirm: None,
             overlays: overlay::Overlays::default(),
+            split_filters: split_filters::SplitFilters::default(),
             focus_prompt: false,
             tab_visits: Default::default(),
             commands: commands::load(),
@@ -339,6 +357,7 @@ impl ChatWindow {
             self.applied = Some(generation);
             self.session.apply_chat_settings();
             self.load_appearance(cx);
+            self.load_split_filters();
         }
         self.session.apply_frame_settings();
         let auth_failed = self.session.pump().auth_failed;
@@ -455,16 +474,26 @@ impl ChatWindow {
             let tabs = &window.tabs;
             tabs.iter().find(|t| t.selected).or(tabs.first())
         });
+        let me = self.session.account.as_ref().map(|a| a.login.as_str());
+        let settings_generation = self.applied.unwrap_or(0);
         for split in shown.flat_map(|tab| tab.splits.splits()) {
             let Some(channel) =
                 split_channel_name(split).and_then(|name| self.session.state.channel(&name))
             else {
                 continue;
             };
+            let filter = split_filters::split_filter(
+                &self.split_filters,
+                &self.session.settings,
+                me,
+                settings_generation,
+                split,
+                channel.live.status.live,
+            );
             self.splits
                 .entry(split.id)
                 .or_insert_with(SplitView::new)
-                .sync(channel);
+                .sync(channel, Some(&filter));
             let id = split.id;
             let colors = self.input_colors();
             self.inputs.entry(id).or_insert_with(|| {
@@ -783,6 +812,7 @@ impl ChatWindow {
             self.window_handle = Some(window.window_handle());
         }
         self.track_focused_split(window, cx);
+        self.note_pointer(window);
         if let Some(style) = &mut self.moderation_style {
             style.pixels_per_point = window.scale_factor();
         }
@@ -907,6 +937,7 @@ impl ChatWindow {
             .children(self.window().main.then(|| self.login_overlay(cx)).flatten())
             .children(self.context_menu_overlay(window, cx))
             .children(self.confirm_overlay(cx))
+            .children(self.filter_picker_overlay(cx))
     }
 }
 
