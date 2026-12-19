@@ -3141,6 +3141,8 @@ impl LayoutCtx<'_> {
             size = size.max(s);
             drawn.push((url, s));
         }
+        // Only the gigantified emote itself, not what is stacked on it.
+        self.giant = false;
         for layer in layers {
             if let Some((url, s)) = self.emote_image(&layer.images) {
                 size = size.max(s);
@@ -3818,6 +3820,7 @@ impl LayoutCtx<'_> {
                 }
             }
         }
+        self.giant = false;
     }
 }
 

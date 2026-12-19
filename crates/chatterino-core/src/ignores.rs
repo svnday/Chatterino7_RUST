@@ -364,8 +364,11 @@ fn replace_at(
             e.start < from + len
         }
     });
+    // Only emotes come back; a GIF in the replaced text is dropped, as in
+    // C++.
     let names: Vec<(EmoteRange, String)> = inside
         .into_iter()
+        .filter(|e| e.gif_id().is_none())
         .filter_map(|e| e.name_in(content).map(|n| (e.clone(), n.to_owned())))
         .collect();
     *emotes = outside;
