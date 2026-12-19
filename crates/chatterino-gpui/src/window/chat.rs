@@ -132,13 +132,17 @@ impl ChatWindow {
         items
     }
 
-    fn chat_action(
+    pub(super) fn chat_action(
         &mut self,
         split: SplitId,
         action: ChatAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The click that ends a drag selects and does nothing else.
+        if self.has_selection() && !matches!(action, ChatAction::Menu { .. }) {
+            return;
+        }
         match action {
             ChatAction::OpenLink(url) => open_url(&url),
             ChatAction::Mention(user) => {
@@ -162,13 +166,21 @@ impl ChatWindow {
             ChatAction::Reply { message_id } => {
                 self.set_input_reply(split, &message_id, window, cx);
             }
-            // The user card and the reply thread popup aren't ported.
-            ChatAction::UserCard { .. } | ChatAction::ViewThread { .. } => {}
+            ChatAction::UserCard { login } => {
+                let channel = self.split_channel_name(split).unwrap_or_default();
+                self.open_user_card(split, &login, &channel, cx);
+            }
+            // The reply thread popup isn't ported.
+            ChatAction::ViewThread { .. } => {}
             ChatAction::Menu { seq, link } => {
                 let mut items = Vec::new();
                 if let Some(link) = link {
                     items.push(("Open link", Item::OpenLink(link.clone()), true));
                     items.push(("Copy link", Item::Copy(link), true));
+                }
+                // "Copy selection", shown only with a selection.
+                if let Some(text) = self.selected_text(cx) {
+                    items.push(("Copy selection", Item::Copy(text), true));
                 }
                 if let Some(msg) = self.split_message(split, seq) {
                     items.push(("Copy message", Item::Copy(copy_text(&msg, false)), true));

@@ -1,0 +1,408 @@
+//! Selecting chat text with the mouse and copying it
+//! (`ChannelView`'s selection, `MessageLayoutContainer::getSelectedText`).
+//!
+//! The selection runs between two places in the chat, each before one
+//! item (a word, an emote, a badge) of one message's row; whole items
+//! are selected. Rows report where their items are when they are laid
+//! out, which is how the pointer finds its place.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::Rc;
+
+use chatterino_core::layout::SplitId;
+use gpui::{Bounds, ClipboardItem, Context, Pixels, Point};
+
+use super::{ChatWindow, split_channel_name};
+use crate::message::{Assets, OnLayout, row_texts};
+
+/// Before item `item` of message `seq`'s row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Place {
+    seq: u64,
+    item: usize,
+}
+
+pub(super) struct Selection {
+    pub(super) split: SplitId,
+    /// The channel the split showed when the selection was made; it
+    /// ends when the split shows another.
+    channel: String,
+    /// Where the mouse went down and where it is now.
+    anchor: Place,
+    head: Place,
+    /// The button is still held.
+    dragging: bool,
+    /// Its ends as places in the split's list, found once per frame.
+    span: Option<Span>,
+}
+
+/// A selection's ends in the order of the list: the row and item it
+/// starts before and the row and item it ends before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Span {
+    from: (usize, usize),
+    to: (usize, usize),
+}
+
+impl Span {
+    /// The ends, given where their messages are in the list. Messages
+    /// are ordered by their row, not their number: one replaced in
+    /// place has a newer number than its neighbours. A selection whose
+    /// older end has left the list starts at the top; one whose newer
+    /// end is gone is over.
+    fn new(a: (Option<usize>, usize), b: (Option<usize>, usize)) -> Option<Self> {
+        let (from, to) = match (a.0, b.0) {
+            (Some(x), Some(y)) => ((x, a.1).min((y, b.1)), (x, a.1).max((y, b.1))),
+            (None, Some(y)) => ((0, 0), (y, b.1)),
+            (Some(x), None) => ((0, 0), (x, a.1)),
+            (None, None) => return None,
+        };
+        (from < to).then_some(Self { from, to })
+    }
+
+    /// The selected items of the row at `index`.
+    fn items(self, index: usize) -> Option<Range<usize>> {
+        if index < self.from.0 || index > self.to.0 {
+            return None;
+        }
+        let start = if index == self.from.0 { self.from.1 } else { 0 };
+        let end = if index == self.to.0 {
+            self.to.1
+        } else {
+            usize::MAX
+        };
+        (start < end).then_some(start..end)
+    }
+}
+
+impl Selection {
+    fn is_empty(&self) -> bool {
+        self.anchor == self.head
+    }
+}
+
+/// Where each visible row's items were drawn last, by split and message.
+pub(super) type Layouts = Rc<RefCell<HashMap<(SplitId, u64), Vec<Bounds<Pixels>>>>>;
+
+/// How many of a row's items lie before `point`: those on the lines
+/// above it, and those on its line whose middle is left of it.
+fn items_before(items: &[Bounds<Pixels>], point: Point<Pixels>) -> usize {
+    // The point's line ends where the first item reaching below it
+    // ends: the items of a line share their bottom edge.
+    let Some(line) = items
+        .iter()
+        .map(Bounds::bottom)
+        .find(|bottom| *bottom > point.y)
+    else {
+        return items.len();
+    };
+    let half = Pixels::from(0.5);
+    items
+        .iter()
+        .filter(|item| {
+            let bottom = item.bottom();
+            bottom < line - half || (bottom <= line + half && item.center().x <= point.x)
+        })
+        .count()
+}
+
+/// The place in the chat at `point`, among `rows` (message and item
+/// boxes, top to bottom).
+fn place_at(rows: &[(u64, &[Bounds<Pixels>])], point: Point<Pixels>) -> Option<Place> {
+    let bottom = |items: &[Bounds<Pixels>]| {
+        items
+            .iter()
+            .map(Bounds::bottom)
+            .fold(Pixels::ZERO, Pixels::max)
+    };
+    // The first row that reaches below the point; under them all, the
+    // end of the last.
+    let (seq, items) = rows
+        .iter()
+        .find(|(_, items)| bottom(items) > point.y)
+        .or(rows.last())?;
+    Some(Place {
+        seq: *seq,
+        item: items_before(items, point),
+    })
+}
+
+impl ChatWindow {
+    /// Where `split`'s rows report their layout.
+    pub(super) fn on_layout(&self, split: SplitId) -> OnLayout {
+        let layouts = self.layouts.clone();
+        Rc::new(move |seq, bounds| {
+            layouts.borrow_mut().insert((split, seq), bounds);
+        })
+    }
+
+    /// The selected items of the row at `index` of `split`'s list.
+    pub(super) fn selected_items(&self, split: SplitId, index: usize) -> Option<Range<usize>> {
+        self.selection
+            .as_ref()
+            .filter(|selection| selection.split == split)?
+            .span?
+            .items(index)
+    }
+
+    /// Finds the selection's ends in the list as it is now, once per
+    /// frame; the selection ends with its split, its channel or its
+    /// messages.
+    pub(super) fn resolve_selection(&mut self) {
+        let Some(selection) = &self.selection else {
+            return;
+        };
+        let channel = self.split_channel(selection.split).map(|c| c.name.as_str());
+        let span = self
+            .splits
+            .get(&selection.split)
+            .filter(|_| channel == Some(selection.channel.as_str()))
+            .and_then(|view| {
+                let find = |place: Place| (view.index.find(place.seq), place.item);
+                Span::new(find(selection.anchor), find(selection.head))
+            });
+        let dragging = selection.dragging && channel == Some(selection.channel.as_str());
+        match (&mut self.selection, span) {
+            // Nothing selected yet while the drag has not moved.
+            (Some(selection), None) if dragging => selection.span = None,
+            (_, None) => self.selection = None,
+            (Some(selection), span) => selection.span = span,
+            (None, _) => {}
+        }
+    }
+
+    fn place_in(&self, split: SplitId, point: Point<Pixels>) -> Option<Place> {
+        let layouts = self.layouts.borrow();
+        // The rows on screen now, top to bottom.
+        let mut rows: Vec<(u64, &[Bounds<Pixels>])> = layouts
+            .iter()
+            .filter(|((id, _), items)| *id == split && !items.is_empty())
+            .map(|((_, seq), items)| (*seq, items.as_slice()))
+            .collect();
+        rows.sort_by(|a, b| {
+            let top = |items: &[Bounds<Pixels>]| items.first().map(|item| item.top());
+            top(a.1)
+                .partial_cmp(&top(b.1))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        place_at(&rows, point)
+    }
+
+    /// The mouse went down in `split`'s chat.
+    pub(super) fn selection_start(
+        &mut self,
+        split: SplitId,
+        point: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let channel = self.split_channel(split).map(|c| c.name.clone());
+        self.selection = self
+            .place_in(split, point)
+            .zip(channel)
+            .map(|(place, channel)| Selection {
+                split,
+                channel,
+                anchor: place,
+                head: place,
+                dragging: true,
+                span: None,
+            });
+        cx.notify();
+    }
+
+    /// The mouse moved over `split`'s chat; `held` when the left button
+    /// is down. A drag whose button came up unseen ends here.
+    pub(super) fn selection_drag(
+        &mut self,
+        split: SplitId,
+        point: Point<Pixels>,
+        held: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !held {
+            if self.selection.as_ref().is_some_and(|s| s.dragging) {
+                self.selection_end(cx);
+            }
+            return;
+        }
+        let place = self.place_in(split, point);
+        if let Some(selection) = &mut self.selection
+            && selection.split == split
+            && selection.dragging
+            && let Some(place) = place
+            && selection.head != place
+        {
+            selection.head = place;
+            cx.notify();
+        }
+    }
+
+    /// The button came up: a click that selected nothing clears.
+    pub(super) fn selection_end(&mut self, cx: &mut Context<Self>) {
+        if let Some(selection) = &mut self.selection {
+            selection.dragging = false;
+            if selection.is_empty() {
+                self.selection = None;
+            }
+            cx.notify();
+        }
+    }
+
+    /// Before a window is drawn: its splits' rows are laid out anew (the
+    /// other windows' stay), and the rows of splits that are gone go too.
+    pub(super) fn forget_layouts(&self) {
+        let ids = |tabs: &[chatterino_core::layout::Tab]| -> Vec<SplitId> {
+            tabs.iter()
+                .flat_map(|tab| tab.splits.splits())
+                .map(|split| split.id)
+                .collect()
+        };
+        let drawn = ids(&self.window().tabs);
+        let all: std::collections::HashSet<SplitId> = self
+            .session
+            .layout
+            .windows
+            .iter()
+            .flat_map(|window| ids(&window.tabs))
+            .collect();
+        self.layouts
+            .borrow_mut()
+            .retain(|(id, _), _| all.contains(id) && !drawn.contains(id));
+    }
+
+    /// Whether chat text is selected: a click that ends a drag over a
+    /// link or a name selects it and does nothing else.
+    pub(super) fn has_selection(&self) -> bool {
+        self.selection.as_ref().is_some_and(|s| !s.is_empty())
+    }
+
+    /// The selected text: the items of a message joined by spaces, one
+    /// message per line.
+    pub(super) fn selected_text(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        self.resolve_selection();
+        let selection = self.selection.as_ref().filter(|s| !s.is_empty())?;
+        let split = selection.split;
+        let span = selection.span?;
+        let channel_name = self
+            .session
+            .layout
+            .windows
+            .iter()
+            .flat_map(|window| &window.tabs)
+            .flat_map(|tab| tab.splits.splits())
+            .find(|s| s.id == split)
+            .and_then(split_channel_name)?;
+        let on_action = Self::on_action(split, cx);
+        let view = self.splits.get(&split)?;
+        let channel = self.session.state.channel(&channel_name)?;
+        let mut lines = Vec::new();
+        for index in span.from.0..=span.to.0.min(view.index.len().saturating_sub(1)) {
+            let Some(message) = view.index.message(channel, index) else {
+                continue;
+            };
+            let Some(range) = span.items(index) else {
+                continue;
+            };
+            let mut assets = Assets {
+                on_action: &on_action,
+                on_layout: None,
+                selection: None,
+                can_reply: false,
+                images: &mut self.images,
+                badges: &self.session.emotes.badges,
+                channel: &channel_name,
+            };
+            let texts = row_texts(&message, &self.style, &mut assets);
+            let end = range.end.min(texts.len());
+            let start = range.start.min(end);
+            let line: Vec<String> = texts[start..end].iter().flatten().cloned().collect();
+            if !line.is_empty() {
+                lines.push(line.join(" "));
+            }
+        }
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
+    /// Ctrl+C with nothing selected in the input: the chat's selection.
+    pub(super) fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.selected_text(cx) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{point, px, size};
+
+    use super::*;
+
+    fn item(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+    }
+
+    /// Two lines: three words, then an emote taller than the word after
+    /// it (both end at the same bottom edge).
+    fn row() -> Vec<Bounds<Pixels>> {
+        vec![
+            item(0.0, 0.0, 40.0, 20.0),
+            item(45.0, 0.0, 40.0, 20.0),
+            item(90.0, 0.0, 40.0, 20.0),
+            item(0.0, 20.0, 30.0, 30.0),
+            item(35.0, 30.0, 40.0, 20.0),
+        ]
+    }
+
+    #[test]
+    fn the_pointer_finds_its_item() {
+        let row = row();
+        let at = |x: f32, y: f32| items_before(&row, point(px(x), px(y)));
+        assert_eq!(at(5.0, 10.0), 0);
+        // Past a word's middle counts it.
+        assert_eq!(at(30.0, 10.0), 1);
+        assert_eq!(at(200.0, 10.0), 3);
+        // Beside the tall emote, above the short word next to it.
+        assert_eq!(at(60.0, 25.0), 5);
+        assert_eq!(at(40.0, 25.0), 4);
+        assert_eq!(at(5.0, 45.0), 3);
+        // Under the row: all of it.
+        assert_eq!(at(5.0, 80.0), 5);
+    }
+
+    #[test]
+    fn rows_are_found_top_to_bottom() {
+        let first = row();
+        let second = vec![item(0.0, 50.0, 40.0, 20.0)];
+        let rows = [(7, first.as_slice()), (9, second.as_slice())];
+        let at = |x: f32, y: f32| place_at(&rows, point(px(x), px(y)));
+        assert_eq!(at(30.0, 10.0), Some(Place { seq: 7, item: 1 }));
+        assert_eq!(at(30.0, 60.0), Some(Place { seq: 9, item: 1 }));
+        // Below everything: the end of the last row.
+        assert_eq!(at(0.0, 500.0), Some(Place { seq: 9, item: 1 }));
+        assert_eq!(place_at(&[], point(px(0.0), px(0.0))), None);
+    }
+
+    #[test]
+    fn a_selection_covers_whole_rows_between_its_ends() {
+        // Dragged upwards: from row 9 item 2 to row 7 item 1.
+        let span = Span::new((Some(9), 2), (Some(7), 1)).unwrap();
+        assert_eq!(span.items(6), None);
+        assert_eq!(span.items(7), Some(1..usize::MAX));
+        assert_eq!(span.items(8), Some(0..usize::MAX));
+        assert_eq!(span.items(9), Some(0..2));
+        assert_eq!(span.items(10), None);
+    }
+
+    #[test]
+    fn a_selection_outlives_its_older_end_only() {
+        // Nothing between two equal places.
+        assert_eq!(Span::new((Some(3), 1), (Some(3), 1)), None);
+        // The older end left the list: from the top.
+        let span = Span::new((None, 4), (Some(2), 1)).unwrap();
+        assert_eq!(span.items(0), Some(0..usize::MAX));
+        assert_eq!(span.items(2), Some(0..1));
+        assert_eq!(Span::new((None, 4), (None, 1)), None);
+    }
+}
