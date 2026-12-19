@@ -327,6 +327,9 @@ pub struct ChatterinoApp {
     command_items: Vec<chatterino_core::completion::CommandItem>,
     /// The split that was clicked or typed in last (`selected split`).
     focused: Option<SplitId>,
+    /// Per window, the selected tab and whether the window had focus last
+    /// frame, to notice when splits are left (last read message line).
+    last_read_watch: HashMap<u64, (Option<u64>, bool)>,
     channel_dialog: Option<ChannelDialog>,
     /// Asking for slow mode seconds or the followers only time.
     room_mode_prompt: Option<room_modes::RoomModePrompt>,
@@ -482,6 +485,7 @@ impl ChatterinoApp {
             command_items: Vec::new(),
             favourite_emotes: session.settings.get(&keys::FAVOURITE_EMOTES),
             focused: None,
+            last_read_watch: HashMap::new(),
             channel_dialog: None,
             room_mode_prompt: None,
             pinned_banners: HashMap::new(),
@@ -877,6 +881,39 @@ impl ChatterinoApp {
             .iter()
             .position(|t| t.selected)
             .unwrap_or(0)
+    }
+
+    /// `SplitNotebook::select` and `Window`'s `WindowDeactivate`: the
+    /// splits of a tab that stops being selected, and of the selected tab
+    /// when the window loses focus, remember their newest message for the
+    /// last read message line. Call once per window per frame.
+    fn watch_last_read(&mut self, ctx: &egui::Context) {
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        let window = self.window();
+        let selected = window.tabs.iter().find(|t| t.selected).map(|t| t.uid.0);
+        let uid = window.uid.0;
+        let Some((was_selected, was_focused)) =
+            self.last_read_watch.insert(uid, (selected, focused))
+        else {
+            return;
+        };
+        let mut left = Vec::new();
+        if was_selected != selected {
+            left.extend(was_selected);
+        }
+        if was_focused && !focused {
+            left.extend(selected);
+        }
+        let splits: Vec<SplitId> = self
+            .window()
+            .tabs
+            .iter()
+            .filter(|t| left.contains(&t.uid.0))
+            .flat_map(|t| t.splits.splits().into_iter().map(|s| s.id))
+            .collect();
+        for id in splits {
+            self.chat_view.mark_read(id);
+        }
     }
 
     /// `Notebook::select`: selects a tab and records the visit in the tab
@@ -3235,6 +3272,11 @@ impl ChatterinoApp {
                 &self.session.settings,
                 &keys::STREAMER_MODE_HIDE_RESTRICTED_USERS,
             ),
+            blocked_term_automod: self
+                .session
+                .settings
+                .get(&keys::SHOW_BLOCKED_TERM_AUTOMOD_MESSAGES)
+                == chatterino_settings::enums::ShowModerationState::Never,
         };
         self.chat_view.set_hidden_messages(hidden);
         self.search_popups.set_hidden_messages(hidden);

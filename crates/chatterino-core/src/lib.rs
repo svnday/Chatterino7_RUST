@@ -3,6 +3,7 @@
 //! This crate turns Twitch events into per-channel message history the UI
 //! can draw. It does no networking and no drawing, so it is easy to test.
 
+pub mod ascii_art;
 pub mod channel_action;
 pub mod channel_pick;
 pub mod channel_points;
@@ -30,6 +31,7 @@ pub mod live;
 pub mod live_emotes;
 pub mod logging;
 pub mod markdown;
+pub mod membership;
 mod message;
 mod message_id;
 pub mod message_json;
@@ -288,6 +290,8 @@ pub struct Channel {
     pub history: recent_messages::HistoryState,
     /// Name colors of users seen here (`ChannelChatters::getUserColor`).
     pub user_colors: std::collections::HashMap<String, Rgb>,
+    /// Users who joined or left, waiting to be listed together.
+    pub(crate) membership: Option<Box<membership::Pending>>,
     /// `findAllUsernames`: mention names written without an `@`.
     pub find_all_usernames: bool,
     /// `channelLinks` (Technorino): `#name` words open that channel.
@@ -386,6 +390,7 @@ impl Channel {
             live: live::LiveState::default(),
             history: recent_messages::HistoryState::default(),
             user_colors: std::collections::HashMap::new(),
+            membership: None,
             find_all_usernames: false,
             channel_links: false,
             abnormal_nonces: false,
@@ -1306,6 +1311,8 @@ pub struct ChatState {
     pub replies: threads::ReplyOptions,
     /// Unique chat (R9K) settings (from the settings).
     pub similarity: similarity::SimilarityOptions,
+    /// `showJoins` and `showParts` (from the settings).
+    pub membership: membership::MembershipOptions,
 }
 
 impl Default for ChatState {
@@ -1340,6 +1347,7 @@ impl Default for ChatState {
             moderation: moderation::ModerationOptions::default(),
             replies: threads::ReplyOptions::default(),
             similarity: similarity::SimilarityOptions::default(),
+            membership: membership::MembershipOptions::default(),
         }
     }
 }
@@ -1611,6 +1619,9 @@ impl ChatState {
                 }
                 self.mentions.push(msg.clone());
                 self.whispers.push(msg);
+            }
+            ClientEvent::Event(event @ (TwitchEvent::Join { .. } | TwitchEvent::Part { .. })) => {
+                self.on_membership(event, std::time::Instant::now())
             }
             ClientEvent::Event(event) => {
                 let highlighter = Highlighter {

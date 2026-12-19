@@ -21,7 +21,7 @@
 //! (`MessageBuilder::parseThread`, `ReplyCurveElement`,
 //! `SingleLineTextElement`) and, with `showReplyButton`, a reply button.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use chatterino_core::client_detection::Client;
@@ -251,11 +251,15 @@ pub struct HiddenMessages {
     pub moderation_actions: bool,
     /// `MessageFlag::RestrictedMessage`.
     pub restricted: bool,
+    /// `MessageFlag::AutoModBlockedTerm` with
+    /// `showBlockedTermAutomodMessages` set to Never.
+    pub blocked_term_automod: bool,
 }
 
 impl HiddenMessages {
     fn hides(self, msg: &Message) -> bool {
         (self.moderated && msg.disabled)
+            || (self.blocked_term_automod && msg.traits.automod_blocked_term)
             || (self.moderation_actions && msg.moderation_action)
             || (self.restricted && msg.traits.restricted)
     }
@@ -352,6 +356,11 @@ pub struct PaintOptions {
     pub hide_scrollbar: bool,
     /// `mouseScrollMultiplier`.
     pub scroll_multiplier: f32,
+    /// `showLastMessageIndicator`: the line under the last message read,
+    /// in `lastMessageColor`, dotted for `LastMessageLineStyle::Dotted`.
+    pub last_read_line: Option<(Color32, bool)>,
+    /// `hideScrollbarHighlights`.
+    pub hide_scrollbar_highlights: bool,
 }
 
 impl Default for PaintOptions {
@@ -361,6 +370,8 @@ impl Default for PaintOptions {
             separate: false,
             hide_scrollbar: false,
             scroll_multiplier: 1.0,
+            last_read_line: None,
+            hide_scrollbar_highlights: false,
         }
     }
 }
@@ -372,6 +383,21 @@ impl PaintOptions {
             separate: settings.get(&keys::SEPARATE_MESSAGES),
             hide_scrollbar: settings.get(&keys::HIDE_SCROLLBAR_THUMB),
             scroll_multiplier: settings.get(&keys::MOUSE_SCROLL_MULTIPLIER),
+            // `lastMessageColor.isValid()`: no line for an empty or bad
+            // color.
+            last_read_line: settings
+                .get(&keys::SHOW_LAST_MESSAGE_INDICATOR)
+                .then(|| {
+                    chatterino_core::theme::parse_color(&settings.get(&keys::LAST_MESSAGE_COLOR))
+                })
+                .flatten()
+                .map(|c| {
+                    let dotted = settings.get(&keys::LAST_MESSAGE_PATTERN)
+                        == chatterino_settings::enums::LastMessageLineStyle::Dotted;
+                    let [r, g, b, a] = c;
+                    (Color32::from_rgba_unmultiplied(r, g, b, a), dotted)
+                }),
+            hide_scrollbar_highlights: settings.get(&keys::HIDE_SCROLLBAR_HIGHLIGHTS),
         }
     }
 }
@@ -396,6 +422,11 @@ pub struct ElementOptions {
     pub twitch_gifs: bool,
     /// `twitchGifScale`.
     pub twitch_gif_scale: f32,
+    /// `wrapAsciiArt`: ASCII art wraps at Twitch's chat width.
+    pub wrap_ascii_art: bool,
+    /// `collpseMessagesMinLines`: chat messages longer than this many
+    /// lines are cut off; 0 never.
+    pub collapse_lines: i32,
 }
 
 impl Default for ElementOptions {
@@ -409,6 +440,8 @@ impl Default for ElementOptions {
             gigantified_scale: 4.0,
             twitch_gifs: true,
             twitch_gif_scale: 1.0,
+            wrap_ascii_art: false,
+            collapse_lines: 0,
         }
     }
 }
@@ -424,6 +457,8 @@ impl ElementOptions {
             gigantified_scale: settings.get(&keys::GIGANTIFIED_EMOTE_SCALE),
             twitch_gifs: settings.get(&keys::SHOW_TWITCH_GIFS),
             twitch_gif_scale: settings.get(&keys::TWITCH_GIF_SCALE),
+            wrap_ascii_art: settings.get(&keys::WRAP_ASCII_ART),
+            collapse_lines: settings.get(&keys::COLLPSE_MESSAGES_MIN_LINES),
         }
     }
 }
@@ -473,6 +508,13 @@ struct SplitView {
     /// The message flashing after "Go to message" (`highlightedMessage_`)
     /// and when the flash began, set once it's drawn.
     flash: Option<(String, Option<f64>)>,
+    /// Collapsed messages clicked open, by seq.
+    expanded: HashSet<u64>,
+    /// Scrollbar highlights.
+    bar: BarMarks,
+    /// `lastReadMessage_`: the newest message shown when the split was
+    /// last left (its tab unselected or its window deactivated).
+    last_read: Option<u64>,
 }
 
 /// `highlightAnimation_`'s duration in seconds.
@@ -528,6 +570,9 @@ struct Layout {
     line_spans: Vec<(f32, f32)>,
     /// The width of a space, which trailing spaces take up.
     space: f32,
+    /// Some of it is cut off (`MessageLayoutFlag::Collapsed`); a click
+    /// expands it.
+    collapsed: bool,
 }
 
 impl Layout {
@@ -1108,6 +1153,17 @@ impl ChatView {
         }
     }
 
+    /// `ChannelView::updateLastReadMessage`: the newest message the split
+    /// shows becomes its last read message.
+    pub fn mark_read(&mut self, split: u64) {
+        if let Some(view) = self.views.get_mut(&split) {
+            let len = view.index.len();
+            if len > 0 {
+                view.last_read = Some(view.index.seq(len - 1));
+            }
+        }
+    }
+
     /// Draws the channel and returns what the user asked for by clicking.
     /// `filter` is the split's channel filters
     /// (`ChannelView::shouldIncludeMessage`) and a generation that changes
@@ -1173,7 +1229,7 @@ impl ChatView {
         let channel: &Channel = view.frozen.as_deref().unwrap_or(channel);
         let reply_target = self.reply_target.as_deref();
 
-        egui::ScrollArea::vertical()
+        let output = egui::ScrollArea::vertical()
             .id_salt(("chat", split))
             .wheel_scroll_multiplier(vec2(1.0, self.paint.scroll_multiplier))
             .scroll_bar_visibility(if self.overlay || self.paint.hide_scrollbar {
@@ -1246,6 +1302,7 @@ impl ChatView {
                     ppp,
                     style: std::cell::Cell::new(0),
                     giant: false,
+                    expand: false,
                 };
 
                 // Follow the channel, guessing heights for new messages.
@@ -1263,6 +1320,7 @@ impl ChatView {
                 // Lay out what's in view, keeping it still while real
                 // heights replace guesses.
                 let follow = viewport.max.y >= view.memory.total - 1.0;
+                let expanded = &view.expanded;
                 let settled = message_view::settle(
                     &mut view.index,
                     channel,
@@ -1276,6 +1334,7 @@ impl ChatView {
                             l.key != key || l.state != (msg.disabled, msg.deleted)
                         });
                         if redo {
+                            ctx.expand = expanded.contains(&seq);
                             cache.insert(seq, ctx.layout(msg, key));
                         }
                         cache.get(&seq).map(|l| l.height)
@@ -1405,6 +1464,7 @@ impl ChatView {
                         cache,
                         &mut ctx,
                         key,
+                        expanded,
                     );
                     ctx.ui.ctx().copy_text(text);
                 }
@@ -1418,9 +1478,11 @@ impl ChatView {
                 let mut tooltip = None;
                 // The message and element under the pointer.
                 let mut hovered: Option<(u64, Option<&Item>)> = None;
+                let mut expanded_now: Option<u64> = None;
 
                 let fade_history = self.fade_history;
                 let backgrounds = self.paint;
+                let last_read = view.last_read;
                 let clients = client_view();
                 // Channel::shouldIgnoreHighlights, as in the layout.
                 let ignore_highlights =
@@ -1591,6 +1653,30 @@ impl ChatView {
                             colors.separator,
                         );
                     }
+                    // `MessageLayout::paint`: the last read message line.
+                    if let Some((color, dotted)) = backgrounds.last_read_line
+                        && last_read == Some(seq)
+                    {
+                        let y = origin.y + layout.height - 1.0;
+                        if dotted {
+                            // `Qt::VerPattern`: one pixel in eight.
+                            let mut x = origin.x;
+                            while x < origin.x + width {
+                                painter.rect_filled(
+                                    Rect::from_min_size(pos2(x, y), vec2(1.0, 1.0)),
+                                    0.0,
+                                    color,
+                                );
+                                x += 8.0;
+                            }
+                        } else {
+                            painter.rect_filled(
+                                Rect::from_min_size(pos2(origin.x, y), vec2(width, 1.0)),
+                                0.0,
+                                color,
+                            );
+                        }
+                    }
                     // Outline the reply target (`ChannelView::paintEvent`).
                     if reply_target.is_some_and(|id| msg.has_id(id)) {
                         painter.rect_stroke(
@@ -1686,7 +1772,17 @@ impl ChatView {
                 } else {
                     response.clicked() || response.middle_clicked()
                 };
-                if open_link {
+                // `handleMouseClick`: a click on a collapsed message opens
+                // it instead.
+                let expand = response
+                    .clicked()
+                    .then_some(hovered)
+                    .flatten()
+                    .map(|(seq, _)| seq)
+                    .filter(|seq| cache.get(seq).is_some_and(|l| l.collapsed));
+                if let Some(seq) = expand {
+                    expanded_now = Some(seq);
+                } else if open_link {
                     match link {
                         Some(ElementLink::Url(url)) => open_url(&link_info::open_url(&url)),
                         Some(ElementLink::UserInfo(user) | ElementLink::UserWhisper(user)) => {
@@ -1788,6 +1884,7 @@ impl ChatView {
                                 cache,
                                 &mut ctx,
                                 key,
+                                expanded,
                             )
                         });
                         *menu = Some(MenuTarget {
@@ -1832,6 +1929,11 @@ impl ChatView {
                     }
                 }
 
+                if let Some(seq) = expanded_now {
+                    view.expanded.insert(seq);
+                    cache.remove(&seq);
+                    ui.ctx().request_repaint();
+                }
                 // Forget layouts that are far from the view; only their
                 // heights stay.
                 if cache.len() > settled.visible.len() + 2 * KEEP_AROUND_VIEW {
@@ -1844,7 +1946,117 @@ impl ChatView {
                     cache.retain(|seq, _| keep.contains(seq));
                 }
             });
+        // `Scrollbar::paintEvent`: highlighted messages and the last read
+        // message, over the bar.
+        let bar_shown = !self.overlay
+            && !self.paint.hide_scrollbar
+            && output.content_size.y > output.inner_rect.height();
+        let marker = self.paint.last_read_line.map(|(color, _)| color);
+        let highlights = !self.paint.hide_scrollbar_highlights;
+        if bar_shown && (highlights || marker.is_some()) {
+            let ignore_highlights =
+                self.search.is_none() && self.multi.is_none() && channel.is_special();
+            if highlights {
+                view.bar.scan(&view.index, channel, ignore_highlights);
+            }
+            let width = scrollbar_hit_width(ui.spacing());
+            let inner = output.inner_rect;
+            let rect = Rect::from_min_max(pos2(inner.max.x - width, inner.min.y), inner.max);
+            let last_read = view.last_read.and_then(|seq| view.index.find(seq));
+            paint_bar_marks(
+                ui.painter(),
+                rect,
+                &view.index,
+                &view.bar,
+                highlights,
+                marker,
+                last_read,
+            );
+        }
         actions
+    }
+}
+
+/// The highlighted messages a split's scrollbar marks.
+#[derive(Default)]
+struct BarMarks {
+    /// What the marks were found for: the index's length and a sum of its
+    /// seqs, which changes when messages come, go or are replaced.
+    key: (usize, u64, bool),
+    /// Positions in the index and colors.
+    positions: Vec<(usize, Color32)>,
+}
+
+impl BarMarks {
+    /// `ChannelView`'s `addHighlight` / `addHighlightsAtStart`: finds the
+    /// highlighted messages again when the shown messages changed. Only
+    /// messages in memory are looked at; ones kept on disk get no mark.
+    fn scan(&mut self, index: &MessageIndex, channel: &Channel, ignore_highlights: bool) {
+        let len = index.len();
+        let sum = index
+            .seqs()
+            .fold(0u64, |sum, seq| sum.wrapping_mul(31).wrapping_add(seq));
+        let key = (len, sum, ignore_highlights);
+        if self.key == key {
+            return;
+        }
+        self.key = key;
+        self.positions.clear();
+        if ignore_highlights {
+            return;
+        }
+        for i in index.cold_len()..len {
+            if let Some(msg) = index.message(channel, i)
+                && msg.highlighted
+                && let Some(color) = msg.rare.highlight_color
+            {
+                self.positions
+                    .push((i, Color32::from_rgb(color.r, color.g, color.b)));
+            }
+        }
+    }
+}
+
+/// `Scrollbar::paintEvent`'s highlights (a quarter of the bar's width in
+/// the middle, one message tall or at least 2 px) and last message marker
+/// (a line under the last read message).
+fn paint_bar_marks(
+    painter: &egui::Painter,
+    bar: Rect,
+    index: &MessageIndex,
+    marks: &BarMarks,
+    highlights: bool,
+    marker: Option<Color32>,
+    last_read: Option<usize>,
+) {
+    let count = index.len();
+    if count == 0 {
+        return;
+    }
+    let step = bar.height() / count as f32;
+    if highlights {
+        let height = step.max(2.0).ceil();
+        let (x, w) = (bar.min.x + bar.width() * 3.0 / 8.0, bar.width() / 4.0);
+        for &(i, color) in &marks.positions {
+            let y = bar.min.y + step * i as f32;
+            painter.rect_filled(
+                Rect::from_min_size(pos2(x, y), vec2(w, height)),
+                0.0,
+                color.to_opaque(),
+            );
+        }
+    }
+    if let Some(color) = marker
+        && let Some(i) = last_read
+    {
+        let y = (bar.min.y + step * (i + 1) as f32)
+            .round()
+            .min(bar.max.y - 1.0);
+        painter.rect_filled(
+            Rect::from_min_size(pos2(bar.min.x, y), vec2(bar.width(), 1.0)),
+            0.0,
+            color.to_opaque(),
+        );
     }
 }
 
@@ -2107,6 +2319,7 @@ fn full_selection_text(
     cache: &mut HashMap<u64, Layout>,
     ctx: &mut LayoutCtx<'_>,
     key: (u32, u64),
+    expanded: &HashSet<u64>,
 ) -> String {
     let (min, max) = (selection.min().seq, selection.max().seq);
     let mut order = Vec::new();
@@ -2117,6 +2330,7 @@ fn full_selection_text(
             && cache.get(&seq).is_none_or(|l| l.key != key)
             && let Some(msg) = index.message(channel, i)
         {
+            ctx.expand = expanded.contains(&seq);
             cache.insert(seq, ctx.layout(&msg, key));
         }
     }
@@ -2697,6 +2911,9 @@ struct LayoutCtx<'a> {
     style: std::cell::Cell<u8>,
     /// The word being laid out is a gigantified emote.
     giant: bool,
+    /// The message being laid out was clicked open
+    /// (`MessageLayoutFlag::Expanded`).
+    expand: bool,
 }
 
 /// One element waiting for its line to finish.
@@ -2729,9 +2946,47 @@ struct Lines {
     /// The line's last element is an emote image followed by a space
     /// (`shouldRemoveSpaceBetweenEmotes`).
     emote_spaced: bool,
+    /// `MessageFlag::Collapsed` with `collpseMessagesMinLines`: the most
+    /// lines to show, and the green "..." that ends the last one.
+    collapse: Option<(usize, Arc<Galley>)>,
+    /// The collapsed message has all its lines; more elements are dropped.
+    full: bool,
+    /// Elements were dropped, so the "..." is shown.
+    truncated: bool,
+    /// Where the last finished line's elements end.
+    last_end_x: f32,
+    /// The last line's room for the "..." is taken.
+    reserved: bool,
 }
 
 impl Lines {
+    /// `MessageLayoutContainer::endLayout`: once the collapsed message's
+    /// last line is full, the "..." goes at its end.
+    fn truncate(&mut self) {
+        if self.truncated {
+            return;
+        }
+        self.truncated = true;
+        let (Some((_, dots)), Some(&(_, bottom))) = (&self.collapse, self.line_spans.last()) else {
+            return;
+        };
+        let pos = pos2(MARGIN_X + self.last_end_x, bottom - dots.size().y);
+        self.items.push(Item::Text {
+            pos,
+            galley: dots.clone(),
+            link: None,
+            paintable: false,
+        });
+        self.sels.push(Sel {
+            copy: String::new(),
+            image: true,
+            trailing_space: false,
+            part: Part::Meta,
+            word: self.word,
+        });
+        self.item_lines.push(self.line_spans.len() - 1);
+    }
+
     /// Adds an element; `copy` is its copy text, and `image` makes it count
     /// as one selection index.
     fn add(
@@ -2745,6 +3000,10 @@ impl Lines {
         self.emote_spaced = false;
         if self.x > 0.0 && self.x + size.x > self.max_width {
             self.break_line();
+        }
+        if self.full {
+            self.truncate();
+            return;
         }
         self.sels.push(Sel {
             copy,
@@ -2770,7 +3029,13 @@ impl Lines {
 
     /// `MessageLayoutContainer::breakLine`: bottom-align the line.
     fn break_line(&mut self) {
+        if self.full {
+            return;
+        }
         self.emote_spaced = false;
+        if !self.line.is_empty() {
+            self.last_end_x = self.x;
+        }
         let height = self
             .line
             .iter()
@@ -2839,6 +3104,18 @@ impl Lines {
         }
         self.x = 0.0;
         self.y += height;
+        // `MessageLayoutContainer::breakLine`: room for the "..." on the
+        // last line of a collapsed message, and nothing after it.
+        if let Some((max_lines, dots)) = &self.collapse {
+            let done = self.line_spans.len();
+            if done + 1 == *max_lines && !self.reserved {
+                self.reserved = true;
+                self.max_width -= dots.size().x;
+            }
+            if done >= *max_lines {
+                self.full = true;
+            }
+        }
     }
 }
 
@@ -3281,13 +3558,54 @@ impl LayoutCtx<'_> {
             word: 0,
             same_word: false,
             emote_spaced: false,
+            collapse: None,
+            full: false,
+            truncated: false,
+            last_end_x: 0.0,
+            reserved: false,
         };
+        // `MessageFlag::AsciiArt`: art wraps where it does on Twitch.
+        if self.elements.wrap_ascii_art
+            && msg.kind == MessageKind::Chat
+            && chatterino_core::ascii_art::is_ascii_art(&msg.text)
+        {
+            lines.max_width = lines
+                .max_width
+                .min(chatterino_core::ascii_art::ASCII_ART_WIDTH);
+        }
+        // `MessageFlag::Collapsed` (chat messages) unless expanded or in
+        // moderation mode, where only disabled messages collapse.
+        if self.elements.collapse_lines > 0
+            // `MessageFlag::Collapsed`: PRIVMSGs and join/part lists, not
+            // AutoMod lines or whispers.
+            && ((msg.kind == MessageKind::Chat
+                && !msg.pubsub
+                && !msg.moderation_action
+                && !msg.traits.automod
+                && !msg.traits.received_whisper)
+                || msg.traits.collapsed)
+            && !self.expand
+            && (self.moderation_actions.is_empty() || msg.disabled)
+        {
+            let max_lines = self.elements.collapse_lines as usize;
+            let dots = self.galley_in(
+                "...".into(),
+                Color32::from_rgb(0x00, 0xd8, 0x0a),
+                &self.fonts.bold.clone(),
+            );
+            if max_lines == 1 {
+                lines.max_width -= dots.size().x;
+                lines.reserved = true;
+            }
+            lines.collapse = Some((max_lines, dots));
+        }
         // Every element skipped: the message takes no space.
         if self.hidden.hides(msg) {
             return Layout {
                 key,
                 state: (msg.disabled, msg.deleted),
                 height: 0.0,
+                collapsed: false,
                 highlight: None,
                 items: Vec::new(),
                 sels: Vec::new(),
@@ -3465,6 +3783,7 @@ impl LayoutCtx<'_> {
             item_lines: lines.item_lines,
             line_spans: lines.line_spans,
             space,
+            collapsed: lines.truncated,
         }
     }
 
@@ -5157,6 +5476,121 @@ mod cost {
             .collect();
         let copied = copy_all(&mut view, &channel);
         (sizes, copied)
+    }
+
+    /// `collpseMessagesMinLines` cuts long chat messages off with "...";
+    /// a click opens one. Marking a split read puts the last read line
+    /// under its newest message.
+    #[test]
+    fn collapse_and_last_read_apply() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ctx = egui::Context::default();
+        let mut images = test_images(&ctx, &rt, "cv-test");
+        let badges = Badges::default();
+        let mut channel = Channel::with_limit("forsen", 10);
+        channel.push(chat_message(&"word ".repeat(80)));
+        let mut view = ChatView::default();
+        view.set_element_options(ElementOptions {
+            collapse_lines: 2,
+            ..ElementOptions::default()
+        });
+        let mut frame = |view: &mut ChatView, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                view.show(ui, 1, &channel, &mut images, &badges, 0, None);
+            });
+            out.textures_delta.clear();
+        };
+        for _ in 0..3 {
+            frame(&mut view, vec![]);
+        }
+        let layout = view.splits[&1].values().next().expect("laid out");
+        assert!(layout.collapsed);
+        assert_eq!(layout.line_spans.len(), 2, "{:?}", layout.line_spans);
+        let dots = layout
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Text { galley, .. } if galley.text() == "..."));
+        assert!(dots);
+
+        let pos = pos2(100.0, 12.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut view,
+            vec![egui::Event::PointerMoved(pos), button(true)],
+        );
+        frame(&mut view, vec![button(false)]);
+        for _ in 0..3 {
+            frame(&mut view, vec![]);
+        }
+        let layout = view.splits[&1].values().next().expect("laid out");
+        assert!(!layout.collapsed);
+        assert!(layout.line_spans.len() > 2, "{:?}", layout.line_spans);
+
+        assert_eq!(view.views[&1].last_read, None);
+        view.mark_read(1);
+        let newest = *view.splits[&1].keys().next().unwrap();
+        assert_eq!(view.views[&1].last_read, Some(newest));
+    }
+
+    /// Highlighted messages get scrollbar marks at their place in the
+    /// channel; new ones are found as they come.
+    #[test]
+    fn scrollbar_highlights_follow_highlighted_messages() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ctx = egui::Context::default();
+        let mut images = test_images(&ctx, &rt, "cv-test");
+        let badges = Badges::default();
+        let mut channel = Channel::with_limit("forsen", 10);
+        let highlighted = |text: &str| {
+            let mut msg = chat_message(text);
+            msg.highlighted = true;
+            msg.rare_mut().highlight_color = Some(chatterino_core::highlights::Rgba {
+                r: 255,
+                g: 0,
+                b: 0,
+                a: 100,
+            });
+            msg
+        };
+        channel.push(chat_message("one"));
+        channel.push(highlighted("two"));
+        channel.push(chat_message("three"));
+        let mut view = ChatView::default();
+        let mut frame = |view: &mut ChatView, channel: &Channel| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                view.show(ui, 1, channel, &mut images, &badges, 0, None);
+            });
+            out.textures_delta.clear();
+        };
+        frame(&mut view, &channel);
+        let split = view.views.get_mut(&1).unwrap();
+        split.bar.scan(&split.index, &channel, false);
+        let red = Color32::from_rgb(255, 0, 0);
+        assert_eq!(split.bar.positions, [(1, red)]);
+
+        channel.push(highlighted("four"));
+        frame(&mut view, &channel);
+        let split = view.views.get_mut(&1).unwrap();
+        split.bar.scan(&split.index, &channel, false);
+        assert_eq!(split.bar.positions, [(1, red), (3, red)]);
+        // Not in channels that ignore highlights.
+        let mut fresh = BarMarks::default();
+        fresh.scan(&split.index, &channel, true);
+        assert!(fresh.positions.is_empty());
     }
 
     /// `emoteScale`, `enableEmoteImages`, `removeSpacesBetweenEmotes` and

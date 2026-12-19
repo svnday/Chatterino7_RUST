@@ -328,6 +328,8 @@ mod trait_bit {
     pub const COLOR_SHIFT: u32 = 11;
     pub const COLOR_MASK: u32 = 0b111;
     pub const GIGANTIFIED_EMOTE: u32 = 1 << 16;
+    pub const COLLAPSED: u32 = 1 << 17;
+    pub const AUTOMOD_BLOCKED_TERM: u32 = 1 << 18;
 }
 
 fn bits(pairs: &[(bool, u32)]) -> u32 {
@@ -527,6 +529,8 @@ pub(super) fn encode(msg: &Message, out: &mut Vec<u8>, tables: &mut Tables) {
             uncategorized_notification,
             subscribed_thread,
             gigantified_emote,
+            collapsed,
+            automod_blocked_term,
         } = *traits;
         let color = match announcement_color {
             AnnouncementColor::Primary => 0,
@@ -551,6 +555,8 @@ pub(super) fn encode(msg: &Message, out: &mut Vec<u8>, tables: &mut Tables) {
             (subscribed_thread, trait_bit::SUBSCRIBED_THREAD),
             (restricted, trait_bit::RESTRICTED),
             (gigantified_emote, trait_bit::GIGANTIFIED_EMOTE),
+            (collapsed, trait_bit::COLLAPSED),
+            (automod_blocked_term, trait_bit::AUTOMOD_BLOCKED_TERM),
         ]) | color << trait_bit::COLOR_SHIFT;
         w.u(u64::from(traits));
     }
@@ -1013,6 +1019,8 @@ pub(super) fn decode(r: &mut Reader<'_>) -> Option<Message> {
             uncategorized_notification: on(trait_bit::UNCATEGORIZED_NOTIFICATION),
             subscribed_thread: on(trait_bit::SUBSCRIBED_THREAD),
             gigantified_emote: on(trait_bit::GIGANTIFIED_EMOTE),
+            collapsed: on(trait_bit::COLLAPSED),
+            automod_blocked_term: on(trait_bit::AUTOMOD_BLOCKED_TERM),
         };
     }
     if on(flag::HAS_CLIENT) {
@@ -1219,6 +1227,8 @@ mod tests {
             watch_streak: true,
             uncategorized_notification: true,
             gigantified_emote: true,
+            collapsed: true,
+            automod_blocked_term: true,
             announcement_color: AnnouncementColor::Purple,
             ..MessageTraits::default()
         };

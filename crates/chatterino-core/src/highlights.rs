@@ -1065,6 +1065,12 @@ pub struct MessageTraits {
     /// `gigantified-emote-message` (`TextState::gigantifiedEmote`): the
     /// last Twitch emote is drawn at `gigantifiedEmoteScale`.
     pub gigantified_emote: bool,
+    /// `MessageFlag::Collapsed` on a system message (join and part
+    /// lists): long ones are cut off like chat messages.
+    pub collapsed: bool,
+    /// `MessageFlag::AutoModBlockedTerm`: AutoMod held it for a blocked
+    /// term (`showBlockedTermAutomodMessages` can hide these).
+    pub automod_blocked_term: bool,
 }
 
 /// `HelixAnnouncementColor`, from the `msg-param-color` tag.

@@ -1112,6 +1112,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
+ "unicode-general-category",
+ "unicode-segmentation",
 ]
 
 [[package]]

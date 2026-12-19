@@ -49,9 +49,26 @@ pub struct LiveState {
     pub last_update: crate::live_emotes::LastLiveUpdate,
 }
 
-/// `/extraChannels/live/showTitle`, off by default: "x is live!" instead
-/// of "x is live: title".
-pub const SHOW_TITLE_IN_LIVE_MESSAGE: bool = false;
+static SHOW_TITLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `showTitleInLiveMessage` (off by default): "x is live: title" instead
+/// of "x is live!".
+pub fn show_title_in_live_message() -> bool {
+    SHOW_TITLE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_show_title_in_live_message(on: bool) {
+    SHOW_TITLE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `MessageBuilder::makeLiveMessage`'s text.
+pub fn live_message_text(name: &str, title: &str) -> String {
+    if show_title_in_live_message() {
+        format!("{name} is live: {title}")
+    } else {
+        format!("{name} is live!")
+    }
+}
 
 impl Channel {
     /// `TwitchChannel::updateStreamStatus`: `stream` is `Some` while live.
@@ -129,10 +146,8 @@ impl Channel {
         let name = formatted_name(&self.name, &self.live.display_name);
         let text = if !live {
             format!("{name} is now offline.")
-        } else if SHOW_TITLE_IN_LIVE_MESSAGE {
-            format!("{name} is live: {}", self.live.status.title)
         } else {
-            format!("{name} is live!")
+            live_message_text(&name, &self.live.status.title)
         };
         let mut message = Message::system(&text);
         message.id = self.room_state.room_id.as_deref().map(Into::into);
