@@ -244,6 +244,61 @@ pub fn add(settings: &mut Settings, account: &Account) -> Result<(), String> {
     Ok(())
 }
 
+/// `LoginDialog`'s `logInWithCredentials`: checks the four fields, then
+/// stores the account and makes it current, and saves the settings.
+/// Returns the error to show (missing fields, one per line, or the
+/// keychain failure).
+pub fn log_in_with_credentials(
+    settings: &mut Settings,
+    user_id: &str,
+    username: &str,
+    client_id: &str,
+    oauth_token: &str,
+) -> Result<(), String> {
+    let missing: Vec<&str> = [
+        ("Missing user ID", user_id),
+        ("Missing username", username),
+        ("Missing Client ID", client_id),
+        ("Missing OAuth Token", oauth_token),
+    ]
+    .into_iter()
+    .filter(|(_, v)| v.trim().is_empty())
+    .map(|(msg, _)| msg)
+    .collect();
+    if !missing.is_empty() {
+        return Err(missing.join("\n"));
+    }
+    let account = Account {
+        login: username.trim().to_lowercase(),
+        user_id: user_id.trim().to_owned(),
+        client_id: client_id.trim().to_owned(),
+        token: chatterino_twitch::auth::clean_token(oauth_token),
+    };
+    add(settings, &account)
+        .map_err(|err| format!("Could not save the account in the credential manager: {err}"))?;
+    settings.save();
+    Ok(())
+}
+
+/// "Paste login info": logs in with the
+/// `oauth_token=...;client_id=...;...` text copied from [`LOGIN_PAGE`].
+/// The caller reads (and then clears) the clipboard.
+pub fn log_in_with_pasted(settings: &mut Settings, text: &str) -> Result<(), String> {
+    let info = PastedLogin::parse(text).map_err(|missing| {
+        format!(
+            "The clipboard doesn't contain login info (missing {}). Log in in the browser and press the copy button on the page first.",
+            missing.join(", ")
+        )
+    })?;
+    log_in_with_credentials(
+        settings,
+        &info.user_id,
+        &info.username,
+        &info.client_id,
+        &info.oauth_token,
+    )
+}
+
 /// `TwitchAccountManager::removeUser`: drops the account (and its token);
 /// removing the current account switches to anonymous.
 pub fn remove(settings: &mut Settings, account: &StoredAccount) {

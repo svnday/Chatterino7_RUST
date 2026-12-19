@@ -132,6 +132,9 @@ impl ChatWindow {
         let on_action = Self::dialog_on_action(dialog.split, cx);
         let mut assets = Assets {
             on_action: &on_action,
+            // Dialogs have no text selection.
+            on_layout: None,
+            selection: None,
             can_reply: false,
             images: &mut self.images,
             badges: &self.session.emotes.badges,

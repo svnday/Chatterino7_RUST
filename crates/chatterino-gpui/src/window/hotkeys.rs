@@ -75,6 +75,11 @@ impl ChatWindow {
             cx.stop_propagation();
             return;
         }
+        // The login dialog and the account list keep the keys for
+        // themselves.
+        if self.login.is_some() || self.account_popup {
+            return;
+        }
         // The message menu is open: Escape closes it, other keys wait.
         if self.menu.is_some() {
             if keystroke.key == "escape" {

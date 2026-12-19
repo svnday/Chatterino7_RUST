@@ -7,9 +7,11 @@ mod dialogs;
 mod emote_picker;
 mod header;
 mod hotkeys;
+mod login;
 mod manage;
 mod pinned;
 mod search;
+mod selection;
 mod split_menu;
 mod streamlink;
 mod typing;
@@ -24,9 +26,7 @@ use chatterino_core::layout::{Rect, Split, SplitId};
 use chatterino_core::message_view::MessageIndex;
 use chatterino_core::paths::Paths;
 use chatterino_core::theme::{self, Theme, available_themes};
-use chatterino_core::{
-    AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, Message, WHISPERS_CHANNEL,
-};
+use chatterino_core::{AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, WHISPERS_CHANNEL};
 use chatterino_session::commands::{self, CommandHost, Commands};
 use chatterino_session::{Legacy, Session, TokenNotice, streamer_mode};
 use chatterino_settings::enums::Renderer;
@@ -40,7 +40,7 @@ use tokio::runtime::Handle;
 use self::manage::PromptKind;
 use crate::images::Images;
 use crate::input::{Cancelled, ChatInput, InputColors, InputEvent, Submit};
-use crate::message::{Assets, OnAction, Style, message_row, theme_color};
+use crate::message::{Assets, OnAction, OnLayout, Style, message_row, theme_color};
 
 const TAB_BAR_HEIGHT: f32 = 28.0;
 const HEADER_HEIGHT: f32 = 26.0;
@@ -139,13 +139,25 @@ pub struct ChatWindow {
     splits: HashMap<SplitId, SplitView>,
     /// The settings generation (and streamer mode) last applied.
     applied: Option<u64>,
-    /// Shown in every channel once: logging in again needs egui.
+    /// The login dialog was opened for a token that stopped working.
     login_warned: bool,
+    /// The open "Add new account" dialog.
+    login: Option<login::Login>,
+    /// The account switcher under the account button is open.
+    account_popup: bool,
+    /// When a click outside last closed the account switcher.
+    account_popup_closed: Option<std::time::Instant>,
+    /// `/accounts/current` as last followed.
+    current_username: String,
     images: Images,
     /// Each split's input, and what listens for its Enter.
     inputs: HashMap<SplitId, typing::SplitInput>,
     /// The open right-click menu.
     menu: Option<chat::Menu>,
+    /// The chat text selected with the mouse, and where the rows on
+    /// screen have their items.
+    selection: Option<selection::Selection>,
+    layouts: selection::Layouts,
     /// The open emote picker.
     picker: Option<emote_picker::Picker>,
     /// The shown tab changed: its first split's input takes the keys.
@@ -201,6 +213,16 @@ impl ChatWindow {
             Paths::new(None).ok().map(|p| p.misc),
         );
         let uploads = uploads::Uploads::new(runtime.clone(), http.clone(), repaint.clone());
+        chatterino_session::link_info::init(runtime.clone(), http.clone(), repaint.clone());
+        // Link previews load their thumbnails only while they show.
+        let this = cx.weak_entity();
+        crate::message::set_thumbnails(std::rc::Rc::new(move |url, cx| {
+            let this = this.upgrade()?;
+            this.update(cx, |this, _| match this.images.get(url) {
+                crate::images::Lookup::Ready(loaded) => Some(loaded),
+                crate::images::Lookup::Loading | crate::images::Lookup::Failed => None,
+            })
+        }));
         let session = Session::new(runtime, repaint, http, extra_channels, &Legacy::default());
         // Background work asks to draw through `repaint`; catch up here,
         // on the UI thread.
@@ -229,10 +251,16 @@ impl ChatWindow {
             splits: HashMap::new(),
             applied: None,
             login_warned: false,
+            login: None,
+            account_popup: false,
+            account_popup_closed: None,
+            current_username: String::new(),
             images,
             inputs: HashMap::new(),
             menu: None,
             picker: None,
+            selection: None,
+            layouts: selection::Layouts::default(),
             focus_input: true,
             prompt: None,
             focus_split: None,
@@ -251,6 +279,8 @@ impl ChatWindow {
             card_loader: None,
             _wakes: wakes,
         };
+        window.current_username =
+            chatterino_session::accounts::current_username(&window.session.settings);
         window.session.sync_channels(std::iter::empty());
         window.tick(cx);
         window
@@ -269,12 +299,10 @@ impl ChatWindow {
         self.session.apply_frame_settings();
         let auth_failed = self.session.pump().auth_failed;
         let expired = self.session.check_token() == Some(TokenNotice::Expired);
-        if (auth_failed || expired) && !std::mem::replace(&mut self.login_warned, true) {
-            let text = "Your saved login no longer works. Switch to egui to log in again.";
-            for channel in &mut self.session.state.channels {
-                channel.push(Message::system(text));
-            }
+        if auth_failed || expired {
+            self.login_failed(expired, cx);
         }
+        self.follow_current_account();
         self.session.emotes.poll(&mut self.session.state);
         self.emote_picker_tick(cx);
         // A loaded image can be another size than the space kept for it.
@@ -325,6 +353,9 @@ impl ChatWindow {
         self.style.header_timestamps = s.get(&keys::SHOW_HEADER_TIMESTAMPS);
         self.style.badges = chatterino_session::BadgeOptions::from_settings(s);
         self.style.reply_context = !s.get(&keys::HIDE_REPLY_CONTEXT);
+        chatterino_session::link_info::set_options(
+            chatterino_session::link_info::TooltipOptions::from_settings(s),
+        );
         self.style.name_right_click = crate::message::NameRightClick {
             plain: s.get(&keys::USERNAME_RIGHT_CLICK_BEHAVIOR),
             modified: s.get(&keys::USERNAME_RIGHT_CLICK_MODIFIER_BEHAVIOR),
@@ -398,6 +429,10 @@ impl ChatWindow {
                 // Escape closes the menu and ends an inline reply.
                 let cancelled = cx.subscribe(&input, move |this, _, _: &Cancelled, cx| {
                     this.menu = None;
+                    // Escape closes the completion list first.
+                    if this.close_popup(id, cx) {
+                        return;
+                    }
                     // Escape closes the emote picker before it ends a reply.
                     if this.picker.as_ref().is_some_and(|p| p.split == id) {
                         this.close_emote_picker(cx);
@@ -493,13 +528,17 @@ impl ChatWindow {
         channel: &str,
         index: usize,
         on_action: &OnAction,
+        on_layout: &OnLayout,
     ) -> AnyElement {
         let message = self.splits.get(&split).and_then(|view| {
             let channel = self.session.state.channel(channel)?;
             Some((view.index.seq(index), view.index.message(channel, index)?))
         });
+        let selection = self.selected_items(split, index);
         let mut assets = Assets {
             on_action,
+            on_layout: Some(on_layout),
+            selection,
             can_reply: !channel.starts_with('/') || channel.starts_with("/multi:"),
             images: &mut self.images,
             badges: &self.session.emotes.badges,
@@ -634,6 +673,7 @@ impl ChatWindow {
                     .text_color(theme_color(self.theme.messages.text_colors.system))
                     .child(SharedString::from(status)),
             )
+            .child(self.account_button(cx))
             .child(
                 div()
                     .id("switch-to-egui")
@@ -659,21 +699,49 @@ impl ChatWindow {
                 let this = cx.weak_entity();
                 let id = split.id;
                 let on_action = Self::on_action(id, cx);
+                let on_layout = self.on_layout(id);
                 // Two splits can show one channel: the id keeps their
                 // rows' clicks and tooltips apart.
-                div().id(("chat", id)).flex_1().overflow_hidden().child(
-                    list(view.list.clone(), move |index, _, cx| {
-                        this.upgrade().map_or_else(
-                            || div().into_any_element(),
-                            |this| {
-                                this.update(cx, |this, _| {
-                                    this.message_element(id, &channel, index, &on_action)
-                                })
-                            },
-                        )
-                    })
-                    .size_full(),
-                )
+                div()
+                    .id(("chat", id))
+                    .flex_1()
+                    .overflow_hidden()
+                    // Dragging selects text.
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            this.selection_start(id, event.position, cx);
+                        }),
+                    )
+                    .on_mouse_move(
+                        cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                            let held = event.pressed_button == Some(gpui::MouseButton::Left);
+                            this.selection_drag(id, event.position, held, cx);
+                        }),
+                    )
+                    .on_mouse_up(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.selection_end(cx)),
+                    )
+                    .on_mouse_up_out(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.selection_end(cx)),
+                    )
+                    .child(
+                        list(view.list.clone(), move |index, _, cx| {
+                            this.upgrade().map_or_else(
+                                || div().into_any_element(),
+                                |this| {
+                                    this.update(cx, |this, _| {
+                                        this.message_element(
+                                            id, &channel, index, &on_action, &on_layout,
+                                        )
+                                    })
+                                },
+                            )
+                        })
+                        .size_full(),
+                    )
             }
             _ => div().id("no-chat").flex_1(),
         };
@@ -723,7 +791,8 @@ impl ChatWindow {
             .min_h_0()
             .w_full()
             .child(chat.size_full())
-            .children(picker);
+            .children(picker)
+            .children(self.completion_popup(split.id, rect.w - 8.0, cx));
         div()
             .absolute()
             .left(px(rect.x))
@@ -752,9 +821,14 @@ impl Render for ChatWindow {
         self.window_handle = Some(window.window_handle());
         self.track_focused_split(window, cx);
         self.focus_emote_picker(window, cx);
+        self.forget_layouts();
+        self.prepare_popups(window, cx);
+        self.resolve_selection();
         if std::mem::take(&mut self.focus_prompt) {
             self.focus_prompt(window, cx);
             self.focus_input = false;
+        } else if self.focus_login(window, cx) {
+            // The login dialog keeps the keys.
         } else if std::mem::take(&mut self.focus_input) && self.prompt.is_none() {
             self.focus_first_input(window, cx);
         }
@@ -800,6 +874,8 @@ impl Render for ChatWindow {
         }
         div()
             .size_full()
+            // Tooltips that show their image only with Shift follow the key.
+            .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
             .flex()
             .flex_col()
             .bg(theme_color(self.theme.splits.background))
@@ -816,6 +892,8 @@ impl Render for ChatWindow {
             .children(self.update_overlay(cx))
             .children(self.upload_prompt_overlay(cx))
             .children(self.menu_overlay(window, cx))
+            .children(self.account_popup_overlay(cx))
+            .children(self.login_overlay(cx))
     }
 }
 
