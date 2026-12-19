@@ -38,7 +38,7 @@ pub struct NotebookUi {
     /// "Hide all tabs" (`showTabs_`), until the app restarts.
     tabs_hidden: bool,
     /// The update button's popup is open (`UpdateDialog`).
-    update_popup: bool,
+    pub(super) update_popup: bool,
     /// The "You've just hidden your tabs." message is open.
     hidden_info: bool,
 }
@@ -374,8 +374,9 @@ impl ChatterinoApp {
             })
             .collect();
         // The notebook's own buttons: settings, then the account. Only the
-        // main window has them (`Window::addCustomTitlebarButtons`).
-        let main = self.window().main;
+        // main window has them, and only without the custom frame, whose
+        // title bar has them instead (`Window::addCustomTitlebarButtons`).
+        let main = self.window().main && !super::custom_frame();
         let show_settings = main && !self.session.settings.get(&keys::HIDE_PREFERENCES_BUTTON);
         let show_user = main && !self.session.settings.get(&keys::HIDE_USER_BUTTON);
         let mut buttons = Vec::new();

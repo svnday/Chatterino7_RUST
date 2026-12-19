@@ -4,6 +4,9 @@ mod overlay;
 mod pinned_banner;
 mod room_modes;
 mod split_menu;
+mod title_bar;
+
+pub use title_bar::custom_frame;
 mod windows;
 
 use std::collections::{HashMap, HashSet};
@@ -3202,6 +3205,7 @@ impl eframe::App for ChatterinoApp {
         self.update_drag_pointer(&ctx);
         self.update_tab_highlights();
         self.active_window = self.session.layout.main_index().unwrap_or(0);
+        self.title_bar_panel(ui, true);
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.notebook_ui(ui));
