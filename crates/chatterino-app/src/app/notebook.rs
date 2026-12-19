@@ -27,6 +27,8 @@ pub struct NotebookUi {
     confirm: Option<Confirm>,
     /// The tab or group being dragged to a new place, and its size.
     dragging: Option<(Dragged, egui::Vec2)>,
+    /// Stops a drag from bouncing when a move rewraps the tab rows.
+    drag_guard: tab_groups::DragGuard<u64>,
     /// The tab groups shown open in the strip, until the app restarts.
     expanded: std::collections::HashSet<String>,
     /// The tab whose X the last press was on (`mouseDownX_`).
@@ -569,9 +571,19 @@ impl ChatterinoApp {
             ui.painter()
                 .rect_filled(to_egui(*line), 0.0, rgba(self.theme.tabs.divider_line));
         }
+        // A move can rewrap the rows and put the same tab under the
+        // pointer again: only the first frame over a tab moves anything.
+        let hovered = events.iter().find_map(|e| match e {
+            Event::DragOver(_, target) => tabs.get(*target).map(|t| t.uid),
+            _ => None,
+        });
+        if self.notebook.drag_guard.hover(hovered).is_none() {
+            events.retain(|e| !matches!(e, Event::DragOver(..)));
+        }
         if !ui.input(|i| i.pointer.primary_down()) {
             self.notebook.dragging = None;
             self.notebook.pressed_x = None;
+            self.notebook.drag_guard = Default::default();
         }
 
         // Notebook::scrollTabs: one tab per wheel notch.

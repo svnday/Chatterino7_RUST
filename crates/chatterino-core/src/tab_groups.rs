@@ -105,6 +105,38 @@ pub fn drag_over(tabs: &mut Vec<Tab>, drag: &Drag, target: usize) -> bool {
     true
 }
 
+/// Keeps a drag from swapping back and forth while the pointer rests on
+/// one tab. When the tabs wrap onto several rows, a move can reflow the
+/// strip so the pointer is over the same tab again with the dragged tab on
+/// its other side; reordering again would send it straight back, every
+/// frame. So after a move over a tab, that tab is ignored until the pointer
+/// leaves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DragGuard<T> {
+    blocked: Option<T>,
+}
+
+impl<T> Default for DragGuard<T> {
+    fn default() -> Self {
+        Self { blocked: None }
+    }
+}
+
+impl<T: PartialEq + Clone> DragGuard<T> {
+    /// Takes the tab under the pointer this frame (`None` over no tab) and
+    /// returns it when the dragged item should move over it.
+    pub fn hover(&mut self, hovered: Option<T>) -> Option<T> {
+        if self.blocked != hovered {
+            self.blocked = None;
+        }
+        if self.blocked.is_some() {
+            return None;
+        }
+        self.blocked = hovered.clone();
+        hovered
+    }
+}
+
 /// The strip's items for the shown tabs (`shown[i]` for tab `i`) with
 /// their `groups`.
 pub fn strip_items(groups: &[Option<&str>], shown: &[bool]) -> Vec<StripItem> {
@@ -348,5 +380,73 @@ mod tests {
         let mut t = tabs(&[None, None, None]);
         assert!(drag_over(&mut t, &Drag::Tab(0), 2));
         assert_eq!(titles(&t), ["1", "2", "0"]);
+    }
+
+    /// The recording's bug: in a wrapped strip, a tab dragged onto the
+    /// first tab of the next row moved after it, which let it fit back at
+    /// the end of the row above, under the same pointer, so it flipped
+    /// between the rows every frame.
+    #[test]
+    fn a_drag_that_reflows_the_rows_does_not_bounce() {
+        use crate::notebook_layout::{LayoutInput, TabLocation, layout};
+        // Row 1: tabs 0-2 and the narrow dragged tab d; the wide tab 4
+        // doesn't fit after them, even without d, so it starts row 2.
+        let widths = |t: &[Tab]| -> Vec<f32> {
+            t.iter()
+                .map(|t| match t.custom_title.as_deref() {
+                    Some("d") => 20.0,
+                    Some("4") => 90.0,
+                    _ => 40.0,
+                })
+                .collect()
+        };
+        let rects = |t: &[Tab]| {
+            let w = widths(t);
+            layout(&LayoutInput {
+                location: TabLocation::Top,
+                width: 200.0,
+                height: 400.0,
+                tab_widths: &w,
+                buttons: &[],
+                show_tabs: true,
+                grow_lines: false,
+            })
+            .tabs
+        };
+        let mut t = tabs(&[None; 6]);
+        t[3].custom_title = Some("d".into());
+        let start = rects(&t);
+        // The strip really wraps, and the first tab of row 2 is tab 4.
+        assert!(start[4].y > start[0].y);
+        let dragged = t[3].uid.0;
+        // Pointer on the left part of tab 4 (the first tab of row 2).
+        let (px, py) = (start[4].x + 5.0, start[4].y + 5.0);
+        let mut guard = DragGuard::default();
+        let mut orders = Vec::new();
+        for _ in 0..6 {
+            let r = rects(&t);
+            let from = t.iter().position(|x| x.uid.0 == dragged).unwrap();
+            let hovered = (0..t.len())
+                .find(|&i| r[i].contains(px, py))
+                .map(|i| t[i].uid.0);
+            if let Some(uid) = guard.hover(hovered) {
+                let target = t.iter().position(|x| x.uid.0 == uid).unwrap();
+                drag_over(&mut t, &Drag::Tab(from), target);
+            }
+            orders.push(titles(&t));
+        }
+        // It moved once, after the hovered tab, and then stayed there.
+        assert_eq!(orders[0], ["0", "1", "2", "4", "d", "5"]);
+        assert!(orders.iter().all(|o| *o == orders[0]), "{orders:?}");
+    }
+
+    #[test]
+    fn the_guard_lets_the_same_tab_through_after_leaving_it() {
+        let mut g = DragGuard::default();
+        assert_eq!(g.hover(Some(1)), Some(1));
+        assert_eq!(g.hover(Some(1)), None);
+        assert_eq!(g.hover(None), None);
+        assert_eq!(g.hover(Some(1)), Some(1));
+        assert_eq!(g.hover(Some(2)), Some(2));
     }
 }
