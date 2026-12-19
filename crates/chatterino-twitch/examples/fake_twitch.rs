@@ -205,15 +205,42 @@ async fn play(channel: String, nick: String, out: tokio::sync::mpsc::UnboundedSe
         "@room-id=1;slow=0;subs-only=0;emote-only=0 :tmi.twitch.tv ROOMSTATE #{channel}"
     ));
     for i in 0usize.. {
-        tokio::time::sleep(Duration::from_millis(700)).await;
+        let churn = std::env::var_os("FAKE_CHURN").is_some();
+        tokio::time::sleep(Duration::from_millis(if churn { 50 } else { 700 })).await;
         let (name, color, badges) = USERS[i % USERS.len()];
         let login = name.to_lowercase();
         let user_id = user_id(name);
-        let text = LINES[i % LINES.len()];
+        let glyphs;
+        let text = if std::env::var_os("FAKE_GLYPHS").is_some() {
+            // New characters all the time: CJK, Hangul and emoji.
+            let pick = |base: u32, span: u32, k: u32| {
+                char::from_u32(base + (i as u32 * 7 + k * 13) % span).unwrap_or('?')
+            };
+            glyphs = (0..6)
+                .map(|k| match k % 3 {
+                    0 => pick(0x4E00, 20000, k),
+                    1 => pick(0xAC00, 11000, k),
+                    _ => pick(0x1F300, 700, k),
+                })
+                .collect::<String>();
+            glyphs.as_str()
+        } else {
+            LINES[i % LINES.len()]
+        };
         let emotes = match text {
             "Kappa Keepo" => "25:0-4/1902:6-10",
             "Kappa123 is not an emote but Kappa is" => "25:0-4,29-33",
             _ => "",
+        };
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(900_000);
+        let churned;
+        let emotes = if churn && emotes.is_empty() {
+            let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let end = text.find(' ').unwrap_or(text.len()).saturating_sub(1);
+            churned = format!("{id}:0-{end}");
+            churned.as_str()
+        } else {
+            emotes
         };
         let ok = match i % 13 {
             // Highlights: a mention, a first message, an announcement and
@@ -542,7 +569,9 @@ mod mirror {
         } else {
             1
         };
-        let (w, h) = if path.contains("/badges/") {
+        let (w, h) = if std::env::var_os("FAKE_CHURN").is_some() && path.contains("/9") {
+            (256, 256)
+        } else if path.contains("/badges/") {
             (18, 18)
         } else if path.contains("/wide/") {
             (84, 28)
