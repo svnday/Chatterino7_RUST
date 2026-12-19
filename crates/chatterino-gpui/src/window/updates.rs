@@ -53,7 +53,7 @@ static STREAMER_LIGHT: LazyLock<Arc<Image>> = LazyLock::new(|| {
 
 impl ChatWindow {
     /// Checks for updates on start, when the beta setting changes and
-    /// every few hours; closes the app once the updater runs.
+    /// every hour; closes the app once the updater runs.
     pub(super) fn updater_tick(&mut self, cx: &mut Context<Self>) {
         updates::tick(self.session.settings.get(&keys::BETA_UPDATES));
         if updates::take_quit() {

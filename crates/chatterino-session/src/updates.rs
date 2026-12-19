@@ -11,8 +11,8 @@
 //! Builds are compared by commit time, so a newer build on either channel
 //! is an update and an older one never is (7TV's "don't treat downgrades as
 //! updates"). Like C++, the app checks on start and when the beta setting
-//! changes; it also checks again every few hours, since people leave it
-//! open for days. An update shows the update button in the tab bar; its
+//! changes; it also checks again every hour, since people leave it open
+//! for days and beta builds come out several times a day. An update shows the update button in the tab bar; its
 //! popup downloads the installer (or the portable zip) into `Misc`, hands
 //! it to a small PowerShell script that waits for the app to exit, installs
 //! it and starts the app again.
@@ -31,8 +31,9 @@ const STABLE_INFO_URL: &str =
     "https://github.com/svnday/rusterino/releases/latest/download/update.json";
 const BETA_INFO_URL: &str =
     "https://github.com/svnday/rusterino/releases/download/nightly/update.json";
-/// How often to look again while the app stays open.
-const RECHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// How often to look again while the app stays open. One small JSON file
+/// from GitHub's CDN, so hourly costs nothing.
+const RECHECK_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// `Updates::Status`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -235,7 +236,7 @@ fn set_status(u: &Updater, status: Status) {
 }
 
 /// Called every frame: checks on start, when the beta setting changes and
-/// every few hours.
+/// every hour.
 pub fn tick(beta: bool) {
     let Some(u) = updater() else { return };
     let due = {

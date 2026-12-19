@@ -3232,7 +3232,7 @@ impl eframe::App for ChatterinoApp {
         }
         self.check_token();
         // `Updates::checkForUpdates`: on start, when the beta setting
-        // changes, and every few hours.
+        // changes, and every hour.
         crate::updates::tick(self.session.settings.get(&keys::BETA_UPDATES));
         if crate::updates::take_quit() {
             // The updater waits for the app to exit before installing.
