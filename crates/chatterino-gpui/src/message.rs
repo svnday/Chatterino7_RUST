@@ -128,6 +128,9 @@ pub enum ChatAction {
     /// Right click: the context menu for message `seq`, and the link
     /// under the pointer if there is one.
     Menu { seq: u64, link: Option<String> },
+    /// `Link::JumpToMessage`: scroll to the message with this id in the
+    /// split's channel.
+    GoToMessage { message_id: String },
 }
 
 /// What a right click on a name does: `usernameRightClickBehavior`, or
@@ -1066,9 +1069,18 @@ impl Row<'_, '_> {
                         ChatAction::OpenLink(url.clone()),
                     );
                 }
-                // `Link::JumpToMessage`: regular text here; jumping to
-                // the message is egui-only so far.
-                WordAction::JumpToMessage(_) => self.text(&button.text, style.text),
+                // `Link::JumpToMessage`: regular text that scrolls to the
+                // message.
+                WordAction::JumpToMessage(id) => {
+                    self.link(
+                        &button.text,
+                        style.text,
+                        false,
+                        ChatAction::GoToMessage {
+                            message_id: id.clone(),
+                        },
+                    );
+                }
             },
             Word::LineBreak => self.line_break(),
             // Only shown where several channels meet, such as /mentions.

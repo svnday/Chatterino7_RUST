@@ -210,6 +210,11 @@ impl ChatWindow {
                 cx.notify();
             }
             ChatAction::JumpToChannel(name) => self.jump_to_channel(&name, cx),
+            ChatAction::GoToMessage { message_id } => {
+                if let Some(channel) = self.split_channel_name(split) {
+                    self.go_to_message(split, &channel, &message_id, cx);
+                }
+            }
             ChatAction::Mention(user) => {
                 if let Some(entry) = self.inputs.get(&split) {
                     entry.input.update(cx, |input, cx| {
