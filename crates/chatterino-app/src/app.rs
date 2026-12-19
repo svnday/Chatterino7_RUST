@@ -3271,6 +3271,16 @@ impl eframe::App for ChatterinoApp {
             self.login.error =
                 Some("Your saved login no longer works. Please log in again.".to_owned());
         }
+        // Views offer "Moderate" where we have mod rights.
+        crate::chat_view::set_mod_channels(
+            self.session
+                .state
+                .channels
+                .iter()
+                .filter(|c| !c.is_special() && self.has_mod_rights(c))
+                .map(|c| c.name.to_ascii_lowercase())
+                .collect(),
+        );
         self.trigger_highlights();
         self.send_live_notifications();
         // GIFTimer: animations stop with `animateEmotes` off, and with
