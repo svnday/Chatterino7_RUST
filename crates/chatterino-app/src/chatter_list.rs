@@ -4,18 +4,14 @@
 //! Ported from `widgets/ChatterListWidget.cpp` and `Split::openChatterList`;
 //! what the list says is in `chatterino_core::chatter_list`.
 
-use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use chatterino_core::chatter_list::{self, Row};
 use chatterino_helix::Helix;
+pub use chatterino_session::chatter_list::Request;
+use chatterino_session::chatter_list::load;
 use eframe::egui;
 use tokio::runtime::Handle;
-
-/// `getChatters(.., 50000, ..)`.
-const MAX_CHATTERS: usize = 50_000;
-/// `getModerators(.., 1000, ..)`.
-const MAX_MODERATORS: usize = 1000;
 
 struct Popup {
     id: u64,
@@ -55,18 +51,6 @@ impl Default for ChatterListPopups {
     }
 }
 
-/// Who is asking, and what they may see.
-pub struct Request {
-    /// The channel's login.
-    pub channel: String,
-    pub room_id: String,
-    /// Our own user ID, the moderator asking for chatters.
-    pub my_user_id: String,
-    pub is_broadcaster: bool,
-    pub has_mod_rights: bool,
-    pub split: u64,
-}
-
 impl ChatterListPopups {
     /// `Split::openChatterList`.
     pub fn open(&mut self, runtime: &Handle, helix: &Helix, ctx: &egui::Context, req: Request) {
@@ -81,7 +65,7 @@ impl ChatterListPopups {
             focus: true,
             open: true,
         };
-        if req.is_broadcaster || req.has_mod_rights {
+        if req.may_list() {
             let (helix, tx, ctx) = (helix.clone(), self.tx.clone(), ctx.clone());
             runtime.spawn(async move {
                 let rows = load(&helix, &req).await;
@@ -170,42 +154,4 @@ fn open_user(popup: &Popup, user: &str) -> OpenUser {
         channel: popup.channel.clone(),
         user: user.to_owned(),
     }
-}
-
-/// The calls of `ChatterListWidget`'s constructor: the broadcaster asks for
-/// moderators and VIPs first, moderators only for chatters.
-async fn load(helix: &Helix, req: &Request) -> Vec<Row> {
-    let (mut mods, mut vips) = (HashSet::new(), HashSet::new());
-    if req.is_broadcaster {
-        match helix.get_moderators(&req.room_id, MAX_MODERATORS).await {
-            Ok(list) => mods.extend(list.into_iter().map(|m| login(&m.user_login, &m.user_name))),
-            Err(err) => return vec![Row::Text(chatter_list::mods_error(err.kind, &err.message))],
-        }
-        match helix.get_channel_vips(&req.room_id).await {
-            Ok(list) => vips.extend(list.into_iter().map(|v| login(&v.user_login, &v.user_name))),
-            Err(err) => return vec![Row::Text(chatter_list::vips_error(err.kind, &err.message))],
-        }
-    }
-    match helix
-        .get_chatters(&req.room_id, &req.my_user_id, MAX_CHATTERS)
-        .await
-    {
-        Ok(chatters) => chatter_list::build_rows(
-            &req.channel,
-            chatters.chatters,
-            &mods,
-            &vips,
-            req.is_broadcaster,
-        ),
-        Err(err) => vec![Row::Text(chatter_list::chatters_error(
-            err.kind,
-            &err.message,
-        ))],
-    }
-}
-
-/// The lowercase login of a moderator or VIP (`userName.toLower()` in the
-/// C++, which is the display name; the login is what chatters are named by).
-fn login(login: &str, name: &str) -> String {
-    if login.is_empty() { name } else { login }.to_lowercase()
 }

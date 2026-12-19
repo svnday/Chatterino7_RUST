@@ -132,7 +132,7 @@ impl ChatWindow {
         items
     }
 
-    fn chat_action(
+    pub(super) fn chat_action(
         &mut self,
         split: SplitId,
         action: ChatAction,
@@ -166,8 +166,12 @@ impl ChatWindow {
             ChatAction::Reply { message_id } => {
                 self.set_input_reply(split, &message_id, window, cx);
             }
-            // The user card and the reply thread popup aren't ported.
-            ChatAction::UserCard { .. } | ChatAction::ViewThread { .. } => {}
+            ChatAction::UserCard { login } => {
+                let channel = self.split_channel_name(split).unwrap_or_default();
+                self.open_user_card(split, &login, &channel, cx);
+            }
+            // The reply thread popup isn't ported.
+            ChatAction::ViewThread { .. } => {}
             ChatAction::Menu { seq, link } => {
                 let mut items = Vec::new();
                 if let Some(link) = link {
