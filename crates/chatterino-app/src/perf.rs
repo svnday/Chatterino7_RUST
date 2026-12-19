@@ -60,6 +60,36 @@ pub struct Snapshot {
     pub channels: usize,
     pub messages: usize,
     pub focused: bool,
+    /// The process's memory in bytes: what is in RAM (Task Manager's
+    /// working set) and what it has committed (private bytes on Windows,
+    /// virtual size elsewhere).
+    pub process: Option<(usize, usize)>,
+    /// Every texture egui holds (ours, the font atlas, icons) and their
+    /// bytes.
+    pub egui_textures: usize,
+    pub egui_texture_bytes: usize,
+    /// The font atlas, which grows with each new glyph drawn.
+    pub font_atlas: [usize; 2],
+}
+
+/// [`Snapshot::process`] for this process.
+pub fn process_memory() -> Option<(usize, usize)> {
+    memory_stats::memory_stats().map(|m| (m.physical_mem, m.virtual_mem))
+}
+
+/// The egui half of a [`Snapshot`]: texture count, bytes and the atlas.
+pub fn egui_textures(ctx: &egui::Context) -> (usize, usize, [usize; 2]) {
+    let manager = ctx.tex_manager();
+    let manager = manager.read();
+    let mut bytes = 0;
+    let mut atlas = [0, 0];
+    for (id, meta) in manager.allocated() {
+        bytes += meta.bytes_used();
+        if *id == egui::TextureId::default() {
+            atlas = meta.resolution;
+        }
+    }
+    (manager.num_allocated(), bytes, atlas)
 }
 
 /// "# Rusterino 0.1.1 (commit abc1234) built with rustc 1.x".
@@ -231,15 +261,17 @@ fn format_line(elapsed: Duration, counts: &Counts, snap: &Snapshot) -> String {
             format!("{name}:{ms:.2}")
         })
         .collect();
+    let mb = |bytes: usize| bytes as f64 / (1024.0 * 1024.0);
+    let (ram_mb, committed_mb) = snap.process.map_or((0.0, 0.0), |(ram, c)| (mb(ram), mb(c)));
     let i = &snap.images;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     format!(
-        "t={now} fps={:.1} logic_only/s={:.1} draw_ms avg={avg_ms:.2} max={:.2} events/s={:.1} \
+        "t={now} ram_mb={ram_mb:.1} committed_mb={committed_mb:.1} fps={:.1} logic_only/s={:.1} draw_ms avg={avg_ms:.2} max={:.2} events/s={:.1} \
          focused={} channels={} messages={} images ready={} loading={} failed={} animated={} \
-         textures={} texture_mb={:.1} downloaded={} downloaded_mb={:.2} causes=[{}] \
-         parts_ms=[{}]",
+         textures={} texture_mb={:.1} downloaded={} downloaded_mb={:.2} egui_textures={} egui_texture_mb={:.1} \
+         font_atlas={}x{} causes=[{}] parts_ms=[{}]",
         f64::from(counts.frames) / secs,
         f64::from(counts.logic.saturating_sub(counts.frames)) / secs,
         counts.slowest.as_secs_f64() * 1000.0,
@@ -255,6 +287,10 @@ fn format_line(elapsed: Duration, counts: &Counts, snap: &Snapshot) -> String {
         i.texture_bytes as f64 / (1024.0 * 1024.0),
         i.downloads,
         i.downloaded_bytes as f64 / (1024.0 * 1024.0),
+        snap.egui_textures,
+        mb(snap.egui_texture_bytes),
+        snap.font_atlas[0],
+        snap.font_atlas[1],
         causes.join(" "),
         parts.join(" "),
     )
@@ -316,9 +352,18 @@ mod tests {
             channels: 4,
             messages: 1000,
             focused: true,
+            process: Some((200 * 1024 * 1024, 250 * 1024 * 1024)),
+            egui_textures: 12,
+            egui_texture_bytes: 5 * 1024 * 1024,
+            font_atlas: [2048, 1024],
         };
         let line = format_line(Duration::from_secs(5), &counts, &snap);
         assert!(line.contains("fps=10.0"), "{line}");
+        assert!(line.contains("ram_mb=200.0 committed_mb=250.0"), "{line}");
+        assert!(
+            line.contains("egui_textures=12 egui_texture_mb=5.0 font_atlas=2048x1024"),
+            "{line}"
+        );
         assert!(line.contains("events/s=20.0"), "{line}");
         assert!(line.contains("draw_ms avg=2.00 max=7.00"), "{line}");
         assert!(line.contains("textures=9 texture_mb=3.0"), "{line}");

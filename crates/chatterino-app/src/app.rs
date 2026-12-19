@@ -3579,7 +3579,12 @@ impl ChatterinoApp {
     /// What the performance log says about the app's state.
     fn perf_snapshot(&self) -> crate::perf::Snapshot {
         let channels = &self.session.state.channels;
+        let (egui_textures, egui_texture_bytes, font_atlas) = crate::perf::egui_textures(&self.ctx);
         crate::perf::Snapshot {
+            process: crate::perf::process_memory(),
+            egui_textures,
+            egui_texture_bytes,
+            font_atlas,
             images: self.images.stats(),
             channels: channels.len(),
             messages: channels.iter().map(|c| c.messages.len()).sum(),
