@@ -395,6 +395,9 @@ impl ChatWindow {
         self.style.subscription_header = s.get(&keys::SHOW_SUBSCRIPTION_HEADER);
         self.style.watch_streak_header = s.get(&keys::SHOW_WATCH_STREAK_HEADER);
         self.style.header_timestamps = s.get(&keys::SHOW_HEADER_TIMESTAMPS);
+        self.style.timestamps = s.get(&keys::SHOW_TIMESTAMPS);
+        self.style.hide_timestamps_when_live = s.get(&keys::HIDE_MESSAGE_TIMESTAMPS_WHEN_LIVE);
+        self.style.timestamp_format = s.get(&keys::TIMESTAMP_FORMAT).into();
         self.style.badges = chatterino_session::BadgeOptions::from_settings(s);
         self.style.reply_context = !s.get(&keys::HIDE_REPLY_CONTEXT);
         chatterino_session::link_info::set_options(
@@ -571,10 +574,13 @@ impl ChatWindow {
         });
         let selection = self.selected_items(split, index);
         let moderation = self.split_moderation(split);
+        let live = self.channel_live(channel);
         let style = match &self.moderation_style {
             Some(style) if moderation => style,
             _ => &self.style,
-        };
+        }
+        .for_channel(live);
+        let style = &*style;
         let mut assets = Assets {
             on_action,
             on_layout: Some(on_layout),

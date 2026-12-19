@@ -86,6 +86,14 @@ impl ChatWindow {
         })
     }
 
+    /// Whether `channel` is live, for `hideMessageTimestampsWhenLive`.
+    pub(super) fn channel_live(&self, channel: &str) -> bool {
+        self.session
+            .state
+            .channel(channel)
+            .is_some_and(|c| c.live.status.live)
+    }
+
     /// Whether `split` is in moderation mode (`Split::moderationMode`).
     pub(super) fn split_moderation(&self, split: SplitId) -> bool {
         self.session

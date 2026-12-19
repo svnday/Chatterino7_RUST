@@ -9,6 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+chrono.workspace = true
 chatterino-core.workspace = true
 chatterino-providers.workspace = true
 chatterino-session.workspace = true
