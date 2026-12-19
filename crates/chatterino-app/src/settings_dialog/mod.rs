@@ -31,53 +31,8 @@ use eframe::egui;
 
 use view::{Action, Item, PageContext, PageView};
 
-/// `SettingsTabId` plus the tabs that have no id in C++.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tab {
-    General,
-    Accounts,
-    Nicknames,
-    Commands,
-    Highlights,
-    Ignores,
-    Filters,
-    Hotkeys,
-    Moderation,
-    LiveNotifications,
-    ExternalTools,
-    Plugins,
-    About,
-}
-
-/// `SettingsDialogPreference`: which page to open on. The other
-/// variants are used once the pages that open them (user popup, streamer
-/// mode toggle, account switcher) are ported.
-#[allow(dead_code)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Preference {
-    #[default]
-    None,
-    StreamerMode,
-    Accounts,
-    ModerationActions,
-    Highlights,
-    About,
-}
-
-struct TabEntry {
-    tab: Tab,
-    name: &'static str,
-    icon: egui::ImageSource<'static>,
-    /// Space above the tab (`addSpacing(16)`), or pinned to the bottom.
-    gap: Gap,
-}
-
-#[derive(PartialEq, Eq)]
-enum Gap {
-    None,
-    Section,
-    Bottom,
-}
+use chatterino_session::settings_pages::tabs::{Gap, TABS, TabEntry};
+pub use chatterino_session::settings_pages::tabs::{Preference, Tab};
 
 macro_rules! icon {
     ($name:literal) => {
@@ -85,65 +40,26 @@ macro_rules! icon {
     };
 }
 
+/// A tab's icon, by its file name in `resources/settings/`.
+fn icon(file: &str) -> egui::ImageSource<'static> {
+    match file {
+        "accounts.svg" => icon!("accounts.svg"),
+        "commands.svg" => icon!("commands.svg"),
+        "notifications.svg" => icon!("notifications.svg"),
+        "ignore.svg" => icon!("ignore.svg"),
+        "filters.svg" => icon!("filters.svg"),
+        "keybinds.svg" => icon!("keybinds.svg"),
+        "moderation.svg" => icon!("moderation.svg"),
+        "notification2.svg" => icon!("notification2.svg"),
+        "externaltools.svg" => icon!("externaltools.svg"),
+        "plugins.svg" => icon!("plugins.svg"),
+        _ => icon!("about.svg"),
+    }
+}
+
 /// `SettingsDialog::addTabs`, in the same order and sections.
 fn tabs() -> Vec<TabEntry> {
-    let t = |tab, name, icon, gap| TabEntry {
-        tab,
-        name,
-        icon,
-        gap,
-    };
-    let mut tabs = vec![
-        t(Tab::General, "General", icon!("about.svg"), Gap::None),
-        t(
-            Tab::Accounts,
-            "Accounts",
-            icon!("accounts.svg"),
-            Gap::Section,
-        ),
-        t(
-            Tab::Nicknames,
-            "Nicknames",
-            icon!("accounts.svg"),
-            Gap::None,
-        ),
-        t(
-            Tab::Commands,
-            "Commands",
-            icon!("commands.svg"),
-            Gap::Section,
-        ),
-        t(
-            Tab::Highlights,
-            "Highlights",
-            icon!("notifications.svg"),
-            Gap::None,
-        ),
-        t(Tab::Ignores, "Ignores", icon!("ignore.svg"), Gap::None),
-        t(Tab::Filters, "Filters", icon!("filters.svg"), Gap::None),
-        t(Tab::Hotkeys, "Hotkeys", icon!("keybinds.svg"), Gap::Section),
-        t(
-            Tab::Moderation,
-            "Moderation",
-            icon!("moderation.svg"),
-            Gap::None,
-        ),
-        t(
-            Tab::LiveNotifications,
-            "Live Notifications",
-            icon!("notification2.svg"),
-            Gap::None,
-        ),
-        t(
-            Tab::ExternalTools,
-            "External tools",
-            icon!("externaltools.svg"),
-            Gap::None,
-        ),
-        t(Tab::Plugins, "Plugins", icon!("plugins.svg"), Gap::None),
-    ];
-    tabs.push(t(Tab::About, "About", icon!("about.svg"), Gap::Bottom));
-    tabs
+    TABS.to_vec()
 }
 
 /// What happened when the dialog closed this frame.
@@ -797,7 +713,7 @@ fn tab_button(ui: &mut egui::Ui, entry: &TabEntry, selected: bool) -> bool {
         rect.min + egui::vec2(pad, pad),
         egui::vec2(icon_size, icon_size),
     );
-    egui::Image::new(entry.icon.clone()).paint_at(ui, icon_rect);
+    egui::Image::new(icon(entry.icon)).paint_at(ui, icon_rect);
     let color = if selected {
         view::TITLE_COLOR
     } else {

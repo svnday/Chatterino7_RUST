@@ -11,16 +11,7 @@ use chatterino_helix::Helix;
 use chatterino_settings::enums::ToastReaction;
 use tokio::runtime::Handle;
 
-/// `Toasts::findStringFromReaction` (texts from `CommonTexts.hpp`).
-pub fn reaction_text(reaction: ToastReaction) -> &'static str {
-    match reaction {
-        ToastReaction::OpenInBrowser => "Open stream in browser",
-        ToastReaction::OpenInPlayer => "Open player in browser",
-        ToastReaction::OpenInStreamlink => "Open in streamlink",
-        ToastReaction::DontOpen => "Don't open",
-        ToastReaction::OpenInCustomPlayer => "Open in custom player",
-    }
-}
+pub use crate::settings_pages::notifications::reaction_text;
 
 /// `Version::appUserModelID`.
 #[cfg(windows)]

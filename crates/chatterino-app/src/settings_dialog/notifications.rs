@@ -9,12 +9,8 @@ use chatterino_settings::enums::ToastReaction;
 use chatterino_settings::{Settings, keys};
 use eframe::egui;
 
-use super::table::{Column, ColumnKind, EditableTable, Row, TableOptions};
-
-/// `NotificationController::twitchSetting_`.
-pub const TWITCH_CHANNELS: &str = chatterino_session::NOTIFIED_CHANNELS;
-
-const COLUMNS: [Column; 1] = [Column::new("Twitch channels", ColumnKind::Text, true)];
+use super::table::{EditableTable, TableOptions};
+pub use chatterino_session::settings_pages::notifications::*;
 
 /// The page's two `QTabWidget` tabs.
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
@@ -28,58 +24,6 @@ pub enum PageTab {
 pub struct NotificationsPage {
     tab: PageTab,
     table: EditableTable,
-}
-
-pub use chatterino_session::toasts::reaction_text;
-
-/// `TWITCH_USER_LOGIN_PATTERN` (`^[a-z0-9]\w{0,24}$`, case-insensitive),
-/// checked after trimming like `TrimRegExpValidator`.
-pub fn is_valid_login(name: &str) -> bool {
-    let name = name.trim();
-    let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && name.chars().count() <= 25
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-struct Channel(String);
-
-impl Row for Channel {
-    fn text(&self, _column: usize) -> String {
-        self.0.clone()
-    }
-
-    fn set_text(&mut self, _column: usize, value: String) {
-        // The validator doesn't accept anything else.
-        if is_valid_login(&value) {
-            self.0 = value.trim().to_owned();
-        }
-    }
-}
-
-/// `filterItemsRec`: the tab names and checkbox texts (its labels are
-/// plain `QLabel`s, which the search doesn't look at).
-pub fn filter(query: &str) -> bool {
-    if query.is_empty() {
-        return true;
-    }
-    let q = query.to_lowercase();
-    let mut texts = vec![
-        "Options",
-        "Selected Channels",
-        "Flash taskbar",
-        "Play sound for selected channels",
-        "Play sound for any channel going live",
-        "Suppress live notifications on startup",
-        "Custom sound",
-    ];
-    if cfg!(windows) {
-        texts.extend([
-            "Show notification",
-            "Create start menu shortcut (requires restart)",
-        ]);
-    }
-    texts.iter().any(|t| t.to_lowercase().contains(&q))
 }
 
 impl NotificationsPage {
@@ -125,12 +69,8 @@ impl NotificationsPage {
     }
 
     fn channels(&mut self, ui: &mut egui::Ui, settings: &mut Settings) {
-        ui.label("These are the channels for which you will be informed when they go live:");
-        let mut rows: Vec<Channel> = settings
-            .get_serde::<Vec<String>>(TWITCH_CHANNELS)
-            .into_iter()
-            .map(Channel)
-            .collect();
+        ui.label(CHANNELS_NOTE);
+        let mut rows = load_channels(settings);
         let response = self.table.show(
             ui,
             &mut rows,
@@ -144,20 +84,16 @@ impl NotificationsPage {
             },
         );
         if response.add_pressed {
-            // `addChannelNotification("channel", Platform::Twitch)`
-            rows.push(Channel("channel".to_owned()));
+            rows.push(new_channel());
         }
         if response.changed || response.add_pressed {
-            let names: Vec<String> = rows.into_iter().map(|c| c.0).collect();
-            settings.set_serde(TWITCH_CHANNELS, &names);
+            store_channels(settings, &rows);
         }
     }
 }
 
 fn options(ui: &mut egui::Ui, settings: &mut Settings) {
-    ui.label(
-        "You can be informed when certain channels go live. You must be logged in to receive live notifications.\nYou can be informed in multiple ways:",
-    );
+    ui.label(OPTIONS_NOTE);
     checkbox(
         ui,
         settings,
@@ -240,33 +176,5 @@ fn checkbox(
     };
     if r.changed() {
         settings.set(setting, value);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn login_validation_matches_pattern() {
-        assert!(is_valid_login("forsen"));
-        assert!(is_valid_login(" Pajlada_ "));
-        assert!(is_valid_login("1abc"));
-        assert!(!is_valid_login("_abc"));
-        assert!(!is_valid_login(""));
-        assert!(!is_valid_login("a b"));
-        assert!(!is_valid_login(&"a".repeat(26)));
-        let mut c = Channel("x".to_owned());
-        c.set_text(0, "bad name".to_owned());
-        assert_eq!(c.0, "x");
-        c.set_text(0, " good ".to_owned());
-        assert_eq!(c.0, "good");
-    }
-
-    #[test]
-    fn reaction_texts() {
-        assert_eq!(reaction_text(ToastReaction::DontOpen), "Don't open");
-        assert!(filter("flash"));
-        assert!(!filter("zzz"));
     }
 }
