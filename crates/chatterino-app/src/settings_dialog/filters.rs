@@ -11,134 +11,39 @@ use eframe::egui;
 use super::table::{EditableTable, TableOptions};
 pub use chatterino_session::settings_pages::filters::*;
 
-const FILTERS_DOCUMENTATION: &str = "https://wiki.chatterino.com/Filters";
-const VARIABLE_HELP: &str = "https://wiki.chatterino.com/Filters/#variables";
-
-/// The operators the creator offers, and their filter text.
-const BINARY_OPS: [(&str, &str); 17] = [
-    ("and", "&&"),
-    ("or", "||"),
-    ("+", "+"),
-    ("-", "-"),
-    ("*", "*"),
-    ("/", "/"),
-    ("%", "%"),
-    ("equals", "=="),
-    ("not equals", "!="),
-    ("<", "<"),
-    (">", ">"),
-    ("<=", "<="),
-    (">=", ">="),
-    ("contains", "contains"),
-    ("starts with", "startswith"),
-    ("ends with", "endswith"),
-    ("(nothing)", ""),
-];
-
-const VALUE_TYPES: [&str; 3] = ["Constant Text", "Constant Number", "Variable"];
-
-/// One side of the creator's expression (`ValueSpecifier`).
-#[derive(Clone)]
-struct ValueSpecifier {
-    kind: usize,
-    value: String,
-    variable: usize,
-}
-
-impl ValueSpecifier {
-    /// `expressionText`.
-    fn expression_text(&self) -> String {
-        match self.kind {
-            0 => format!("\"{}\"", self.value.replace('"', "\\\"")),
-            1 => self.value.clone(),
-            _ => IDENTIFIERS[self.variable].0.to_owned(),
-        }
-    }
-
-    fn show(&mut self, ui: &mut egui::Ui, id: &str, enabled: bool) {
-        ui.add_enabled_ui(enabled, |ui| {
-            ui.horizontal(|ui| {
-                let before = self.kind;
-                egui::ComboBox::from_id_salt((id, "type"))
-                    .selected_text(VALUE_TYPES[self.kind])
+/// One side of the creator's expression.
+fn show_value(spec: &mut ValueSpecifier, ui: &mut egui::Ui, id: &str, enabled: bool) {
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.horizontal(|ui| {
+            let before = spec.kind;
+            egui::ComboBox::from_id_salt((id, "type"))
+                .selected_text(VALUE_TYPES[spec.kind])
+                .show_ui(ui, |ui| {
+                    for (i, name) in VALUE_TYPES.iter().enumerate() {
+                        ui.selectable_value(&mut spec.kind, i, *name);
+                    }
+                });
+            if spec.kind != before {
+                spec.value.clear();
+            }
+            if spec.kind == 2 {
+                egui::ComboBox::from_id_salt((id, "variable"))
+                    .width(220.0)
+                    .selected_text(IDENTIFIERS[spec.variable].1)
                     .show_ui(ui, |ui| {
-                        for (i, name) in VALUE_TYPES.iter().enumerate() {
-                            ui.selectable_value(&mut self.kind, i, *name);
+                        for (i, (_, description, _)) in IDENTIFIERS.iter().enumerate() {
+                            ui.selectable_value(&mut spec.variable, i, *description);
                         }
                     });
-                if self.kind != before {
-                    self.value.clear();
+            } else {
+                let r = ui.add(egui::TextEdit::singleline(&mut spec.value).desired_width(220.0));
+                // QIntValidator(0, INT_MAX)
+                if spec.kind == 1 && r.changed() {
+                    spec.value.retain(|c| c.is_ascii_digit());
                 }
-                if self.kind == 2 {
-                    egui::ComboBox::from_id_salt((id, "variable"))
-                        .width(220.0)
-                        .selected_text(IDENTIFIERS[self.variable].1)
-                        .show_ui(ui, |ui| {
-                            for (i, (_, description, _)) in IDENTIFIERS.iter().enumerate() {
-                                ui.selectable_value(&mut self.variable, i, *description);
-                            }
-                        });
-                } else {
-                    let r =
-                        ui.add(egui::TextEdit::singleline(&mut self.value).desired_width(220.0));
-                    // QIntValidator(0, INT_MAX)
-                    if self.kind == 1 && r.changed() {
-                        self.value.retain(|c| c.is_ascii_digit());
-                    }
-                }
-            });
+            }
         });
-    }
-}
-
-/// `ChannelFilterEditorDialog`.
-struct EditorDialog {
-    title: String,
-    left: ValueSpecifier,
-    op: usize,
-    right: ValueSpecifier,
-}
-
-impl Default for EditorDialog {
-    fn default() -> Self {
-        let content = IDENTIFIERS
-            .iter()
-            .position(|(n, _, _)| *n == "message.content")
-            .unwrap_or(0);
-        Self {
-            title: "My filter".to_owned(),
-            left: ValueSpecifier {
-                kind: 2,
-                value: String::new(),
-                variable: content,
-            },
-            op: BINARY_OPS
-                .iter()
-                .position(|(n, _)| *n == "contains")
-                .unwrap_or(0),
-            right: ValueSpecifier {
-                kind: 0,
-                value: "hello".to_owned(),
-                variable: 0,
-            },
-        }
-    }
-}
-
-impl EditorDialog {
-    /// `BinaryOperationSpecifier::expressionText`.
-    fn filter_text(&self) -> String {
-        let op = BINARY_OPS[self.op].1;
-        if op.is_empty() {
-            return self.left.expression_text();
-        }
-        format!(
-            "({} {} {})",
-            self.left.expression_text(),
-            op,
-            self.right.expression_text()
-        )
-    }
+    });
 }
 
 #[derive(Default)]
@@ -151,10 +56,7 @@ pub struct FiltersPage {
 
 impl FiltersPage {
     pub fn show(&mut self, ui: &mut egui::Ui, settings: &mut Settings, query: &str) {
-        ui.label(
-            "Selectively display messages in Splits using channel filters. \
-             Set filters under a Split menu.",
-        );
+        ui.label(NOTE);
         ui.add_space(6.0);
         let mut rows = load(settings);
         let mut quick_add = false;
@@ -196,10 +98,7 @@ impl FiltersPage {
             self.editor = Some(EditorDialog::default());
         }
         if quick_add {
-            rows.push(FilterRecord::new(
-                "My filter",
-                "message.content contains \"hello\"",
-            ));
+            rows.push(quick_add_record());
         }
         if let Some((row, 2)) = response.clicked
             && let Some(record) = rows.get(row)
@@ -227,7 +126,7 @@ impl FiltersPage {
             .show(ctx, |ui| {
                 ui.add(egui::TextEdit::singleline(&mut editor.title).hint_text("Filter name"));
                 ui.add_space(4.0);
-                editor.left.show(ui, "filter-left", true);
+                show_value(&mut editor.left, ui, "filter-left", true);
                 egui::ComboBox::from_id_salt("filter-op")
                     .selected_text(BINARY_OPS[editor.op].0)
                     .show_ui(ui, |ui| {
@@ -236,7 +135,7 @@ impl FiltersPage {
                         }
                     });
                 let right_enabled = !BINARY_OPS[editor.op].1.is_empty();
-                editor.right.show(ui, "filter-right", right_enabled);
+                show_value(&mut editor.right, ui, "filter-right", right_enabled);
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.hyperlink_to(
@@ -291,24 +190,5 @@ impl FiltersPage {
         if !open || close {
             self.message = None;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn creator_builds_filter_text() {
-        let mut d = EditorDialog::default();
-        assert_eq!(d.filter_text(), r#"(message.content contains "hello")"#);
-        d.right.value = "say \"hi\"".into();
-        assert_eq!(
-            d.filter_text(),
-            r#"(message.content contains "say \"hi\"")"#
-        );
-        d.op = BINARY_OPS.len() - 1;
-        assert_eq!(d.filter_text(), "message.content");
-        assert!(!FilterRecord::new(&d.title, &d.filter_text()).valid());
     }
 }
