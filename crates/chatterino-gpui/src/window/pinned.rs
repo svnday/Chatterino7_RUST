@@ -88,6 +88,7 @@ impl ChatWindow {
         Some(
             div()
                 .id(("pin-button", split_id))
+                .occlude()
                 .flex_none()
                 .size(px(20.0))
                 .flex()

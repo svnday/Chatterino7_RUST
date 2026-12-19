@@ -192,6 +192,8 @@ impl ChatWindow {
             div()
                 .absolute()
                 .inset_0()
+                // A click on the update button only closes the popup.
+                .occlude()
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {

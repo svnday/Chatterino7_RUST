@@ -6,6 +6,7 @@
 use chatterino_core::Message;
 use chatterino_core::layout::{Split, SplitId};
 use chatterino_core::split_menu::{MenuAction, MenuEntry};
+use chatterino_session::commands;
 use chatterino_session::pinned::{PinMenuPick, UNPIN_AFTER};
 use chatterino_session::room_modes::RoomMode;
 use chatterino_session::split_menu::{SplitCommand, split_channel_name};
@@ -202,10 +203,25 @@ impl ChatWindow {
             .is_some_and(|c| mode.is_on(&c.room_state));
         match mode.command(on) {
             Some(command) => {
-                self.send(split, &command, cx);
+                self.run_line(split, &command, cx);
             }
             None => self.open_prompt(PromptKind::RoomMode(split, mode), cx),
         }
+    }
+
+    /// Runs a command line in a split's channel like `run_command`:
+    /// unlike sending from the input, a reply being written stays.
+    fn run_line(&mut self, split: SplitId, line: &str, cx: &mut Context<Self>) {
+        let Some(channel) = self.split_by_id(split).and_then(split_channel_name) else {
+            return;
+        };
+        self.command_channel.clone_from(&channel);
+        commands::run_input(self, &channel, split, line, None);
+        if let Some(text) = self.copied.take() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
+        self.sync_views(cx);
+        cx.notify();
     }
 
     /// The slow or followers only prompt's answer.
@@ -226,7 +242,7 @@ impl ChatWindow {
         } else {
             format!("/followers {text}")
         };
-        self.send(split, &command, cx);
+        self.run_line(split, &command, cx);
     }
 
     /// Runs a menu entry (or `SplitHeader`'s middle click) for a split.
@@ -290,7 +306,7 @@ impl ChatWindow {
             }
             // The line runs in the split's own channel.
             SplitCommand::Run { line, .. } => {
-                self.send(id, &line, cx);
+                self.run_line(id, &line, cx);
             }
             // `ChannelView::clearMessages`: what is shown so far goes away.
             SplitCommand::ClearMessages => {
@@ -387,6 +403,11 @@ impl ChatWindow {
                     ];
                     if open {
                         for (i, entry) in rows.iter().enumerate() {
+                            if matches!(entry, Row::Separator) {
+                                children.push(
+                                    separator(header.border).id(("sub-separator", row * 100 + i)),
+                                );
+                            }
                             if let Row::Item {
                                 label,
                                 shortcut,

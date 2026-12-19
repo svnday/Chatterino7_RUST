@@ -68,6 +68,8 @@ impl ChatWindow {
         let button = |name: &'static str, label: &'static str| {
             div()
                 .id((name, split_id))
+                // Over the title: its clicks stay with the button.
+                .occlude()
                 .flex_none()
                 .px(px(7.0))
                 .rounded(px(3.0))
@@ -242,6 +244,8 @@ impl ChatWindow {
         let icon_button = |name: &'static str, image: Arc<Image>, tooltip: &'static str| {
             div()
                 .id((name, split_id))
+                // Over the title: its clicks stay with the button.
+                .occlude()
                 .flex_none()
                 .size(px(20.0))
                 .flex()
@@ -261,6 +265,7 @@ impl ChatWindow {
         if !modes.is_empty() {
             let text = div()
                 .id(("room-modes", split_id))
+                .occlude()
                 .flex_none()
                 .px(px(4.0))
                 .rounded(px(3.0))
