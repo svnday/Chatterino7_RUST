@@ -176,3 +176,56 @@ pub fn badge_tooltip(
     }
     title.to_owned()
 }
+
+/// The failure messages of `TwitchAccount::autoModAllow/Deny`.
+pub fn automod_error_message(allow: bool, error: &chatterino_helix::Error) -> String {
+    use chatterino_helix::ErrorKind;
+    let verb = if allow { "allow" } else { "deny" };
+    let reason = match error.kind {
+        ErrorKind::MessageAlreadyProcessed => "message has already been processed.",
+        ErrorKind::UserNotAuthenticated => "you need to re-authenticate.",
+        ErrorKind::UserNotAuthorized => "you don't have permission to perform that action",
+        ErrorKind::MessageNotFound => "target message not found.",
+        _ => "an unknown error occurred.",
+    };
+    format!("Failed to {verb} AutoMod message - {reason}")
+}
+
+/// `moderationActions`: the buttons messages get in moderation mode.
+pub fn moderation_actions(
+    settings: &Settings,
+) -> Vec<chatterino_core::moderation_actions::ModerationAction> {
+    #[derive(serde::Deserialize)]
+    struct Saved {
+        #[serde(default)]
+        pattern: String,
+        #[serde(default)]
+        icon: String,
+    }
+    let saved: Vec<Saved> = settings.get_serde(keys::MODERATION_ACTIONS);
+    saved
+        .iter()
+        .map(|a| chatterino_core::moderation_actions::ModerationAction::new(&a.pattern, &a.icon))
+        .collect()
+}
+
+/// The bytes of the file a `file://` image URL names, such as a
+/// moderation button's icon.
+pub async fn read_local_image(url: &str) -> Result<Vec<u8>, chatterino_providers::FetchError> {
+    // Only local paths: a `file://host/...` URL would be a network share.
+    let path = reqwest::Url::parse(url)
+        .ok()
+        .filter(|u| u.host_str().is_none_or(str::is_empty))
+        .and_then(|u| u.to_file_path().ok())
+        .ok_or(chatterino_providers::FetchError::NotFound)?;
+    let read = {
+        let path = path.clone();
+        tokio::task::spawn_blocking(move || std::fs::read(path))
+            .await
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)))
+    };
+    read.map_err(|err| {
+        tracing::warn!(path = %path.display(), %err, "could not read image");
+        chatterino_providers::FetchError::NotFound
+    })
+}
