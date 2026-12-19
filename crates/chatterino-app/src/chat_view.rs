@@ -361,6 +361,9 @@ pub struct PaintOptions {
     pub last_read_line: Option<(Color32, bool)>,
     /// `hideScrollbarHighlights`.
     pub hide_scrollbar_highlights: bool,
+    /// `enableSmoothScrollingNewMessages` (with `enableSmoothScrolling`):
+    /// new messages slide in instead of jumping.
+    pub smooth_new_messages: bool,
 }
 
 impl Default for PaintOptions {
@@ -372,6 +375,7 @@ impl Default for PaintOptions {
             scroll_multiplier: 1.0,
             last_read_line: None,
             hide_scrollbar_highlights: false,
+            smooth_new_messages: false,
         }
     }
 }
@@ -398,6 +402,8 @@ impl PaintOptions {
                     (Color32::from_rgba_unmultiplied(r, g, b, a), dotted)
                 }),
             hide_scrollbar_highlights: settings.get(&keys::HIDE_SCROLLBAR_HIGHLIGHTS),
+            smooth_new_messages: settings.get(&keys::ENABLE_SMOOTH_SCROLLING)
+                && settings.get(&keys::ENABLE_SMOOTH_SCROLLING_NEW_MESSAGES),
         }
     }
 }
@@ -515,6 +521,19 @@ struct SplitView {
     /// `lastReadMessage_`: the newest message shown when the split was
     /// last left (its tab unselected or its window deactivated).
     last_read: Option<u64>,
+    /// Sliding down to new messages: where it started and when.
+    smooth: Option<(f32, f64)>,
+    /// Last frame, if it showed the bottom: the largest offset and the
+    /// newest message.
+    at_bottom: Option<(f32, Option<u64>)>,
+}
+
+/// `Scrollbar::currentValueAnimation_`: 150 ms.
+const SMOOTH_SCROLL_SECS: f64 = 0.15;
+
+/// `QEasingCurve::OutCubic`.
+fn out_cubic(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
 }
 
 /// `highlightAnimation_`'s duration in seconds.
@@ -1229,7 +1248,29 @@ impl ChatView {
         let channel: &Channel = view.frozen.as_deref().unwrap_or(channel);
         let reply_target = self.reply_target.as_deref();
 
-        let output = egui::ScrollArea::vertical()
+        // `scrollToBottom(animated)`: while sliding to a new message the
+        // offset is set every frame, and egui's sticking waits.
+        let smooth_offset = view.smooth.and_then(|(from, start)| {
+            let target = view.at_bottom.map_or(from, |(max, _)| max);
+            let t = ((now - start) / SMOOTH_SCROLL_SECS) as f32;
+            (t < 1.0).then(|| from + (target - from) * out_cubic(t.max(0.0)))
+        });
+        let mut scroll = egui::ScrollArea::vertical();
+        match smooth_offset {
+            Some(offset) => {
+                scroll = scroll.vertical_scroll_offset(offset);
+                ui.ctx().request_repaint();
+            }
+            None if view.smooth.take().is_some() => {
+                // Done: exactly at the bottom, so egui sticks there again.
+                if let Some((max, _)) = view.at_bottom {
+                    scroll = scroll.vertical_scroll_offset(max);
+                }
+            }
+            None => {}
+        }
+
+        let output = scroll
             .id_salt(("chat", split))
             .wheel_scroll_multiplier(vec2(1.0, self.paint.scroll_multiplier))
             .scroll_bar_visibility(if self.overlay || self.paint.hide_scrollbar {
@@ -1238,7 +1279,7 @@ impl ChatView {
                 egui::scroll_area::ScrollBarVisibility::default()
             })
             .auto_shrink(false)
-            .stick_to_bottom(true)
+            .stick_to_bottom(smooth_offset.is_none())
             // Keeping the view still while heights change moves the
             // scroll position at once.
             .animated(false)
@@ -1949,6 +1990,37 @@ impl ChatView {
                     cache.retain(|seq, _| keep.contains(seq));
                 }
             });
+        // A new message while showing the bottom slides in
+        // (`enableSmoothScrollingNewMessages`): this frame is drawn again
+        // from where the view was.
+        let max_offset = (output.content_size.y - output.inner_rect.height()).max(0.0);
+        let offset = output.state.clamped_offset().y;
+        let newest = view.index.len().checked_sub(1).map(|i| view.index.seq(i));
+        if let Some(expected) = smooth_offset
+            && (offset - expected).abs() > 1.0
+        {
+            // The user scrolled: stop sliding.
+            view.smooth = None;
+        }
+        let showing_bottom = smooth_offset.is_some() || offset >= max_offset - 1.0;
+        match view.at_bottom {
+            Some((last_max, last_newest))
+                if self.paint.smooth_new_messages
+                    && newest != last_newest
+                    && max_offset > last_max + 0.5
+                    && view.smooth.is_none()
+                    || smooth_offset.is_some()
+                        && view.smooth.is_some()
+                        && newest != last_newest =>
+            {
+                view.smooth = Some((smooth_offset.unwrap_or(last_max), now));
+                ui.ctx()
+                    .request_discard("smooth scrolling to a new message");
+            }
+            _ => {}
+        }
+        view.at_bottom = showing_bottom.then_some((max_offset, newest));
+
         // `Scrollbar::paintEvent`: highlighted messages and the last read
         // message, over the bar.
         let bar_shown = !self.overlay
