@@ -33,7 +33,6 @@ use crate::images::ImageStore;
 use crate::quick_switcher::{self, QuickSwitcher};
 use crate::reply_thread_popup::{PopupContext, PopupEvent, ReplyThreadPopups};
 use crate::search_popup::{SearchPopups, Source, SourceMessages};
-use crate::settings_dialog::view::PageContext;
 use crate::settings_dialog::{Preference, SettingsDialog};
 use crate::split_input::{CompletionInput, InputAction, ReplyTarget, SplitInput};
 use crate::user_card::{CardAction, CardEnv, UserCards};
@@ -41,7 +40,7 @@ use crate::window_hotkeys::{self, WindowAction};
 use chatterino_core::highlights::HighlightSettings;
 use chatterino_core::split_header::{self, HeaderSettings};
 use chatterino_core::split_menu::MenuAction;
-use chatterino_session::{Legacy, Session, TokenNotice, settings_dir};
+use chatterino_session::{Legacy, Session, TokenNotice};
 use commands::Commands;
 
 const TABS_KEY: &str = "tabs";
@@ -3241,29 +3240,7 @@ impl eframe::App for ChatterinoApp {
         }
         self.follow_current_account();
         self.login_window();
-        let page_ctx = PageContext {
-            settings_dir: settings_dir(),
-            app_data_dir: Paths::new(None).ok().map(|p| p.root),
-            cache_dir: Paths::new(None)
-                .ok()
-                .map(|p| p.cache_directory(&self.session.settings.get(&keys::CACHE_PATH))),
-            font_label: format!(
-                "{}, {}pt",
-                self.session.settings.get(&keys::CHAT_FONT_FAMILY),
-                self.session.settings.get(&keys::CHAT_FONT_SIZE)
-            ),
-            blocked_users: if self.session.account.is_some() {
-                self.session
-                    .state
-                    .ignores()
-                    .blocked_user_logins
-                    .iter()
-                    .cloned()
-                    .collect()
-            } else {
-                Vec::new()
-            },
-        };
+        let page_ctx = chatterino_session::settings_pages::page_context(&self.session);
         let ctx = ui.ctx().clone();
         let closed = self
             .settings_dialog

@@ -8,7 +8,8 @@ use chatterino_core::input_history::InputHistory;
 use chatterino_core::layout::SplitId;
 use chatterino_session::commands;
 use gpui::{
-    Context, Div, Entity, Focusable, SharedString, Subscription, Window, div, img, prelude::*, px,
+    Context, Div, Entity, Focusable, ListOffset, SharedString, Subscription, Window, div, img,
+    prelude::*, px,
 };
 
 use super::{ChatWindow, split_channel_name};
@@ -27,6 +28,10 @@ pub(super) struct SplitInput {
     reply: Option<ReplyTo>,
     /// The open `:emote` / `@user` list (`InputCompletionPopup`).
     popup: Option<Popup>,
+    /// The chat followed the newest messages when Ctrl+Up/Down began to
+    /// scroll it: it goes back there once that reply ends
+    /// (`updateReplyNavigationScrollState`).
+    return_to_latest: bool,
 }
 
 /// The `:emote` / `@user` list above the input.
@@ -56,6 +61,9 @@ pub(super) struct ReplyTo {
     /// The message answered, shown above the input.
     text: String,
     color: chatterino_core::Rgb,
+    /// Picked with Ctrl+Up/Down (`replyNavigationTarget_`), so the chat
+    /// outlines it.
+    navigated: bool,
 }
 
 impl ReplyTo {
@@ -118,6 +126,7 @@ impl SplitInput {
             history: InputHistory::default(),
             reply: None,
             popup: None,
+            return_to_latest: false,
         }
     }
 
@@ -136,7 +145,7 @@ impl SplitInput {
 
 /// One Tab press: starts a completion or steps the running one, and
 /// gives the new text and cursor (in characters) when there is a match.
-fn complete(
+pub(super) fn complete(
     text: &str,
     cursor: usize,
     tab: &mut Option<TabCompletion>,
@@ -201,6 +210,7 @@ impl ChatWindow {
             InputEvent::Accept => {}
             InputEvent::Complete(forward) => self.tab_complete(split, forward, cx),
             InputEvent::EmotePicker => self.toggle_emote_picker(split, cx),
+            InputEvent::ReplyTarget(older) => self.navigate_reply_target(split, older, cx),
             InputEvent::Copy => self.copy_selection(cx),
             InputEvent::History(up) => {
                 let Some(entry) = self.inputs.get_mut(&split) else {
@@ -523,10 +533,98 @@ impl ChatWindow {
             display_name: message.sender.display_name.to_string(),
             text: message.text.trim().to_owned(),
             color: message.name_color,
+            navigated: false,
         };
         self.set_reply(split, Some(target), cx);
         if let Some(entry) = self.inputs.get(&split) {
             window.focus(&entry.input.read(cx).focus_handle(cx), cx);
+        }
+    }
+
+    /// The id of the message `split`'s reply was walked to with
+    /// Ctrl+Up/Down, which its chat outlines.
+    pub(super) fn navigated_reply(&self, split: SplitId) -> Option<&str> {
+        let reply = self.inputs.get(&split)?.reply.as_ref()?;
+        reply.navigated.then_some(reply.id.as_str())
+    }
+
+    /// `selectReplyTarget`: Ctrl+Up / Ctrl+Down walk the replyable
+    /// messages (`ChannelView::navigateReplyTarget`). Past the newest
+    /// one the reply ends.
+    fn navigate_reply_target(&mut self, split: SplitId, older: bool, cx: &mut Context<Self>) {
+        let current = self
+            .inputs
+            .get(&split)
+            .and_then(|entry| entry.reply.as_ref())
+            .map(|reply| reply.id.clone());
+        let Some(channel) = self.split_channel(split) else {
+            return;
+        };
+        if channel.is_special() {
+            return;
+        }
+        let target = chatterino_core::threads::find_reply_target(
+            channel.messages.iter().map(|m| &**m),
+            current.as_deref(),
+            older,
+            |m| channel.thread_of(m).map(|t| &*t.root),
+        )
+        .and_then(|message| {
+            Some((
+                message.seq,
+                ReplyTo {
+                    id: message.id.as_ref()?.to_string(),
+                    display_name: message.sender.display_name.to_string(),
+                    text: message.text.trim().to_owned(),
+                    color: message.name_color,
+                    navigated: true,
+                },
+            ))
+        });
+        match target {
+            Some((seq, target)) => {
+                // The chat shows the message picked, unless it already
+                // does.
+                if let Some(view) = self.splits.get(&split)
+                    && let Some(row) = view.index.find(seq)
+                {
+                    let viewport = view.list.viewport_bounds();
+                    let visible = view.list.bounds_for_item(row).is_some_and(|bounds| {
+                        bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom()
+                    });
+                    if !visible {
+                        let following = view.list.is_following_tail();
+                        // A list that follows its tail would scroll
+                        // right back.
+                        view.list.pause_following_tail();
+                        view.list.scroll_to_reveal_item(row);
+                        if following && let Some(entry) = self.inputs.get_mut(&split) {
+                            entry.return_to_latest = true;
+                        }
+                    }
+                }
+                self.set_reply(split, Some(target), cx);
+            }
+            None if !older && current.is_some() => self.set_reply(split, None, cx),
+            None => {}
+        }
+    }
+
+    /// Once a reply picked with Ctrl+Up/Down has ended, however it did,
+    /// a chat that left the newest messages for it goes back to them.
+    pub(super) fn settle_reply_scroll(&mut self) {
+        for (split, entry) in &mut self.inputs {
+            let navigating = entry.reply.as_ref().is_some_and(|reply| reply.navigated);
+            if navigating || !std::mem::take(&mut entry.return_to_latest) {
+                continue;
+            }
+            if let Some(view) = self.splits.get(split) {
+                // Past the end: the list clamps it and follows again.
+                view.list.scroll_to(ListOffset {
+                    item_ix: usize::MAX,
+                    offset_in_item: px(0.0),
+                });
+            }
         }
     }
 
@@ -678,6 +776,7 @@ mod tests {
             display_name: "Bob".to_owned(),
             text: String::new(),
             color: [0; 3],
+            navigated: false,
         };
         assert!(reply.kept_by("@Bob"));
         assert!(reply.kept_by("@Bob hi"));

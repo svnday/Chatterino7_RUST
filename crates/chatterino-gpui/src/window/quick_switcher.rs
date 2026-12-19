@@ -88,19 +88,9 @@ impl ChatWindow {
         }
     }
 
-    /// The main window's tabs, as the switcher sees them.
+    /// The current window's tabs, as the switcher sees them.
     fn switcher_tabs(&self) -> Vec<TabEntry> {
-        self.session
-            .layout
-            .main_index()
-            .map(|main| {
-                self.session.layout.windows[main]
-                    .tabs
-                    .iter()
-                    .map(TabEntry::from_tab)
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.window().tabs.iter().map(TabEntry::from_tab).collect()
     }
 
     /// Whether the quick switcher or the channel picker has the keys.
@@ -111,15 +101,7 @@ impl ChatWindow {
     /// The rows for `text`.
     fn switcher_items(&self, text: &str) -> Vec<Item> {
         let tabs = self.switcher_tabs();
-        // There's no tab visit history here yet: with no text, the other
-        // tabs in their order.
-        let selected = self.selected_tab();
-        let history: Vec<u64> = tabs
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != selected)
-            .map(|(_, tab)| tab.uid)
-            .collect();
+        let history = self.visited_tabs();
         suggestions(&tabs, &history, text)
     }
 
@@ -131,11 +113,7 @@ impl ChatWindow {
         self.focus_input = true;
         match item {
             Item::Switch { tab, split } => {
-                let main = self.session.layout.main_index().unwrap_or(0);
-                let index = self.session.layout.windows[main]
-                    .tabs
-                    .iter()
-                    .position(|t| t.uid.0 == tab);
+                let index = self.window().tabs.iter().position(|t| t.uid.0 == tab);
                 if let Some(index) = index {
                     self.select_tab(index, cx);
                     if split.is_some() {

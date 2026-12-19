@@ -999,7 +999,7 @@ pub fn layout() -> Vec<Item> {
                 Renderer::Gpui => "GPUI (experimental, incomplete)",
             },
         )
-        .tooltip("GPUI is an experimental second renderer. It shows tabs, splits and chat; everything else still needs egui. Choosing it restarts Rusterino. Use \"Switch to egui\" in the GPUI window to come back."),
+        .tooltip("GPUI is an experimental second renderer. Not everything is ported to it yet; egui has the rest. Choosing it restarts Rusterino. Use \"Switch to egui\" in the GPUI window to come back."),
     );
     l.subtitle("Chat title");
     l.description("In live channels show:");

@@ -137,7 +137,7 @@ jobs:
 
           The app updates itself: an update button appears at the top right when a newer build is out. To stay on beta builds, tick **Settings > General > Beta > Receive beta updates**.
 
-          Settings of the installed version live in ``%APPDATA%\Chatterino2-Rust``, separate from C++ Chatterino.
+          Settings of the installed version live in ``%APPDATA%\Rusterino``, separate from C++ Chatterino.
           "@
 
           # A re-run of an old master run must not move nightly backwards.
