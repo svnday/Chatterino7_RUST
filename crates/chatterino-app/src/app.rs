@@ -3078,6 +3078,11 @@ impl eframe::App for ChatterinoApp {
         self.search_popups.set_header_options(header_options);
         self.thread_popups.set_header_options(header_options);
         self.user_cards.set_header_options(header_options);
+        let timestamps = crate::chat_view::TimestampOptions::from_settings(&self.session.settings);
+        self.chat_view.set_timestamp_options(&timestamps);
+        self.search_popups.set_timestamp_options(&timestamps);
+        self.thread_popups.set_timestamp_options(&timestamps);
+        self.user_cards.set_timestamp_options(&timestamps);
         let hidden = crate::chat_view::HiddenMessages {
             moderated: self.session.settings.get(&keys::HIDE_MODERATED),
             // `hideModerationActions || shouldHideModActions()`.
