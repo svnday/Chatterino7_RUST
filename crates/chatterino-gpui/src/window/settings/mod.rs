@@ -9,9 +9,11 @@
 //! the main window's session, reached through [`SettingsWindow::chat`].
 
 mod accounts;
+mod choice;
 mod commands;
 mod font;
 mod lists;
+mod moderation;
 mod rows;
 mod table;
 mod widgets;
@@ -23,8 +25,9 @@ use chatterino_session::settings_pages::table::filter_search_results;
 use chatterino_session::settings_pages::tabs::{self, Gap, Preference, TABS, Tab};
 use chatterino_session::settings_pages::view::{self, Item, PageContext};
 use chatterino_session::settings_pages::{
-    commands as commands_model, external_tools, filters, general, ignores, nicknames,
-    notifications, page_context,
+    commands as commands_model, external_tools, filters, general, ignores,
+    moderation as moderation_model, nicknames, notifications, page_context,
+    plugins as plugins_model,
 };
 use chatterino_settings::enums::Renderer;
 use chatterino_settings::{Settings, keys};
@@ -68,6 +71,10 @@ pub(super) struct SettingsWindow {
     c1_commands: Option<std::path::PathBuf>,
     /// The open filter creator (Filters page, Add).
     filter_creator: Option<commands::FilterCreator>,
+    /// The Moderation and Plugins pages' state.
+    moderation: moderation::ModerationState,
+    /// The open dropdown of a page control.
+    choice: choice::ChoiceState,
     /// The open tab of the pages with two.
     sub_tabs: HashMap<Tab, lists::SubTab>,
     /// Per page: its text fields, scroll position and open dropdown.
@@ -249,6 +256,8 @@ impl SettingsWindow {
             c1_commands: chatterino_session::settings_pages::commands::c1_settings_path()
                 .filter(|p| p.exists()),
             filter_creator: None,
+            moderation: moderation::ModerationState::default(),
+            choice: choice::ChoiceState::default(),
             pages: HashMap::new(),
             accounts: accounts::AccountsPage::default(),
             font: None,
@@ -342,7 +351,7 @@ impl SettingsWindow {
     /// Escape closes the innermost open thing: a list, a dialog over
     /// the settings, or the settings (as Cancel).
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_filter_creator_layer(cx) {
+        if self.close_choice(cx) || self.close_filter_creator_layer(cx) {
         } else if self.font.is_some() {
             self.font = None;
             cx.notify();
@@ -364,6 +373,8 @@ impl SettingsWindow {
             Tab::Accounts => query.is_empty() || accounts::matches(settings, query),
             Tab::Nicknames => nicknames::filter(settings, query),
             Tab::Filters => filters::filter(settings, query),
+            Tab::Moderation => moderation_model::filter(query),
+            Tab::Plugins => plugins_model::filter(query),
             Tab::Commands => filter_search_results(
                 &commands_model::rows(chat.commands.custom_commands()),
                 query,
@@ -444,6 +455,8 @@ impl SettingsWindow {
             Tab::Nicknames => self.nicknames_page(cx),
             Tab::Commands => self.commands_page(cx),
             Tab::Filters => self.filters_page(cx),
+            Tab::Moderation => self.moderation_page(window, cx),
+            Tab::Plugins => self.plugins_page(cx),
             Tab::Ignores => self.ignores_page(page_ctx, window, cx),
             Tab::LiveNotifications => self.notifications_page(page_ctx, window, cx),
             other => {
