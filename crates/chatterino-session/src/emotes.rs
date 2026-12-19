@@ -36,6 +36,68 @@ impl Badges {
     }
 }
 
+/// Which emote providers are on (`enableBTTVGlobalEmotes` and friends,
+/// `showUnlistedSevenTVEmotes`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EmoteProviders {
+    pub bttv_global: bool,
+    pub ffz_global: bool,
+    pub seventv_global: bool,
+    pub bttv_channel: bool,
+    pub ffz_channel: bool,
+    pub seventv_channel: bool,
+    pub seventv_unlisted: bool,
+}
+
+impl Default for EmoteProviders {
+    fn default() -> Self {
+        Self {
+            bttv_global: true,
+            ffz_global: true,
+            seventv_global: true,
+            bttv_channel: true,
+            ffz_channel: true,
+            seventv_channel: true,
+            seventv_unlisted: false,
+        }
+    }
+}
+
+impl EmoteProviders {
+    pub fn from_settings(s: &chatterino_settings::Settings) -> Self {
+        use chatterino_settings::keys;
+        Self {
+            bttv_global: s.get(&keys::ENABLE_BTTV_GLOBAL_EMOTES),
+            ffz_global: s.get(&keys::ENABLE_FFZ_GLOBAL_EMOTES),
+            seventv_global: s.get(&keys::ENABLE_SEVEN_TV_GLOBAL_EMOTES),
+            bttv_channel: s.get(&keys::ENABLE_BTTV_CHANNEL_EMOTES),
+            ffz_channel: s.get(&keys::ENABLE_FFZ_CHANNEL_EMOTES),
+            seventv_channel: s.get(&keys::ENABLE_SEVEN_TV_CHANNEL_EMOTES),
+            seventv_unlisted: s.get(&keys::SHOW_UNLISTED_SEVEN_TV_EMOTES),
+        }
+    }
+
+    pub fn global(&self, provider: Provider) -> bool {
+        match provider {
+            Provider::Bttv => self.bttv_global,
+            Provider::Ffz => self.ffz_global,
+            Provider::SevenTv => self.seventv_global,
+            Provider::Twitch | Provider::Emoji => true,
+        }
+    }
+
+    pub fn channel(&self, provider: Provider) -> bool {
+        match provider {
+            Provider::Bttv => self.bttv_channel,
+            Provider::Ffz => self.ffz_channel,
+            Provider::SevenTv => self.seventv_channel,
+            Provider::Twitch | Provider::Emoji => true,
+        }
+    }
+}
+
+const PROVIDERS: [Provider; 3] = [Provider::Bttv, Provider::Ffz, Provider::SevenTv];
+
 enum Loaded {
     GlobalEmotes(Provider, EmoteMap),
     ChannelEmotes {
@@ -85,6 +147,7 @@ pub struct EmoteLoader {
     pub badge_generation: u64,
     /// When each channel's emotes were last reloaded by hand.
     last_reload: HashMap<String, Instant>,
+    providers: EmoteProviders,
 }
 
 impl EmoteLoader {
@@ -106,6 +169,51 @@ impl EmoteLoader {
             },
             badge_generation: 0,
             last_reload: HashMap::new(),
+            providers: EmoteProviders::default(),
+        }
+    }
+
+    /// The emote provider settings at startup, before anything loads.
+    pub fn init_providers(&mut self, providers: EmoteProviders) {
+        seventv::set_show_unlisted(providers.seventv_unlisted);
+        self.providers = providers;
+    }
+
+    /// Applies the emote provider settings: a provider turned off loses
+    /// its emotes, one turned on loads them (the settings' `connect`
+    /// callbacks in `BttvEmotes`, `TwitchIrcServer::reloadAll*`).
+    /// Unlisted 7TV emotes need the 7TV sets loaded again.
+    pub fn set_providers(&mut self, providers: EmoteProviders, state: &mut ChatState) {
+        let old = std::mem::replace(&mut self.providers, providers);
+        if old == providers {
+            return;
+        }
+        seventv::set_show_unlisted(providers.seventv_unlisted);
+        let unlisted_changed = old.seventv_unlisted != providers.seventv_unlisted;
+        for provider in PROVIDERS {
+            let refetch = unlisted_changed && provider == Provider::SevenTv;
+            let on = providers.global(provider);
+            if on != old.global(provider) || (on && refetch) {
+                if on {
+                    self.spawn_global(provider);
+                } else {
+                    let mut sets = state.global_emotes.clone();
+                    set(&mut sets, provider, EmoteMap::new());
+                    state.set_global_emotes(sets);
+                }
+            }
+            let on = providers.channel(provider);
+            if on != old.channel(provider) || (on && refetch) {
+                if on {
+                    for (channel, room_id) in &self.rooms {
+                        self.spawn_channel(provider, channel, room_id);
+                    }
+                } else {
+                    for c in &mut state.channels {
+                        set(&mut c.emotes, provider, EmoteMap::new());
+                    }
+                }
+            }
         }
     }
 
@@ -118,24 +226,11 @@ impl EmoteLoader {
     }
 
     pub fn load_globals(&self) {
-        let client = self.client.clone();
-        self.spawn(async move {
-            bttv::fetch_global(&client)
-                .await
-                .map(|e| Loaded::GlobalEmotes(Provider::Bttv, e))
-        });
-        let client = self.client.clone();
-        self.spawn(async move {
-            ffz::fetch_global(&client)
-                .await
-                .map(|e| Loaded::GlobalEmotes(Provider::Ffz, e))
-        });
-        let client = self.client.clone();
-        self.spawn(async move {
-            seventv::fetch_global(&client)
-                .await
-                .map(|e| Loaded::GlobalEmotes(Provider::SevenTv, e))
-        });
+        for provider in PROVIDERS {
+            if self.providers.global(provider) {
+                self.spawn_global(provider);
+            }
+        }
         // Application::initialize: Chatterino and FFZ badges load once.
         let client = self.client.clone();
         self.spawn(async move {
@@ -149,6 +244,41 @@ impl EmoteLoader {
                 .await
                 .map(Loaded::FfzBadges)
         });
+    }
+
+    fn spawn_global(&self, provider: Provider) {
+        let client = self.client.clone();
+        self.spawn(async move {
+            let emotes = match provider {
+                Provider::Bttv => bttv::fetch_global(&client).await,
+                Provider::Ffz => ffz::fetch_global(&client).await,
+                Provider::SevenTv => seventv::fetch_global(&client).await,
+                Provider::Twitch | Provider::Emoji => return Err(FetchError::NotFound),
+            };
+            emotes.map(|e| Loaded::GlobalEmotes(provider, e))
+        });
+    }
+
+    /// Fetches one provider's emotes for a channel. FFZ's room also has
+    /// the channel's mod and VIP badges.
+    fn spawn_channel(&self, provider: Provider, channel: &str, room_id: &str) {
+        let (c, id, client) = (channel.to_owned(), room_id.to_owned(), self.client.clone());
+        match provider {
+            Provider::Bttv => self.spawn(async move {
+                let emotes = bttv::fetch_channel(&client, &id, &c).await;
+                channel_emotes(c, Provider::Bttv, emotes)
+            }),
+            Provider::Ffz => self.spawn(async move {
+                ffz::fetch_room(&client, &id)
+                    .await
+                    .map(|room| Loaded::FfzRoom { channel: c, room })
+            }),
+            Provider::SevenTv => self.spawn(async move {
+                let emotes = seventv::fetch_channel(&client, &id).await;
+                channel_emotes(c, Provider::SevenTv, emotes)
+            }),
+            Provider::Twitch | Provider::Emoji => {}
+        }
     }
 
     fn load_global_badges(&self) {
@@ -181,49 +311,55 @@ impl EmoteLoader {
         }
         self.last_reload.insert(channel.to_owned(), now);
 
-        let (c, id, client) = (channel.to_owned(), room_id.clone(), self.client.clone());
-        self.spawn_reload(async move {
-            let room = ffz::fetch_room(&client, &id).await.map(|room| {
-                let has = !room.emotes.is_empty();
-                let channel = c.clone();
-                (Loaded::FfzRoom { channel, room }, has)
+        if self.providers.ffz_channel {
+            let (c, id, client) = (channel.to_owned(), room_id.clone(), self.client.clone());
+            self.spawn_reload(async move {
+                let room = ffz::fetch_room(&client, &id).await.map(|room| {
+                    let has = !room.emotes.is_empty();
+                    let channel = c.clone();
+                    (Loaded::FfzRoom { channel, room }, has)
+                });
+                reloaded(c, "FrankerFaceZ", room)
             });
-            reloaded(c, "FrankerFaceZ", room)
-        });
-        let (c, id, client) = (channel.to_owned(), room_id.clone(), self.client.clone());
-        self.spawn_reload(async move {
-            let emotes = bttv::fetch_channel(&client, &id, &c).await.map(|emotes| {
-                let has = !emotes.is_empty();
-                let channel = c.clone();
-                let provider = Provider::Bttv;
-                (
-                    Loaded::ChannelEmotes {
-                        channel,
-                        provider,
-                        emotes,
-                    },
-                    has,
-                )
+        }
+        if self.providers.bttv_channel {
+            let (c, id, client) = (channel.to_owned(), room_id.clone(), self.client.clone());
+            self.spawn_reload(async move {
+                let emotes = bttv::fetch_channel(&client, &id, &c).await.map(|emotes| {
+                    let has = !emotes.is_empty();
+                    let channel = c.clone();
+                    let provider = Provider::Bttv;
+                    (
+                        Loaded::ChannelEmotes {
+                            channel,
+                            provider,
+                            emotes,
+                        },
+                        has,
+                    )
+                });
+                reloaded(c, "BetterTTV", emotes)
             });
-            reloaded(c, "BetterTTV", emotes)
-        });
-        let (c, id, client) = (channel.to_owned(), room_id, self.client.clone());
-        self.spawn_reload(async move {
-            let emotes = seventv::fetch_channel(&client, &id).await.map(|emotes| {
-                let has = !emotes.is_empty();
-                let channel = c.clone();
-                let provider = Provider::SevenTv;
-                (
-                    Loaded::ChannelEmotes {
-                        channel,
-                        provider,
-                        emotes,
-                    },
-                    has,
-                )
+        }
+        if self.providers.seventv_channel {
+            let (c, id, client) = (channel.to_owned(), room_id.clone(), self.client.clone());
+            self.spawn_reload(async move {
+                let emotes = seventv::fetch_channel(&client, &id).await.map(|emotes| {
+                    let has = !emotes.is_empty();
+                    let channel = c.clone();
+                    let provider = Provider::SevenTv;
+                    (
+                        Loaded::ChannelEmotes {
+                            channel,
+                            provider,
+                            emotes,
+                        },
+                        has,
+                    )
+                });
+                reloaded(c, "7TV", emotes)
             });
-            reloaded(c, "7TV", emotes)
-        });
+        }
         true
     }
 
@@ -259,26 +395,12 @@ impl EmoteLoader {
             return;
         }
         self.rooms.insert(channel.to_owned(), room_id.to_owned());
-
-        let (c, id, client) = (channel.to_owned(), room_id.to_owned(), self.client.clone());
-        self.spawn(async move {
-            let emotes = bttv::fetch_channel(&client, &id, &c).await;
-            channel_emotes(c, Provider::Bttv, emotes)
-        });
-        let (c, id, client) = (channel.to_owned(), room_id.to_owned(), self.client.clone());
-        self.spawn(async move {
-            ffz::fetch_room(&client, &id)
-                .await
-                .map(|room| Loaded::FfzRoom { channel: c, room })
-        });
-        let (c, id, client) = (channel.to_owned(), room_id.to_owned(), self.client.clone());
-        self.spawn(async move {
-            channel_emotes(
-                c,
-                Provider::SevenTv,
-                seventv::fetch_channel(&client, &id).await,
-            )
-        });
+        // `TwitchChannel::refresh*ChannelEmotes` skip providers turned off.
+        for provider in PROVIDERS {
+            if self.providers.channel(provider) {
+                self.spawn_channel(provider, channel, room_id);
+            }
+        }
         if let Some(auth) = self.auth.clone() {
             let (c, id, client) = (channel.to_owned(), room_id.to_owned(), self.client.clone());
             self.spawn(async move {
@@ -298,11 +420,14 @@ impl EmoteLoader {
 
     fn apply(&mut self, state: &mut ChatState, loaded: Loaded) {
         match loaded {
+            // Arrived after its provider was turned off.
+            Loaded::GlobalEmotes(provider, _) if !self.providers.global(provider) => {}
             Loaded::GlobalEmotes(provider, emotes) => {
                 let mut sets = state.global_emotes.clone();
                 set(&mut sets, provider, emotes);
                 state.set_global_emotes(sets);
             }
+            Loaded::ChannelEmotes { provider, .. } if !self.providers.channel(provider) => {}
             Loaded::ChannelEmotes {
                 channel,
                 provider,
@@ -324,7 +449,9 @@ impl EmoteLoader {
             }
             Loaded::FfzRoom { channel, room } => {
                 if let Some(c) = state.channel_mut(&channel) {
-                    set(&mut c.emotes, Provider::Ffz, room.emotes);
+                    if self.providers.ffz_channel {
+                        set(&mut c.emotes, Provider::Ffz, room.emotes);
+                    }
                     c.ffz_badges = room.badges;
                 }
             }
@@ -420,5 +547,69 @@ fn set(sets: &mut EmoteSets, provider: Provider, emotes: EmoteMap) {
         Provider::Ffz => sets.ffz = emotes,
         Provider::SevenTv => sets.seventv = emotes,
         Provider::Twitch | Provider::Emoji => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map(name: &str) -> EmoteMap {
+        let emote = chatterino_providers::Emote {
+            name: name.to_owned(),
+            id: name.to_owned(),
+            provider: Provider::Bttv,
+            images: chatterino_providers::ImageSet::from_urls([None, None, None], [28.0, 28.0]),
+            zero_width: false,
+            tooltip: String::new(),
+            home_page: None,
+        };
+        EmoteMap::from([(name.to_owned(), Arc::new(emote))])
+    }
+
+    #[test]
+    fn provider_toggles_clear_and_ignore_emotes() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut loader = EmoteLoader::new(
+            runtime.handle().clone(),
+            chatterino_providers::http_client(),
+            crate::Repaint::new(|_| {}),
+        );
+        let mut state = ChatState::default();
+        state.open("forsen");
+        loader.apply(
+            &mut state,
+            Loaded::GlobalEmotes(Provider::Bttv, map("FeelsGoodMan")),
+        );
+        loader.apply(
+            &mut state,
+            Loaded::ChannelEmotes {
+                channel: "forsen".into(),
+                provider: Provider::SevenTv,
+                emotes: map("forsenE"),
+            },
+        );
+        assert_eq!(state.global_emotes.bttv.len(), 1);
+        assert_eq!(state.channel("forsen").unwrap().emotes.seventv.len(), 1);
+
+        let off = EmoteProviders {
+            bttv_global: false,
+            seventv_channel: false,
+            ..EmoteProviders::default()
+        };
+        loader.set_providers(off, &mut state);
+        assert!(state.global_emotes.bttv.is_empty());
+        assert!(state.channel("forsen").unwrap().emotes.seventv.is_empty());
+
+        // A fetch that was already running when the provider was turned off.
+        loader.apply(
+            &mut state,
+            Loaded::GlobalEmotes(Provider::Bttv, map("FeelsGoodMan")),
+        );
+        assert!(state.global_emotes.bttv.is_empty());
+        loader.apply(&mut state, Loaded::GlobalEmotes(Provider::Ffz, map("LilZ")));
+        assert_eq!(state.global_emotes.ffz.len(), 1);
     }
 }
