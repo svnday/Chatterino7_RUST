@@ -50,6 +50,9 @@ actions!(
 
 const KEY_CONTEXT: &str = "ChatInput";
 
+/// What a [`ChatInput::masked`] input draws for each character.
+const MASK: char = '•';
+
 /// The input's keys. Call once, when the app starts.
 pub fn bind_keys(cx: &mut App) {
     let context = Some(KEY_CONTEXT);
@@ -117,6 +120,9 @@ pub struct ChatInput {
     editor: Editor,
     focus: FocusHandle,
     pub colors: InputColors,
+    /// A password field: every character is drawn as a bullet, and the
+    /// text can't be copied or cut (`QLineEdit::Password`).
+    pub masked: bool,
     /// The text as last drawn, and where, for clicks and input methods.
     line: Option<WrappedLine>,
     bounds: Option<Bounds<Pixels>>,
@@ -147,6 +153,7 @@ impl ChatInput {
             editor: Editor::default(),
             focus: cx.focus_handle(),
             colors,
+            masked: false,
             line: None,
             enter_accepts: false,
             moved: false,
@@ -178,6 +185,34 @@ impl ChatInput {
         cx.notify();
     }
 
+    /// The text as it is drawn: bullets when [`Self::masked`].
+    fn display_text(&self) -> String {
+        let text = self.editor.text();
+        if self.masked {
+            MASK.to_string().repeat(text.chars().count())
+        } else {
+            text.to_owned()
+        }
+    }
+
+    /// A byte offset in the text as an offset in [`Self::display_text`].
+    fn text_to_display(&self, offset: usize) -> usize {
+        if self.masked {
+            masked_offset(self.editor.text(), offset)
+        } else {
+            offset
+        }
+    }
+
+    /// An offset in [`Self::display_text`] as a byte offset in the text.
+    fn display_to_text(&self, offset: usize) -> usize {
+        if self.masked {
+            unmasked_offset(self.editor.text(), offset)
+        } else {
+            offset
+        }
+    }
+
     /// After anything that changes the text or the selection.
     /// Passes a key on to the owner, unless an input method is composing.
     fn key(&mut self, event: InputEvent, cx: &mut Context<Self>) {
@@ -203,6 +238,9 @@ impl ChatInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if self.masked {
+            return;
+        }
         let selected = self.editor.selected_text();
         if selected.is_empty() {
             // Nothing selected here: the owner may have something.
@@ -213,6 +251,9 @@ impl ChatInput {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if self.masked {
+            return;
+        }
         let selected = self.editor.selected_text();
         if !selected.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
@@ -254,13 +295,14 @@ impl ChatInput {
         let last_row = line.size(self.line_height).height - self.line_height / 2.0;
         position.y = position.y.clamp(px(0.0), last_row.max(px(0.0)));
         match line.closest_index_for_position(position, self.line_height) {
-            Ok(index) | Err(index) => index,
+            Ok(index) | Err(index) => self.display_to_text(index),
         }
     }
 
     /// Where in the last drawn text `index` is, from its top left.
     fn position_of(&self, index: usize) -> Option<Point<Pixels>> {
         let line = self.line.as_ref()?;
+        let index = self.text_to_display(index);
         line.position_for_index(index.min(line.len()), self.line_height)
     }
 
@@ -459,6 +501,18 @@ impl Render for ChatInput {
     }
 }
 
+/// Byte `offset` in `text` as an offset in its bullets.
+fn masked_offset(text: &str, offset: usize) -> usize {
+    text[..offset.min(text.len())].chars().count() * MASK.len_utf8()
+}
+
+/// An offset in the bullets for `text` as a byte offset in `text`.
+fn unmasked_offset(text: &str, offset: usize) -> usize {
+    text.char_indices()
+        .nth(offset / MASK.len_utf8())
+        .map_or(text.len(), |(i, _)| i)
+}
+
 /// Draws the input's text, selection and cursor, and tells the window
 /// where typed text goes.
 struct Line {
@@ -515,7 +569,7 @@ impl Element for Line {
         cx: &mut App,
     ) -> (LayoutId, ()) {
         // As tall as the text is when wrapped at the width on offer.
-        let text = SharedString::from(self.input.read(cx).editor.text().to_owned());
+        let text = SharedString::from(self.input.read(cx).display_text());
         let text_style = window.text_style();
         let font_size = text_style.font_size.to_pixels(window.rem_size());
         let line_height = window.line_height();
@@ -561,7 +615,7 @@ impl Element for Line {
         cx: &mut App,
     ) -> Option<WrappedLine> {
         let input = self.input.read(cx);
-        let text = SharedString::from(input.editor.text().to_owned());
+        let text = SharedString::from(input.display_text());
         let style = window.text_style();
         let run = TextRun {
             len: text.len(),
@@ -572,7 +626,11 @@ impl Element for Line {
             strikethrough: None,
         };
         // Text an input method is composing is underlined.
-        let runs: Vec<TextRun> = match input.editor.marked() {
+        let marked = input
+            .editor
+            .marked()
+            .map(|range| input.text_to_display(range.start)..input.text_to_display(range.end));
+        let runs: Vec<TextRun> = match marked {
             Some(marked) => [
                 (0..marked.start, false),
                 (marked.clone(), true),
@@ -618,7 +676,9 @@ impl Element for Line {
         let focus = input.focus.clone();
         let colors = input.colors;
         let selection = input.editor.selection();
-        let cursor = input.editor.cursor();
+        let selection =
+            input.text_to_display(selection.start)..input.text_to_display(selection.end);
+        let cursor = input.text_to_display(input.editor.cursor());
         window.handle_input(
             &focus,
             ElementInputHandler::new(bounds, self.input.clone()),
@@ -670,6 +730,21 @@ impl Element for Line {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn masked_offsets_map_both_ways() {
+        let text = "aé€b";
+        // a=1 byte, é=2, €=3, b=1; each bullet is 3 bytes.
+        assert_eq!(masked_offset(text, 0), 0);
+        assert_eq!(masked_offset(text, 1), 3);
+        assert_eq!(masked_offset(text, 3), 6);
+        assert_eq!(masked_offset(text, 6), 9);
+        assert_eq!(masked_offset(text, 7), 12);
+        for offset in [0, 1, 3, 6, 7] {
+            assert_eq!(unmasked_offset(text, masked_offset(text, offset)), offset);
+        }
+        assert_eq!(unmasked_offset(text, 100), text.len());
+    }
 
     #[test]
     fn a_selection_over_rows_covers_each_row() {
