@@ -10,6 +10,8 @@ use gpui::{
     prelude::*, px,
 };
 
+use chatterino_session::link_info;
+
 use super::{ChatWindow, split_channel_name};
 use crate::message::{ChatAction, OnAction, theme_color};
 
@@ -139,8 +141,14 @@ impl ChatWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The click that ends a drag selects and does nothing else.
+        if self.has_selection() && !matches!(action, ChatAction::Menu { .. }) {
+            return;
+        }
         match action {
-            ChatAction::OpenLink(url) => open_url(&url),
+            // The unshortened address, when that is on and known.
+            ChatAction::OpenLink(url) => open_url(&link_info::open_url(&url)),
+            ChatAction::JumpToChannel(name) => self.jump_to_channel(&name, cx),
             ChatAction::Mention(user) => {
                 if let Some(entry) = self.inputs.get(&split) {
                     entry.input.update(cx, |input, cx| {
@@ -148,6 +156,7 @@ impl ChatWindow {
                         input.set_text_and_cursor(&text, usize::MAX, cx);
                     });
                     window.focus(&entry.input.read(cx).focus_handle(cx), cx);
+                    self.update_popup(split, cx);
                 }
             }
             ChatAction::Whisper(user) => {
@@ -157,6 +166,7 @@ impl ChatWindow {
                         input.set_text_and_cursor(&text, usize::MAX, cx);
                     });
                     window.focus(&entry.input.read(cx).focus_handle(cx), cx);
+                    self.update_popup(split, cx);
                 }
             }
             ChatAction::Reply { message_id } => {
@@ -172,6 +182,10 @@ impl ChatWindow {
                 if let Some(link) = link {
                     items.push(("Open link", Item::OpenLink(link.clone()), true));
                     items.push(("Copy link", Item::Copy(link), true));
+                }
+                // "Copy selection", shown only with a selection.
+                if let Some(text) = self.selected_text(cx) {
+                    items.push(("Copy selection", Item::Copy(text), true));
                 }
                 if let Some(msg) = self.split_message(split, seq) {
                     items.push(("Copy message", Item::Copy(copy_text(&msg, false)), true));
@@ -262,7 +276,7 @@ impl ChatWindow {
                                 return;
                             }
                             match &item {
-                                Item::OpenLink(url) => open_url(url),
+                                Item::OpenLink(url) => open_url(&link_info::open_url(url)),
                                 Item::Copy(text) => {
                                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                                 }

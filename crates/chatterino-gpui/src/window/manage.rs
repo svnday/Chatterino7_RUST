@@ -186,6 +186,38 @@ impl ChatWindow {
         self.layout_changed(cx);
     }
 
+    /// `Notebook::jumpToChannel` (C++ `Link::JumpToChannel`): the first
+    /// split showing `name`, or a new tab for it.
+    pub(super) fn jump_to_channel(&mut self, name: &str, cx: &mut Context<Self>) {
+        let found = self
+            .session
+            .layout
+            .main_window_mut()
+            .tabs
+            .iter()
+            .enumerate()
+            .find_map(|(index, tab)| {
+                tab.splits
+                    .splits()
+                    .into_iter()
+                    .find(|s| s.kind == "twitch" && s.channel.eq_ignore_ascii_case(name))
+                    .map(|s| (index, s.id))
+            });
+        match found {
+            Some((index, split)) => {
+                self.focus_split = Some(split);
+                self.select_tab(index, cx);
+            }
+            None => {
+                let channel = normalize_channel(name);
+                if !channel.is_empty() {
+                    self.apply_channel(PromptKind::NewTab, &channel);
+                    self.layout_changed(cx);
+                }
+            }
+        }
+    }
+
     pub(super) fn apply_channel(&mut self, kind: PromptKind, channel: &str) {
         match kind {
             PromptKind::NewTab => {

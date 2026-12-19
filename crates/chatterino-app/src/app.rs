@@ -435,7 +435,7 @@ impl ChatterinoApp {
         );
         migrate_highlight_settings(&mut session.settings, cc.storage);
         let current_username = accounts::current_username(&session.settings);
-        crate::link_info::init(runtime.clone(), http.clone(), cc.egui_ctx.clone());
+        crate::link_info::init(runtime.clone(), http.clone(), repaint_handle(&cc.egui_ctx));
         crate::updates::init(
             runtime.clone(),
             http.clone(),
@@ -629,41 +629,6 @@ impl ChatterinoApp {
         self.session.switch_account(account);
     }
 
-    /// Stores the account and switches to it, like `logInWithCredentials`
-    /// in the C++ `LoginDialog.cpp`. Returns an error listing missing fields.
-    fn log_in_with_credentials(
-        &mut self,
-        user_id: &str,
-        username: &str,
-        client_id: &str,
-        oauth_token: &str,
-    ) -> Result<(), String> {
-        let missing: Vec<&str> = [
-            ("Missing user ID", user_id),
-            ("Missing username", username),
-            ("Missing Client ID", client_id),
-            ("Missing OAuth Token", oauth_token),
-        ]
-        .into_iter()
-        .filter(|(_, v)| v.trim().is_empty())
-        .map(|(msg, _)| msg)
-        .collect();
-        if !missing.is_empty() {
-            return Err(missing.join("\n"));
-        }
-        let account = Account {
-            login: username.trim().to_lowercase(),
-            user_id: user_id.trim().to_owned(),
-            client_id: client_id.trim().to_owned(),
-            token: chatterino_twitch::auth::clean_token(oauth_token),
-        };
-        accounts::add(&mut self.session.settings, &account).map_err(|err| {
-            format!("Could not save the account in the credential manager: {err}")
-        })?;
-        self.session.settings.save();
-        Ok(())
-    }
-
     /// "Paste login info": reads the `oauth_token=...;client_id=...;...`
     /// text copied from the login page, then clears the clipboard so the
     /// credentials don't get pasted somewhere by accident.
@@ -678,22 +643,7 @@ impl ChatterinoApp {
         if let Ok(mut clipboard) = arboard::Clipboard::new() {
             let _ = clipboard.set_text(String::new());
         }
-        let info = match accounts::PastedLogin::parse(&text) {
-            Ok(info) => info,
-            Err(missing) => {
-                self.login.error = Some(format!(
-                    "The clipboard doesn't contain login info (missing {}). Log in in the browser and press the copy button on the page first.",
-                    missing.join(", ")
-                ));
-                return;
-            }
-        };
-        match self.log_in_with_credentials(
-            &info.user_id,
-            &info.username,
-            &info.client_id,
-            &info.oauth_token,
-        ) {
+        match accounts::log_in_with_pasted(&mut self.session.settings, &text) {
             Ok(()) => self.login = LoginDialog::default(),
             Err(err) => self.login.error = Some(err),
         }
@@ -813,7 +763,13 @@ impl ChatterinoApp {
                 self.login.client_id.clone(),
                 self.login.oauth_token.clone(),
             );
-            match self.log_in_with_credentials(&user_id, &username, &client_id, &token) {
+            match accounts::log_in_with_credentials(
+                &mut self.session.settings,
+                &user_id,
+                &username,
+                &client_id,
+                &token,
+            ) {
                 Ok(()) => self.login = LoginDialog::default(),
                 Err(err) => self.login.error = Some(err),
             }

@@ -10,9 +10,7 @@
 pub mod about;
 pub mod accounts;
 pub mod commands;
-pub mod external_tools;
 pub mod filters;
-pub mod general;
 pub mod highlights;
 pub mod hotkeys;
 pub mod ignores;
@@ -22,6 +20,8 @@ pub mod notifications;
 pub mod plugins;
 pub mod table;
 pub mod view;
+
+pub use chatterino_session::settings_pages::{external_tools, general};
 
 use std::path::Path;
 

@@ -172,6 +172,9 @@ impl ChatWindow {
         let mut assets = Assets {
             on_action: &on_action,
             can_reply: false,
+            // Dialogs have no text selection.
+            on_layout: None,
+            selection: None,
             images: &mut self.images,
             badges: &self.session.emotes.badges,
             channel: &channel,
