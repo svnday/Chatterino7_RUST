@@ -105,7 +105,10 @@ impl ChatWindow {
             PromptKind::ChangeChannel(id) => {
                 return self.open_channel_picker(Target::Change(id), cx);
             }
-            PromptKind::NewTab | PromptKind::RenameTab(_) => {}
+            PromptKind::NewTab
+            | PromptKind::RenameTab(_)
+            | PromptKind::RenameGroup(_)
+            | PromptKind::NewGroup(_) => {}
         }
         self.menu = None;
         let colors = self.input_colors();
