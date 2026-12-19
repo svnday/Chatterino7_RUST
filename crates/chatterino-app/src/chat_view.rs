@@ -175,6 +175,20 @@ pub enum ChatAction {
         id: String,
         channel: String,
     },
+    /// "Execute command" (`addCommandExecutionContextMenuItems`): run the
+    /// custom command `name` on a message in `channel`, with `words` as its
+    /// input (the command, then the selection or the message text).
+    ExecuteCommand {
+        name: String,
+        channel: String,
+        words: Vec<String>,
+        login: String,
+        message_id: String,
+        text: String,
+        element_text: String,
+        /// Shown in a split (not a popup): `{input.text}` is its input.
+        in_split: bool,
+    },
     /// Start replying to a message (`ChannelView::setInputReply`), by id;
     /// it may be a thread root that is only kept by its thread.
     Reply { message_id: String },
@@ -412,6 +426,8 @@ struct MenuTarget {
     shift: bool,
     /// "Copy selection"'s text, taken when the menu opened.
     selection: Option<String>,
+    /// The clicked element's text (`{element.copytext}` for commands).
+    element_text: String,
 }
 
 /// A split's shown messages and scroll anchor.
@@ -1752,6 +1768,15 @@ impl ChatView {
                             Some(Item::Image { menu, .. }) => menu.clone(),
                             _ => Vec::new(),
                         };
+                        // `addCopyTextToString`, trimmed.
+                        let element_text = match item {
+                            Some(Item::Text { galley, .. }) => galley.text().trim().to_owned(),
+                            Some(Item::Image { menu, .. }) => menu
+                                .first()
+                                .and_then(|m| m.name.clone())
+                                .unwrap_or_default(),
+                            _ => String::new(),
+                        };
                         let selection = (!select.selection.is_empty()).then(|| {
                             full_selection_text(
                                 &select.selection,
@@ -1767,6 +1792,7 @@ impl ChatView {
                             selection,
                             link,
                             images,
+                            element_text,
                             shift: ctx.ui.input(|i| i.modifiers.shift_only()),
                         });
                     }
@@ -1788,20 +1814,14 @@ impl ChatView {
                             let source = Some(msg.channel.trim_start_matches('#'))
                                 .filter(|c| !c.is_empty())
                                 .unwrap_or(&channel.name);
-                            let moderate =
-                                (msg.id.as_ref().is_some_and(|id| !id.text().is_empty())
-                                    && has_mod_rights_in(source))
-                                .then_some(source);
-                            let go_to = offers_go_to.then_some(source);
-                            context_menu(
-                                ui,
-                                target,
-                                msg,
-                                &copy,
-                                reply,
-                                (moderate, go_to),
-                                &mut actions,
-                            );
+                            let place = MenuPlace {
+                                channel: source,
+                                moderate: msg.id.as_ref().is_some_and(|id| !id.text().is_empty())
+                                    && has_mod_rights_in(source),
+                                go_to: offers_go_to,
+                                in_split: pausable,
+                            };
+                            context_menu(ui, target, msg, &copy, reply, &place, &mut actions);
                         }
                     });
                     if !response.context_menu_opened() {
@@ -1835,7 +1855,7 @@ fn context_menu(
     msg: &Message,
     copy_texts: &CopyTexts,
     reply: Option<Option<&Message>>,
-    (moderate, go_to): (Option<&str>, Option<&str>),
+    place: &MenuPlace<'_>,
     actions: &mut Vec<ChatAction>,
 ) {
     // addImageContextMenuItems
@@ -1883,16 +1903,30 @@ fn context_menu(
     if let Some(root) = reply {
         reply_menu_items(ui, msg, root, actions);
     }
-    if let Some(channel) = moderate {
-        ui.separator();
-        moderate_menu(ui, msg, channel, actions);
+    // "Search with …" for selected text.
+    if let Some(selection) = &copy_texts.selection
+        && let Some((url, name)) = search_engine()
+    {
+        let label = if name.is_empty() {
+            "Search".to_owned()
+        } else {
+            format!("Search with {name}")
+        };
+        if ui.button(label).clicked() {
+            open_url(&format!("{url}{}", percent_encode(selection.trim())));
+            ui.close();
+        }
     }
-    if let Some(channel) = go_to
+    if place.moderate {
+        ui.separator();
+        moderate_menu(ui, msg, place.channel, actions);
+    }
+    if place.go_to
         && let Some(id) = msg.id.as_ref().map(ToString::to_string)
         && ui.button("Go to message").clicked()
     {
         actions.push(ChatAction::GoToMessage {
-            channel: channel.to_owned(),
+            channel: place.channel.to_owned(),
             message_id: id,
         });
         ui.close();
@@ -1945,6 +1979,90 @@ fn context_menu(
             copy(ui, &msg.to_json_string());
         }
     }
+
+    // addCommandExecutionContextMenuItems
+    let commands = menu_commands();
+    if !commands.is_empty() {
+        ui.separator();
+        ui.menu_button("Execute command", |ui| {
+            for name in commands.iter() {
+                if ui.button(name).clicked() {
+                    // The command, then the selection or the message text.
+                    let input = copy_texts.selection.as_deref().unwrap_or(&msg.text);
+                    let words = format!("{name} {input}")
+                        .split(' ')
+                        .map(str::to_owned)
+                        .collect();
+                    actions.push(ChatAction::ExecuteCommand {
+                        name: name.clone(),
+                        channel: place.channel.to_owned(),
+                        words,
+                        login: msg.sender_login().unwrap_or("").to_owned(),
+                        message_id: msg.id.as_ref().map(ToString::to_string).unwrap_or_default(),
+                        text: msg.text.to_string(),
+                        element_text: target.element_text.clone(),
+                        in_split: place.in_split,
+                    });
+                    ui.close();
+                }
+            }
+        });
+    }
+}
+
+/// Where a message's context menu is: the message's channel
+/// (`inferChannel`) and the entries it gets there.
+struct MenuPlace<'a> {
+    channel: &'a str,
+    /// "Moderate": the message has an id and we have mod rights.
+    moderate: bool,
+    /// "Go to message".
+    go_to: bool,
+    /// A split's view, not a popup's.
+    in_split: bool,
+}
+
+/// The custom commands with "Show in message menu" ticked
+/// (`showInMsgContextMenu`), by name, kept by the app for every view.
+static MENU_COMMANDS: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+pub fn set_menu_commands(names: Vec<String>) {
+    let changed = MENU_COMMANDS.read().map_or(true, |c| *c != names);
+    if changed && let Ok(mut c) = MENU_COMMANDS.write() {
+        *c = names;
+    }
+}
+
+fn menu_commands() -> Vec<String> {
+    MENU_COMMANDS.read().map(|c| c.clone()).unwrap_or_default()
+}
+
+/// `searchEngineUrl` and `searchEngineName` while `searchEnabled` is on
+/// and the URL isn't empty.
+static SEARCH_ENGINE: std::sync::RwLock<Option<(String, String)>> = std::sync::RwLock::new(None);
+
+pub fn set_search_engine(engine: Option<(String, String)>) {
+    let changed = SEARCH_ENGINE.read().map_or(true, |e| *e != engine);
+    if changed && let Ok(mut e) = SEARCH_ENGINE.write() {
+        *e = engine;
+    }
+}
+
+fn search_engine() -> Option<(String, String)> {
+    SEARCH_ENGINE.read().ok().and_then(|e| e.clone())
+}
+
+/// `QUrl::toPercentEncoding`: everything but `A-Z a-z 0-9 - . _ ~`.
+fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// What the copy entries of the context menu copy.
@@ -4043,6 +4161,11 @@ mod tests {
         assert_eq!(flash_easing(1.0), 1.0);
         assert_eq!(colors.flash(0.1 * FLASH_SECS).a(), colors.flash_start[3]);
         assert_eq!(colors.flash(FLASH_SECS).a(), colors.flash_end[3]);
+    }
+
+    #[test]
+    fn search_queries_are_percent_encoded_like_qurl() {
+        assert_eq!(percent_encode("a b&c/ü~"), "a%20b%26c%2F%C3%BC~");
     }
 
     #[test]
