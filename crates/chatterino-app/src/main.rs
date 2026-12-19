@@ -135,6 +135,8 @@ fn main() -> eframe::Result {
             .with_min_inner_size([240.0, 200.0])
             .with_app_id("chatterino")
             .with_icon(window_icon())
+            // Windows: our own title bar (`BaseWindow`'s custom frame).
+            .with_decorations(!app::custom_frame())
             // Lets the overlay window be see-through; every other window
             // paints an opaque background.
             .with_transparent(true),

@@ -4,6 +4,9 @@ mod overlay;
 mod pinned_banner;
 mod room_modes;
 mod split_menu;
+mod title_bar;
+
+pub use title_bar::custom_frame;
 mod windows;
 
 use std::collections::{HashMap, HashSet};
@@ -799,8 +802,14 @@ impl ChatterinoApp {
         if !self.account_popup {
             return;
         }
-        // Open away from the window edge the button sits on.
-        let (popup_pos, popup_pivot) = match self.session.settings.get(&keys::TAB_DIRECTION) {
+        // Open away from the window edge the button sits on: the title bar
+        // with the custom frame, else the tab bar's.
+        let direction = if custom_frame() {
+            chatterino_settings::enums::NotebookTabLocation::Top
+        } else {
+            self.session.settings.get(&keys::TAB_DIRECTION)
+        };
+        let (popup_pos, popup_pivot) = match direction {
             chatterino_settings::enums::NotebookTabLocation::Bottom => {
                 (button.rect.left_top(), egui::Align2::RIGHT_BOTTOM)
             }
@@ -3325,6 +3334,7 @@ impl eframe::App for ChatterinoApp {
         self.update_drag_pointer(&ctx);
         self.update_tab_highlights();
         self.active_window = self.session.layout.main_index().unwrap_or(0);
+        self.title_bar_panel(ui, true);
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.notebook_ui(ui));
