@@ -2834,12 +2834,20 @@ impl LayoutCtx<'_> {
             copy.push(' ');
             copy.push_str(&layer.name);
         }
-        // `removeSpacesBetweenEmotes`: hug the emote before.
-        if self.elements.remove_emote_spaces && lines.emote_spaced && lines.x > 0.0 {
+        // `removeSpacesBetweenEmotes`: hug the emote image before, if this
+        // one fits on the line with the space (`EmoteImage` only, not
+        // emoji).
+        let emoji = emote.provider == chatterino_providers::Provider::Emoji;
+        if self.elements.remove_emote_spaces
+            && !emoji
+            && lines.emote_spaced
+            && lines.x > 0.0
+            && lines.x + size.x <= lines.max_width
+        {
             lines.x -= lines.space;
         }
         lines.add(size, true, trailing_space, item, (copy, true));
-        lines.emote_spaced = trailing_space;
+        lines.emote_spaced = trailing_space && !emoji;
     }
 
     /// `EmoteElement::addToContainer`: an emote's image for the scale
@@ -3354,7 +3362,10 @@ impl LayoutCtx<'_> {
                     };
                     let large = emote.images.best_for(3.0).map(|i| i.url.clone());
                     let amount = cheer.amount.to_string();
-                    if let Some((url, size)) = self.image(&emote.images) {
+                    // An `EmoteElement`: scaled, or text without images.
+                    if !self.elements.emote_images {
+                        self.text(lines, &cheer.tier.prefix, color, false);
+                    } else if let Some((url, size)) = self.emote_image(&emote.images) {
                         let item = Item::Image {
                             rect: Rect::NOTHING,
                             layers: vec![(url, size)],
