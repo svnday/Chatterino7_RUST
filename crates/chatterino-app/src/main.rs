@@ -25,7 +25,6 @@ mod followed_channels;
 mod fonts;
 mod image_uploader;
 mod images;
-mod link_info;
 mod popup_viewport;
 mod quick_switcher;
 mod reply_thread_popup;
@@ -44,7 +43,7 @@ mod window_hotkeys;
 use chatterino_settings::enums::Renderer;
 use chatterino_settings::{Settings, keys};
 
-use chatterino_session::{accounts, emotes, sound, streamer_mode};
+use chatterino_session::{accounts, emotes, link_info, sound, streamer_mode};
 
 /// `FileLogger`: the file named by `CHATTERINO_LOG_TO_FILE`
 /// (`env::LOG_TO_FILE`), truncated at start.
