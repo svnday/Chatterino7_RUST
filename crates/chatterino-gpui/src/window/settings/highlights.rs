@@ -988,7 +988,7 @@ impl SettingsWindow {
 
         let panel = div()
             .id("hl-dialog")
-            .w(px(560.0))
+            .w(px(700.0))
             .max_h(px(560.0))
             .overflow_y_scroll()
             .flex()
