@@ -371,7 +371,9 @@ fn rgb([r, g, b]: chatterino_core::Rgb) -> Rgba {
 /// A name filled with a 7TV paint (`Paint::getPixmap`). GPUI colors
 /// text per run, not with a brush, so every letter takes the paint's
 /// color at its place in the name; a drop shadow is a copy of the name
-/// in the shadow's color behind it. Image paints stay plain.
+/// in the shadow's color behind it, with fainter ones around it for
+/// its blur. Image paints stay plain, and a gradient that runs straight
+/// up or down shows as its middle color.
 fn painted_name(text: &str, color: Rgba, paint: &Paint, style: &Style) -> Div {
     let user = [color.r, color.g, color.b].map(|c| (c * 255.0).round() as u8);
     // The colon after a name keeps the name's color.
@@ -400,17 +402,40 @@ fn painted_name(text: &str, color: Rgba, paint: &Paint, style: &Style) -> Div {
         .relative()
         .text_color(color)
         .font_weight(FontWeight::BOLD);
-    if style.badges.paint_shadows {
+    // An image paint stays plain, shadows included, as in egui until
+    // its image is read.
+    if style.badges.paint_shadows && !highlights.is_empty() {
+        // How many copies around the offset stand in for the blur.
+        const BLUR_STEPS: usize = 8;
+        let copy = |x: f32, y: f32, [r, g, b, a]: chatterino_core::theme::Rgba| {
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .text_color(theme_color([r, g, b, a]))
+                .child(label.clone())
+        };
         // Each shadow lies under the name and the shadows before it.
         for shadow in paint.shadows.iter().rev().filter(|s| s.is_valid()) {
-            word = word.child(
-                div()
-                    .absolute()
-                    .left(px(shadow.x_offset))
-                    .top(px(shadow.y_offset))
-                    .text_color(theme_color(shadow.color))
-                    .child(label.clone()),
-            );
+            let radius = if style.badges.large_paint_shadows {
+                shadow.radius * 3.0
+            } else {
+                shadow.radius
+            };
+            // A soft blur: a dim copy at the offset and fainter ones
+            // around it.
+            let spread = (radius / 2.0).min(4.0);
+            let [r, g, b, a] = shadow.color;
+            let ring = (u32::from(a) / (BLUR_STEPS as u32 / 2)) as u8;
+            for i in 0..BLUR_STEPS {
+                let angle = i as f32 / BLUR_STEPS as f32 * std::f32::consts::TAU;
+                word = word.child(copy(
+                    shadow.x_offset + angle.cos() * spread,
+                    shadow.y_offset + angle.sin() * spread,
+                    [r, g, b, ring],
+                ));
+            }
+            word = word.child(copy(shadow.x_offset, shadow.y_offset, [r, g, b, a / 2]));
         }
     }
     word.child(
