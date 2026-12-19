@@ -8,6 +8,7 @@ mod emote_picker;
 mod followed;
 mod manage;
 mod quick_switcher;
+mod reply_thread;
 mod search;
 mod typing;
 mod user_card;

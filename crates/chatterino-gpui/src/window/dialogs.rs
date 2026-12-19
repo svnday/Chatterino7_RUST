@@ -21,6 +21,7 @@ use chatterino_core::layout::SplitId;
 use super::ChatWindow;
 use super::chatter_list::ChatterListDialog;
 use super::followed::FollowedDialog;
+use super::reply_thread::ThreadDialog;
 use super::search::SearchDialog;
 use super::user_card::CardDialog;
 use std::rc::Rc;
@@ -35,6 +36,7 @@ pub(super) enum Dialog {
     Search(Box<SearchDialog>),
     ChatterList(Box<ChatterListDialog>),
     Followed(Box<FollowedDialog>),
+    Thread(Box<ThreadDialog>),
 }
 
 impl Dialog {
@@ -44,6 +46,7 @@ impl Dialog {
             Self::Search(search) => search.title(),
             Self::ChatterList(list) => list.title(),
             Self::Followed(followed) => followed.title(),
+            Self::Thread(thread) => thread.title(),
         }
     }
 }
@@ -319,6 +322,7 @@ impl ChatWindow {
             Some(Dialog::Search(_)) => DialogKind::Search,
             Some(Dialog::ChatterList(_)) => DialogKind::ChatterList,
             Some(Dialog::Followed(_)) => DialogKind::Followed,
+            Some(Dialog::Thread(_)) => DialogKind::Thread,
             None => return None,
         };
         Some(match kind {
@@ -326,6 +330,7 @@ impl ChatWindow {
             DialogKind::Search => self.render_search(id, window, cx),
             DialogKind::ChatterList => self.render_chatter_list(id, window, cx),
             DialogKind::Followed => self.render_followed(id, window, cx),
+            DialogKind::Thread => self.render_reply_thread(id, window, cx),
         })
     }
 
@@ -343,7 +348,7 @@ impl ChatWindow {
                 cx.notify();
                 close
             }
-            Some(Dialog::Search(_) | Dialog::ChatterList(_)) | None => true,
+            Some(Dialog::Search(_) | Dialog::ChatterList(_) | Dialog::Thread(_)) | None => true,
         }
     }
 
@@ -352,8 +357,13 @@ impl ChatWindow {
             .session
             .settings
             .get(&chatterino_settings::keys::AUTO_CLOSE_USER_POPUP);
+        let thread_auto_close = self
+            .session
+            .settings
+            .get(&chatterino_settings::keys::AUTO_CLOSE_THREAD_POPUP);
         match self.dialogs.get_mut(id) {
             Some(Dialog::UserCard(card)) => auto_close && card.closes_on_focus_loss(),
+            Some(Dialog::Thread(thread)) => thread_auto_close && thread.closes_on_focus_loss(),
             Some(Dialog::Search(_) | Dialog::ChatterList(_) | Dialog::Followed(_)) | None => false,
         }
     }
@@ -365,6 +375,7 @@ enum DialogKind {
     Search,
     ChatterList,
     Followed,
+    Thread,
 }
 
 /// A tooltip with one line of text.
