@@ -79,6 +79,13 @@ pub enum CommandOutput {
 }
 
 enum Update {
+    /// A channel's shared chat session: its channels, or `None` when it
+    /// has none (`refreshSharedChatSessionState`).
+    SharedChat {
+        channel: String,
+        room_id: String,
+        users: Option<Vec<chatterino_core::shared_chat::Participant>>,
+    },
     /// A finished command's message, e.g. "Clip created!" with links.
     Message {
         channel: String,
@@ -294,6 +301,11 @@ pub struct TwitchServices {
     pinned_checked: HashSet<String>,
     /// Channels we moderate: `setMod(true)` fetches the pin again.
     pinned_mods: HashSet<String>,
+    /// `nextSharedChatSessionUpdateTimer_` per channel, while it's in a
+    /// session.
+    shared_chat_next: HashMap<String, Instant>,
+    /// `sharedChatSessionRefreshInterval`.
+    shared_chat_interval: Duration,
 }
 
 impl TwitchServices {
@@ -365,6 +377,8 @@ impl TwitchServices {
             next_pinned_request: 0,
             pinned_checked: HashSet::new(),
             pinned_mods: HashSet::new(),
+            shared_chat_next: HashMap::new(),
+            shared_chat_interval: Duration::from_secs(60),
         }
     }
 
@@ -477,6 +491,84 @@ impl TwitchServices {
                 }
             }
         });
+    }
+
+    /// `sharedChatSessionRefreshInterval`, in seconds (5 to 999).
+    pub fn set_shared_chat_interval(&mut self, secs: i32) {
+        self.shared_chat_interval = Duration::from_secs(secs.clamp(5, 999) as u64);
+    }
+
+    /// `probeSharedChatSession` after a shared message (at most every 30
+    /// seconds), then `nextSharedChatSessionUpdateTimer_` while the
+    /// channel is in a session.
+    fn poll_shared_chat(&mut self, state: &mut ChatState) {
+        self.shared_chat_next
+            .retain(|c, _| state.channel(c).is_some());
+        let can_ask = self.helix.has_credentials();
+        let now = Instant::now();
+        let mut wanted = Vec::new();
+        for channel in &mut state.channels {
+            let probe = std::mem::take(&mut channel.shared_chat.probe_wanted);
+            let Some(room_id) = channel.room_state.room_id.clone() else {
+                continue;
+            };
+            let due = match self.shared_chat_next.get(&channel.name) {
+                Some(next) => *next <= now,
+                None => {
+                    probe
+                        && channel.shared_chat.last_probe.is_none_or(|at| {
+                            at.elapsed() >= chatterino_core::shared_chat::PROBE_INTERVAL
+                        })
+                }
+            };
+            if due && can_ask {
+                channel.shared_chat.last_probe = Some(now);
+                // Asked again when the answer comes.
+                self.shared_chat_next
+                    .insert(channel.name.clone(), now + Duration::from_secs(3600));
+                wanted.push((channel.name.clone(), room_id));
+            }
+        }
+        for (channel, room_id) in wanted {
+            let (helix, tx, ctx) = (self.helix.clone(), self.tx.clone(), self.ctx.clone());
+            self.runtime.spawn(async move {
+                let ids = match helix.get_shared_chat_session(&room_id).await {
+                    Ok(ids) => ids,
+                    Err(err) => {
+                        tracing::warn!("Failed to get shared chat session state: {}", err.message);
+                        Vec::new()
+                    }
+                };
+                let users = if ids.is_empty() {
+                    None
+                } else {
+                    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+                    match helix.fetch_users(&ids, &[]).await {
+                        Ok(users) => Some(
+                            users
+                                .into_iter()
+                                .map(|u| chatterino_core::shared_chat::Participant {
+                                    id: u.id,
+                                    login: u.login,
+                                    display_name: u.display_name,
+                                    avatar: u.profile_image_url,
+                                })
+                                .collect(),
+                        ),
+                        Err(err) => {
+                            tracing::warn!(%err, "Failed to get user info");
+                            None
+                        }
+                    }
+                };
+                let _ = tx.send(Update::SharedChat {
+                    channel,
+                    room_id,
+                    users,
+                });
+                ctx.request_repaint();
+            });
+        }
     }
 
     /// `roomIdChanged` and `setMod(true)` fetch the pinned message.
@@ -1046,6 +1138,7 @@ impl TwitchServices {
     pub fn poll(&mut self, state: &mut ChatState, moderation: &ModerationOptions) {
         self.refresh_eventsub(state);
         self.poll_pinned(state);
+        self.poll_shared_chat(state);
         if let Ok(mut personal) = state.personal_emotes.write() {
             personal.set_own_user(&self.user_id);
         }
@@ -1267,6 +1360,29 @@ impl TwitchServices {
                         }
                     }
                     *own = emotes;
+                }
+            }
+            Update::SharedChat {
+                channel,
+                room_id,
+                users,
+            } => {
+                let Some(chan) = state.channel_mut(&channel) else {
+                    return;
+                };
+                match users {
+                    Some(users) => {
+                        chan.shared_chat.set_session(&room_id, users);
+                        self.shared_chat_next
+                            .insert(channel, Instant::now() + self.shared_chat_interval);
+                    }
+                    None => {
+                        // No session: the next shared message looks again
+                        // right away.
+                        chan.shared_chat.clear_session();
+                        chan.shared_chat.last_probe = None;
+                        self.shared_chat_next.remove(&channel);
+                    }
                 }
             }
             Update::Pinned {

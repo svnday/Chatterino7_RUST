@@ -314,7 +314,12 @@ impl Message {
         self.rare
             .external_badges
             .iter()
-            .filter(|b| !matches!(b.source, BadgeSource::FfzModerator | BadgeSource::FfzVip))
+            .filter(|b| {
+                !matches!(
+                    b.source,
+                    BadgeSource::FfzModerator | BadgeSource::FfzVip | BadgeSource::SharedChat
+                )
+            })
             .map(|b| b.name.clone())
             .collect()
     }

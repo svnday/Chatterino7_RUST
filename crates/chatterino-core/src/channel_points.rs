@@ -454,6 +454,7 @@ mod tests {
             moderation: Default::default(),
             replies: Default::default(),
             similarity: Default::default(),
+            open_room_ids: &[],
         };
         let mut channel = Channel::new("forsen");
         let mut msg = Message::system("my redeemed text");

@@ -372,11 +372,13 @@ pub const CLIENT_MOBILE: &str = "resource:chat/mobile.png";
 /// The ban and trash can moderation buttons (`Resources::buttons`).
 pub const BUTTON_BAN: &str = "resource:buttons/ban.png";
 pub const BUTTON_TRASH_CAN: &str = "resource:buttons/trashCan.png";
+const SHARED_CHAT: &str = chatterino_core::shared_chat::BADGE_IMAGE;
 
 fn builtin(url: &str) -> Option<&'static [u8]> {
     match url {
         BUTTON_BAN => Some(include_bytes!("../../../resources/buttons/ban.png")),
         BUTTON_TRASH_CAN => Some(include_bytes!("../../../resources/buttons/trashCan.png")),
+        SHARED_CHAT => Some(include_bytes!("../../../resources/twitch/sharedChat.png")),
         PLATFORM_TWITCH_18 => Some(include_bytes!(
             "../../../resources/badges/platform-twitch-18.webp"
         )),

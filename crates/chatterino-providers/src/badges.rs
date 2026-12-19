@@ -31,6 +31,9 @@ pub enum BadgeSource {
     FfzModerator,
     /// A channel's custom FFZ VIP badge (`VipBadgeElement`).
     FfzVip,
+    /// The source channel of a shared chat message
+    /// (`makeSharedChatBadge`), drawn before the Twitch badges.
+    SharedChat,
 }
 
 /// One badge (the `Emote` Chatterino keeps for it).

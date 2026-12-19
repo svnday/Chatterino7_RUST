@@ -10,10 +10,11 @@ use std::time::{Duration, Instant};
 pub const AUTO_HIDE: Duration = Duration::from_secs(30);
 
 /// `UsernameDisplayMode`, for [`formatted_user`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NameMode {
     Username,
     LocalizedName,
+    #[default]
     UsernameAndLocalizedName,
 }
 
