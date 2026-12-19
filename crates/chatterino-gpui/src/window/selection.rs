@@ -295,6 +295,12 @@ impl ChatWindow {
             .find(|s| s.id == split)
             .and_then(split_channel_name)?;
         let on_action = Self::on_action(split, cx);
+        // The same items the split draws, moderation buttons included.
+        let moderation = self.split_moderation(split);
+        let style = match &self.moderation_style {
+            Some(style) if moderation => style,
+            _ => &self.style,
+        };
         let view = self.splits.get(&split)?;
         let channel = self.session.state.channel(&channel_name)?;
         let mut lines = Vec::new();
@@ -314,7 +320,7 @@ impl ChatWindow {
                 badges: &self.session.emotes.badges,
                 channel: &channel_name,
             };
-            let texts = row_texts(&message, &self.style, &mut assets);
+            let texts = row_texts(&message, style, &mut assets);
             let end = range.end.min(texts.len());
             let start = range.start.min(end);
             let line: Vec<String> = texts[start..end].iter().flatten().cloned().collect();

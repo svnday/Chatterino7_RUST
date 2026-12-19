@@ -9,14 +9,17 @@
 //! (`ChannelView::handleLinkClick`, `addContextMenuItems`).
 
 use std::rc::Rc;
+use std::sync::{Arc, LazyLock};
 
+use chatterino_core::moderation_actions::{self, ActionImage, ModerationAction};
 use chatterino_core::theme::Theme;
 use chatterino_core::threads::Reply;
+use chatterino_core::words::WordAction;
 use chatterino_core::{HeaderKind, Message, MessageKind, Word};
 use chatterino_providers::badges::{BadgeSource, ExternalBadge};
 use chatterino_providers::{Emote, ImageSet};
-use chatterino_session::BadgeOptions;
 use chatterino_session::emotes::Badges;
+use chatterino_session::{BadgeOptions, link_info};
 use chatterino_settings::enums::{KeyboardModifier, UsernameRightClickBehavior};
 use gpui::{
     AnyElement, App, Bounds, Div, FontWeight, Modifiers, MouseButton, Pixels, Rgba, SharedString,
@@ -53,10 +56,36 @@ pub struct Style {
     pub name_right_click: NameRightClick,
     /// Replies show who they answer (not `hideReplyContext`).
     pub reply_context: bool,
+    /// The split is in moderation mode: its messages get these buttons.
+    pub moderation: Option<Moderation>,
     /// "Visible badges".
     pub badges: BadgeOptions,
     /// The window's scale, which picks 1x, 2x or 4x images.
     pub pixels_per_point: f32,
+}
+
+/// The moderation buttons of a split in moderation mode
+/// (`TwitchModerationElement`).
+#[derive(Clone)]
+pub struct Moderation {
+    pub actions: Arc<[ModerationAction]>,
+    /// Our login: only the broadcaster gets buttons on moderators.
+    pub me: Option<Arc<str>>,
+}
+
+/// The built-in ban and delete icons.
+fn builtin_button(image: ActionImage<'_>) -> Option<Loaded> {
+    static BAN: LazyLock<Option<Loaded>> = LazyLock::new(|| {
+        crate::images::load(include_bytes!("../../../resources/buttons/ban.png").to_vec())
+    });
+    static TRASH_CAN: LazyLock<Option<Loaded>> = LazyLock::new(|| {
+        crate::images::load(include_bytes!("../../../resources/buttons/trashCan.png").to_vec())
+    });
+    match image {
+        ActionImage::Ban => BAN.clone(),
+        ActionImage::TrashCan => TRASH_CAN.clone(),
+        ActionImage::Url(_) => None,
+    }
 }
 
 /// What a click in a message asks for.
@@ -64,6 +93,21 @@ pub struct Style {
 pub enum ChatAction {
     /// `Link::Url`.
     OpenLink(String),
+    /// A moderation button (`Link::UserAction`): run its command with
+    /// this message's sender, id and text filled in.
+    Moderate {
+        action: String,
+        login: String,
+        message_id: String,
+        text: String,
+    },
+    /// AutoMod's Allow or Deny on a held message.
+    AutoMod { allow: bool, id: String },
+    /// `Link::CopyToClipboard`.
+    CopyText(String),
+    /// A `#channel` word: show that channel's split, or open it in a
+    /// new tab (`Link::JumpToChannel`).
+    JumpToChannel(String),
     /// Left click on a name or mention (`Link::UserInfo`).
     UserCard { login: String },
     /// Right click on a name: `@name` goes to the input.
@@ -134,10 +178,54 @@ pub type OnAction = Rc<dyn Fn(ChatAction, &mut Window, &mut App)>;
 /// its image.
 struct Tip {
     lines: Vec<(Option<Loaded>, SharedString)>,
+    /// A link's preview (`ChannelView::setLinkInfoTooltip`): wrapped
+    /// text under a thumbnail fitted to the "thumbnail size" setting.
+    /// Read from the resolver each time it draws, so an answer that
+    /// arrives while it shows replaces "Loading...".
+    link: Option<String>,
 }
 
+/// Where a link preview's thumbnail comes from: the window's image
+/// cache, asked only while the preview shows.
+pub type Thumbnails = Rc<dyn Fn(&str, &mut App) -> Option<Loaded>>;
+
+thread_local! {
+    static THUMBNAILS: std::cell::RefCell<Option<Thumbnails>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Sets where link previews get their thumbnails (UI thread only).
+pub fn set_thumbnails(source: Thumbnails) {
+    THUMBNAILS.with(|slot| *slot.borrow_mut() = Some(source));
+}
+
+/// The widest a link preview's text gets before it wraps.
+const LINK_TIP_WIDTH: f32 = 400.0;
+
 impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let options = link_info::options();
+        if let Some(url) = &self.link {
+            // An empty tooltip hides it.
+            let Some(info) = link_info::lookup(url).filter(|info| !info.tooltip.is_empty()) else {
+                return div().into_any_element();
+            };
+            // Streamer mode shows no thumbnails.
+            let thumbnail = info
+                .thumbnail
+                .filter(|_| options.thumbnail_size > 0 && !options.hide_thumbnails)
+                .and_then(|url| {
+                    let source = THUMBNAILS.with(|slot| slot.borrow().clone())?;
+                    source(&url, cx)
+                });
+            self.lines = vec![(thumbnail, info.tooltip.into())];
+        }
+        let link = self.link.is_some();
+        // `emotesTooltipPreview`: emote and badge images can be off, or
+        // shown only while Shift alone is held.
+        let held = window.modifiers();
+        let only_shift = held.shift && !held.control && !held.alt && !held.platform;
+        let images = link || options.show_thumbnail(only_shift);
         let mut tip = div()
             .flex()
             .flex_col()
@@ -150,10 +238,20 @@ impl Render for Tip {
             .bg(gpui::rgb(0x00_0000))
             .text_color(gpui::rgb(0xff_ffff))
             .text_size(px(13.0));
+        if link {
+            tip = tip.max_w(px(LINK_TIP_WIDTH));
+        }
         for (i, (image, text)) in self.lines.iter().enumerate() {
-            if let Some(loaded) = image {
-                // Up to three times its size in chat, as the 3x image.
-                let scale = (112.0 / loaded.size[1].max(1.0)).clamp(1.0, 3.0);
+            if let Some(loaded) = image.as_ref().filter(|_| images) {
+                let scale = if link {
+                    // Fitted into the thumbnail box, keeping its shape.
+                    let side = options.thumbnail_size as f32;
+                    side / loaded.size[0].max(loaded.size[1]).max(1.0)
+                } else {
+                    // Up to three times its size in chat, as the 3x
+                    // image, times `emoteTooltipScale`.
+                    (112.0 / loaded.size[1].max(1.0)).clamp(1.0, 3.0) * options.scale
+                };
                 tip = tip.child(
                     img(loaded.image.clone())
                         .id(i)
@@ -162,10 +260,16 @@ impl Render for Tip {
                 );
             }
             for line in text.lines() {
-                tip = tip.child(SharedString::from(line.to_owned()));
+                let line = SharedString::from(line.to_owned());
+                tip = if link {
+                    // Long previews wrap.
+                    tip.child(div().max_w(px(LINK_TIP_WIDTH - 16.0)).child(line))
+                } else {
+                    tip.child(line)
+                };
             }
         }
-        tip
+        tip.into_any_element()
     }
 }
 
@@ -176,6 +280,19 @@ pub fn tooltip(
     move |_, cx| {
         cx.new(|_| Tip {
             lines: lines.clone(),
+            link: None,
+        })
+        .into()
+    }
+}
+
+/// A link's preview: its thumbnail, if any, over what the link resolver
+/// said about it.
+fn link_tooltip(url: String) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    move |_, cx| {
+        cx.new(|_| Tip {
+            lines: Vec::new(),
+            link: Some(url.clone()),
         })
         .into()
     }
@@ -214,6 +331,7 @@ impl Style {
             hide_moderation_actions: false,
             hide_restricted: false,
             reply_context: true,
+            moderation: None,
             name_right_click: NameRightClick::default(),
             badges: BadgeOptions::default(),
             pixels_per_point: 1.0,
@@ -267,6 +385,8 @@ struct Row<'a, 'b> {
     next_text: Option<String>,
     /// Each item's copy text, kept only when asked for.
     texts: Option<Vec<Option<String>>>,
+    /// The message, for its moderation buttons.
+    msg: Option<&'a Message>,
     style: &'a Style,
     assets: &'a mut Assets<'b>,
 }
@@ -457,7 +577,14 @@ impl Row<'_, '_> {
                 *hit.borrow_mut() = Some(url.clone());
             });
         }
-        word.on_click(move |_, window, cx| on(action.clone(), window, cx))
+        // `linksDoubleClickOnly`: only a double click opens links
+        // (`ChannelView::mouseDoubleClickEvent`).
+        let double = link_info::options().double_click_only;
+        word.on_click(move |event, window, cx| {
+            if !double || event.click_count() == 2 {
+                on(action.clone(), window, cx);
+            }
+        })
     }
 
     /// A right click on the sender's name
@@ -521,13 +648,70 @@ impl Row<'_, '_> {
         word
     }
 
+    /// `TwitchModerationElement::addToContainer`: a 16×16 button per
+    /// moderation action of a split in moderation mode.
+    fn moderation_buttons(&mut self, msg: &Message) {
+        let Some(moderation) = &self.style.moderation else {
+            return;
+        };
+        let style = self.style;
+        for (i, action) in moderation.actions.iter().enumerate() {
+            let image = action.image().and_then(|image| match image {
+                ActionImage::Url(url) => match self.assets.images.get(url) {
+                    Lookup::Ready(loaded) => Some(loaded),
+                    Lookup::Loading | Lookup::Failed => None,
+                },
+                builtin => builtin_button(builtin),
+            });
+            let mut button = div()
+                .flex_none()
+                .size(px(16.0))
+                // Centered on the text line.
+                .mb((style.font_size * 1.3 - px(16.0)).max(px(0.0)) / 2.0);
+            button = match image {
+                Some(loaded) => button.child(img(loaded.image).id(("moderation", i)).size_full()),
+                // No icon: two short lines, such as "10" over "m".
+                None => button
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(8.0))
+                    .line_height(px(8.0))
+                    .text_color(style.system)
+                    .child(SharedString::from(action.line1.clone()))
+                    .child(SharedString::from(action.line2.clone())),
+            };
+            let click = ChatAction::Moderate {
+                action: action.action.clone(),
+                login: msg.sender_login().unwrap_or("").to_owned(),
+                message_id: msg.id.as_ref().map(ToString::to_string).unwrap_or_default(),
+                text: msg.text.to_string(),
+            };
+            let button = self.clickable(button, click, None);
+            self.push_any(button.into_any_element());
+        }
+    }
+
     /// Text that runs `action` when clicked.
     fn link(&mut self, text: &str, color: Rgba, bold: bool, action: ChatAction) {
         if text.is_empty() {
             return;
         }
         let word = self.word_div(text, color, bold);
-        let word = self.clickable(word, action, None);
+        // Every link shown asks the resolver about itself
+        // (`MessageBuilder::addLink`); the answer shows on hover.
+        let preview = match &action {
+            ChatAction::OpenLink(url) if link_info::options().link_info => {
+                link_info::prefetch(url);
+                Some(url.clone())
+            }
+            _ => None,
+        };
+        let mut word = self.clickable(word, action, None);
+        if let Some(url) = preview {
+            word = word.tooltip(link_tooltip(url));
+        }
         self.push_any(word.into_any_element());
     }
 
@@ -686,8 +870,8 @@ impl Row<'_, '_> {
                 }
             }
             Word::ChannelLink { .. } => {
-                if let Some((text, _)) = word.channel_link(text) {
-                    self.text(text, link_color);
+                if let Some((text, name)) = word.channel_link(text) {
+                    self.link(text, link_color, false, ChatAction::JumpToChannel(name));
                 }
             }
             Word::Emote { emote, layers, .. } => {
@@ -726,12 +910,43 @@ impl Row<'_, '_> {
                 )));
                 self.name(&mention.text, color, &mention.login, right);
             }
-            Word::Button(button) => self.bold(&button.text, rgb(button.color)),
+            Word::Button(button) => match &button.action {
+                WordAction::AutoModAllow(id) | WordAction::AutoModDeny(id) => {
+                    let allow = matches!(button.action, WordAction::AutoModAllow(_));
+                    let action = ChatAction::AutoMod {
+                        allow,
+                        id: id.clone(),
+                    };
+                    self.link(&button.text, rgb(button.color), true, action);
+                }
+                // Link-colored text (`MessageColor::Link`), not bold.
+                WordAction::CopyToClipboard(text) => {
+                    self.link(
+                        &button.text,
+                        link_color,
+                        false,
+                        ChatAction::CopyText(text.clone()),
+                    );
+                }
+                WordAction::Url(url) => {
+                    self.link(
+                        &button.text,
+                        link_color,
+                        false,
+                        ChatAction::OpenLink(url.clone()),
+                    );
+                }
+            },
             Word::LineBreak => self.line_break(),
             // Only shown where several channels meet, such as /mentions.
             Word::ChannelName(_) => {}
             Word::Timestamp(time) => {
                 self.text(&time.format(TIMESTAMP_FORMAT).to_string(), style.system);
+                // AutoMod and suspicious user lines: the buttons act on
+                // the user named next (`eventsub/MessageBuilder.cpp`).
+                if let Some(msg) = self.msg {
+                    self.moderation_buttons(msg);
+                }
             }
         }
     }
@@ -778,7 +993,7 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
 
 /// The row's items, in order.
 fn build<'a, 'b>(
-    msg: &Message,
+    msg: &'a Message,
     style: &'a Style,
     assets: &'a mut Assets<'b>,
     texts: bool,
@@ -803,6 +1018,7 @@ fn build<'a, 'b>(
         structural: false,
         next_text: None,
         texts: texts.then(Vec::new),
+        msg: Some(msg),
         style,
         assets,
     };
@@ -854,6 +1070,14 @@ fn build<'a, 'b>(
             }
         }
     } else {
+        // Held messages get theirs on their second line instead.
+        let inner_timestamp = msg.words.iter().any(|w| matches!(w, Word::Timestamp(_)));
+        if let Some(moderation) = &style.moderation
+            && !inner_timestamp
+            && moderation_actions::has_buttons(msg, moderation.me.as_deref())
+        {
+            out.moderation_buttons(msg);
+        }
         out.badges(msg);
         let name_color = rgb(msg.name_color);
         // appendUsername: the link holds the display name, or the login

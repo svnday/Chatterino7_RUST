@@ -1,6 +1,7 @@
 //! What clicks in the chat do (`ChannelView::handleLinkClick`) and the
 //! right-click menu (`ChannelView::addContextMenuItems`).
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use chatterino_core::layout::SplitId;
@@ -9,6 +10,8 @@ use gpui::{
     ClipboardItem, Context, Focusable, MouseButton, Pixels, Point, SharedString, Window, div,
     prelude::*, px,
 };
+
+use chatterino_session::{commands, link_info};
 
 use super::{ChatWindow, split_channel_name};
 use crate::message::{ChatAction, OnAction, theme_color};
@@ -83,6 +86,17 @@ impl ChatWindow {
         })
     }
 
+    /// Whether `split` is in moderation mode (`Split::moderationMode`).
+    pub(super) fn split_moderation(&self, split: SplitId) -> bool {
+        self.session
+            .layout
+            .windows
+            .iter()
+            .flat_map(|window| &window.tabs)
+            .flat_map(|tab| tab.splits.splits())
+            .any(|s| s.id == split && s.moderation_mode)
+    }
+
     /// The channel `split` shows.
     pub(super) fn split_channel(&self, split: SplitId) -> Option<&Channel> {
         let name = self
@@ -144,7 +158,50 @@ impl ChatWindow {
             return;
         }
         match action {
-            ChatAction::OpenLink(url) => open_url(&url),
+            // The unshortened address, when that is on and known.
+            ChatAction::OpenLink(url) => open_url(&link_info::open_url(&url)),
+            ChatAction::CopyText(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            ChatAction::AutoMod { allow, id } => {
+                let Some(channel) = self.split_channel(split).map(|c| c.name.clone()) else {
+                    return;
+                };
+                let Some(user_id) = self.session.account.as_ref().map(|a| a.user_id.clone()) else {
+                    return;
+                };
+                let helix = self.session.helix.clone();
+                self.session.services.spawn_command(channel, async move {
+                    let action = if allow { "ALLOW" } else { "DENY" };
+                    let error = helix
+                        .manage_automod_messages(&user_id, &id, action)
+                        .await
+                        .err()?;
+                    Some(chatterino_session::automod_error_message(allow, &error))
+                });
+            }
+            // `ChannelView::handleLinkClick`, `Link::UserAction`: fill in
+            // the message's variables, then run it like typed text.
+            ChatAction::Moderate {
+                action,
+                login,
+                message_id,
+                text,
+            } => {
+                use chatterino_core::commands::{Command, MessageVars, exec_custom_command};
+                let Some(channel) = self.split_channel(split).map(|c| c.name.clone()) else {
+                    return;
+                };
+                let mut env = commands::command_env(&self.session, &channel);
+                env.message = Some(MessageVars {
+                    login_name: login,
+                    id: message_id,
+                    text,
+                });
+                let command = Command::new("(modaction)", &action);
+                let value = exec_custom_command(&[], &command, &env, &HashMap::new());
+                commands::run_input(self, &channel, split, &value, None);
+                cx.notify();
+            }
+            ChatAction::JumpToChannel(name) => self.jump_to_channel(&name, cx),
             ChatAction::Mention(user) => {
                 if let Some(entry) = self.inputs.get(&split) {
                     entry.input.update(cx, |input, cx| {
@@ -152,6 +209,7 @@ impl ChatWindow {
                         input.set_text_and_cursor(&text, usize::MAX, cx);
                     });
                     window.focus(&entry.input.read(cx).focus_handle(cx), cx);
+                    self.update_popup(split, cx);
                 }
             }
             ChatAction::Whisper(user) => {
@@ -161,6 +219,7 @@ impl ChatWindow {
                         input.set_text_and_cursor(&text, usize::MAX, cx);
                     });
                     window.focus(&entry.input.read(cx).focus_handle(cx), cx);
+                    self.update_popup(split, cx);
                 }
             }
             ChatAction::Reply { message_id } => {
@@ -170,8 +229,7 @@ impl ChatWindow {
                 let channel = self.split_channel_name(split).unwrap_or_default();
                 self.open_user_card(split, &login, &channel, cx);
             }
-            // The reply thread popup isn't ported.
-            ChatAction::ViewThread { .. } => {}
+            ChatAction::ViewThread { root_id } => self.open_reply_thread(split, &root_id, cx),
             ChatAction::Menu { seq, link } => {
                 let mut items = Vec::new();
                 if let Some(link) = link {
@@ -271,7 +329,7 @@ impl ChatWindow {
                                 return;
                             }
                             match &item {
-                                Item::OpenLink(url) => open_url(url),
+                                Item::OpenLink(url) => open_url(&link_info::open_url(url)),
                                 Item::Copy(text) => {
                                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                                 }

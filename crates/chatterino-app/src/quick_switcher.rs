@@ -88,7 +88,7 @@ impl QuickSwitcher {
                     self.selected = 0;
                 }
                 for (i, item) in items.iter().enumerate() {
-                    let label = label(item, tabs);
+                    let label = item.label(tabs);
                     let row = ui.selectable_label(i == self.selected, label);
                     if row.clicked() {
                         chosen = Some(i);
@@ -111,22 +111,5 @@ impl QuickSwitcher {
             Item::NewTab(name) => Choice::NewTab(name),
             Item::NewPopup(name) => Choice::NewPopup(name),
         })
-    }
-}
-
-/// `SwitchSplitItem::paint` / `NewTabItem` / `NewPopupItem`: the channel and its tab's title.
-fn label(item: &Item, tabs: &[TabEntry]) -> String {
-    match item {
-        Item::NewTab(name) => Item::new_tab_text(name),
-        Item::NewPopup(name) => Item::new_popup_text(name),
-        Item::Switch { tab, split } => {
-            let Some(entry) = tabs.iter().find(|t| t.uid == *tab) else {
-                return String::new();
-            };
-            match split.and_then(|s| entry.splits.iter().find(|(id, _)| *id == s)) {
-                Some((_, channel)) => format!("{channel}    ({})", entry.title),
-                None => entry.title.clone(),
-            }
-        }
     }
 }

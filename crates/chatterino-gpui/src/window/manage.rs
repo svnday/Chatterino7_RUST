@@ -7,6 +7,7 @@ use chatterino_core::layout::{self, Direction, Split, SplitId, SplitTree, Tab};
 use gpui::{Context, Div, Focusable, SharedString, Window, div, prelude::*, px, rgba};
 
 use super::ChatWindow;
+use super::channel_picker::Target;
 use crate::input::{Cancelled, ChatInput, Submit};
 use crate::message::theme_color;
 
@@ -89,6 +90,17 @@ pub(super) fn close_tab(window: &mut layout::Window, index: usize) {
 impl ChatWindow {
     pub(super) fn open_prompt(&mut self, kind: PromptKind, cx: &mut Context<Self>) {
         self.menu = None;
+        // Splits get the full channel picker.
+        match kind {
+            PromptKind::AddSplit(relative) => {
+                return self.open_channel_picker(Target::NewSplit(relative), cx);
+            }
+            PromptKind::ChangeChannel(id) => {
+                return self.open_channel_picker(Target::Change(id), cx);
+            }
+            PromptKind::NewTab | PromptKind::RenameTab(_) => {}
+        }
+        self.menu = None;
         let colors = self.input_colors();
         let initial = match kind {
             PromptKind::RenameTab(index) => self
@@ -134,7 +146,7 @@ impl ChatWindow {
         }
     }
 
-    fn find_split(&self, id: SplitId) -> Option<&Split> {
+    pub(super) fn find_split(&self, id: SplitId) -> Option<&Split> {
         self.session
             .layout
             .windows
@@ -172,7 +184,37 @@ impl ChatWindow {
         self.layout_changed(cx);
     }
 
-    fn apply_channel(&mut self, kind: PromptKind, channel: &str) {
+    /// `Notebook::jumpToChannel` (C++ `Link::JumpToChannel`): the first
+    /// split showing `name`, or a new tab for it.
+    pub(super) fn jump_to_channel(&mut self, name: &str, cx: &mut Context<Self>) {
+        let found = self
+            .window_mut()
+            .tabs
+            .iter()
+            .enumerate()
+            .find_map(|(index, tab)| {
+                tab.splits
+                    .splits()
+                    .into_iter()
+                    .find(|s| s.kind == "twitch" && s.channel.eq_ignore_ascii_case(name))
+                    .map(|s| (index, s.id))
+            });
+        match found {
+            Some((index, split)) => {
+                self.focus_split = Some(split);
+                self.select_tab(index, cx);
+            }
+            None => {
+                let channel = normalize_channel(name);
+                if !channel.is_empty() {
+                    self.apply_channel(PromptKind::NewTab, &channel);
+                    self.layout_changed(cx);
+                }
+            }
+        }
+    }
+
+    pub(super) fn apply_channel(&mut self, kind: PromptKind, channel: &str) {
         match kind {
             PromptKind::NewTab => {
                 let id = self.session.ids.next_id();

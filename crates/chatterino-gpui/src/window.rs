@@ -1,12 +1,16 @@
 //! The main window: the tab bar, the selected tab's splits and their chat.
 
+mod channel_picker;
 mod chat;
 mod chatter_list;
 mod dialogs;
 mod emote_picker;
+mod followed;
 mod login;
 mod manage;
 mod popups;
+mod quick_switcher;
+mod reply_thread;
 mod search;
 mod selection;
 mod typing;
@@ -129,6 +133,9 @@ pub struct ChatWindow {
     session: Session,
     theme: Theme,
     style: Style,
+    /// `style` with the moderation buttons, for splits in moderation
+    /// mode; `None` without any moderation action.
+    moderation_style: Option<Style>,
     splits: HashMap<SplitId, SplitView>,
     /// The settings generation (and streamer mode) last applied.
     applied: Option<u64>,
@@ -187,6 +194,16 @@ impl ChatWindow {
             chatterino_session::disk_cache(&runtime),
             repaint.clone(),
         );
+        chatterino_session::link_info::init(runtime.clone(), http.clone(), repaint.clone());
+        // Link previews load their thumbnails only while they show.
+        let this = cx.weak_entity();
+        crate::message::set_thumbnails(std::rc::Rc::new(move |url, cx| {
+            let this = this.upgrade()?;
+            this.update(cx, |this, _| match this.images.get(url) {
+                crate::images::Lookup::Ready(loaded) => Some(loaded),
+                crate::images::Lookup::Loading | crate::images::Lookup::Failed => None,
+            })
+        }));
         let session = Session::new(runtime, repaint, http, extra_channels, &Legacy::default());
         // Background work asks to draw through `repaint`; catch up here,
         // on the UI thread.
@@ -212,6 +229,7 @@ impl ChatWindow {
             session,
             theme,
             style,
+            moderation_style: None,
             splits: HashMap::new(),
             applied: None,
             login_warned: false,
@@ -308,6 +326,9 @@ impl ChatWindow {
         self.style.header_timestamps = s.get(&keys::SHOW_HEADER_TIMESTAMPS);
         self.style.badges = chatterino_session::BadgeOptions::from_settings(s);
         self.style.reply_context = !s.get(&keys::HIDE_REPLY_CONTEXT);
+        chatterino_session::link_info::set_options(
+            chatterino_session::link_info::TooltipOptions::from_settings(s),
+        );
         self.style.name_right_click = crate::message::NameRightClick {
             plain: s.get(&keys::USERNAME_RIGHT_CLICK_BEHAVIOR),
             modified: s.get(&keys::USERNAME_RIGHT_CLICK_MODIFIER_BEHAVIOR),
@@ -319,6 +340,20 @@ impl ChatWindow {
             || streamer_mode::hides(s, &keys::STREAMER_MODE_HIDE_MOD_ACTIONS);
         self.style.hide_restricted =
             streamer_mode::hides(s, &keys::STREAMER_MODE_HIDE_RESTRICTED_USERS);
+        // `moderationActions`: drawn in splits in moderation mode.
+        let actions = chatterino_session::moderation_actions(s);
+        self.moderation_style = (!actions.is_empty()).then(|| {
+            let mut style = self.style.clone();
+            style.moderation = Some(crate::message::Moderation {
+                actions: actions.into(),
+                me: self
+                    .session
+                    .account
+                    .as_ref()
+                    .map(|account| account.login.as_str().into()),
+            });
+            style
+        });
     }
 
     /// The selected tab of the window being drawn or clicked.
@@ -370,6 +405,10 @@ impl ChatWindow {
                 // Escape closes the menu and ends an inline reply.
                 let cancelled = cx.subscribe(&input, move |this, _, _: &Cancelled, cx| {
                     this.menu = None;
+                    // Escape closes the completion list first.
+                    if this.close_popup(id, cx) {
+                        return;
+                    }
                     // Escape closes the emote picker before it ends a reply.
                     if this.picker.as_ref().is_some_and(|p| p.split == id) {
                         this.close_emote_picker(cx);
@@ -467,6 +506,11 @@ impl ChatWindow {
             Some((view.index.seq(index), view.index.message(channel, index)?))
         });
         let selection = self.selected_items(split, index);
+        let moderation = self.split_moderation(split);
+        let style = match &self.moderation_style {
+            Some(style) if moderation => style,
+            _ => &self.style,
+        };
         let mut assets = Assets {
             on_action,
             on_layout: Some(on_layout),
@@ -477,7 +521,7 @@ impl ChatWindow {
             channel,
         };
         match message {
-            Some((seq, message)) => message_row(seq, &message, &self.style, &mut assets),
+            Some((seq, message)) => message_row(seq, &message, style, &mut assets),
             None => div().into_any_element(),
         }
     }
@@ -773,7 +817,8 @@ impl ChatWindow {
             .min_h_0()
             .w_full()
             .child(chat.size_full())
-            .children(picker);
+            .children(picker)
+            .children(self.completion_popup(split.id, rect.w - 8.0, cx));
         div()
             .absolute()
             .left(px(rect.x))
@@ -803,17 +848,25 @@ impl ChatWindow {
     /// open prompt. [`Self::render_in`] says which window.
     fn window_contents(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.style.pixels_per_point = window.scale_factor();
+        if let Some(style) = &mut self.moderation_style {
+            style.pixels_per_point = window.scale_factor();
+        }
         self.forget_layouts();
         self.resolve_selection();
         // Keys go to the window last clicked or typed in.
         if self.drawing_selected() {
+            // Completion lists belong to the input focused there.
+            self.prepare_popups(window, cx);
             self.focus_emote_picker(window, cx);
             if std::mem::take(&mut self.focus_prompt) {
                 self.focus_prompt(window, cx);
                 self.focus_input = false;
             } else if self.focus_login(window, cx) {
                 // The login dialog keeps the keys.
-            } else if std::mem::take(&mut self.focus_input) && self.prompt.is_none() {
+            } else if std::mem::take(&mut self.focus_input)
+                && self.prompt.is_none()
+                && !self.overlay_open()
+            {
                 self.focus_first_input(window, cx);
             }
         }
@@ -859,6 +912,8 @@ impl ChatWindow {
         }
         div()
             .size_full()
+            // Tooltips that show their image only with Shift follow the key.
+            .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
             .flex()
             .flex_col()
             .bg(theme_color(self.theme.splits.background))
@@ -868,6 +923,16 @@ impl ChatWindow {
             .children(
                 self.drawing_prompt_window()
                     .then(|| self.prompt_overlay(cx))
+                    .flatten(),
+            )
+            .children(
+                self.drawing_selected()
+                    .then(|| self.quick_switcher_overlay(window, cx))
+                    .flatten(),
+            )
+            .children(
+                self.drawing_selected()
+                    .then(|| self.channel_picker_overlay(window, cx))
                     .flatten(),
             )
             .children(
