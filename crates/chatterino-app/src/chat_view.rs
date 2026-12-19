@@ -121,6 +121,8 @@ pub enum ElementLink {
     UserAction(String),
     /// `Link::JumpToOrCreateChannel` (Technorino's `#channel` links).
     JumpToChannel(String),
+    /// `Link::JumpToMessage` with the message id.
+    JumpToMessage(String),
 }
 
 /// An emote's or badge's images for "Open" and "Copy" in the context menu
@@ -181,6 +183,9 @@ pub enum ChatAction {
     /// `Link::JumpToOrCreateChannel`: select the split showing the
     /// channel, or open it in a new tab.
     JumpToChannel(String),
+    /// "Go to message" (`WindowManager::scrollToMessage`, or the view's
+    /// own split): scroll a split showing the message's channel to it.
+    GoToMessage { channel: String, message_id: String },
     /// A moderation button was clicked (`Link::UserAction`): run its
     /// command with the message's `{user.name}`, `{msg.id}` and
     /// `{msg.text}`.
@@ -355,6 +360,26 @@ struct SplitView {
     /// Where this view's scroll position should be next frame; a
     /// different one means the user scrolled.
     expected_start: Option<f32>,
+    /// "Go to message" (`scrollToMessageLayout`): the message to scroll
+    /// to the top of the view, and frames left to try.
+    jump: Option<(String, u8)>,
+    /// The message flashing after "Go to message" (`highlightedMessage_`)
+    /// and when the flash began, set once it's drawn.
+    flash: Option<(String, Option<f64>)>,
+}
+
+/// `highlightAnimation_`'s duration in seconds.
+const FLASH_SECS: f64 = 1.5;
+
+/// `highlightEasingFunction`: progress from the start color (0) to the
+/// end color (1): from the end color to the start in the first tenth,
+/// then slowly back.
+fn flash_easing(progress: f64) -> f64 {
+    if progress <= 0.1 {
+        1.0 - (10.0 * progress).powi(3)
+    } else {
+        1.0 + ((20.0 / 9.0) * (0.5 * progress - 0.5)).powi(3)
+    }
 }
 
 /// Measures with the chat font for height estimates: an average character
@@ -567,6 +592,10 @@ struct Colors {
     selection: Color32,
     /// `theme.accent`, the outline of the reply target.
     accent: Color32,
+    /// `messages.highlightAnimationStart`/`End`: the "Go to message"
+    /// flash.
+    flash_start: ThemeRgba,
+    flash_end: ThemeRgba,
 }
 
 impl Colors {
@@ -581,7 +610,23 @@ impl Colors {
             background: rgba(m.backgrounds.regular),
             selection: rgba(m.selection),
             accent: rgba(theme.accent),
+            flash_start: m.highlight_animation_start,
+            flash_end: m.highlight_animation_end,
         }
+    }
+
+    /// The flash's color `t` seconds in (`QVariantAnimation` with the
+    /// easing curve as progress from start to end).
+    fn flash(&self, t: f64) -> Color32 {
+        let k = flash_easing((t / FLASH_SECS).clamp(0.0, 1.0)) as f32;
+        let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * k).round() as u8;
+        let (a, b) = (self.flash_start, self.flash_end);
+        Color32::from_rgba_unmultiplied(
+            mix(a[0], b[0]),
+            mix(a[1], b[1]),
+            mix(a[2], b[2]),
+            mix(a[3], b[3]),
+        )
     }
 }
 
@@ -611,6 +656,9 @@ pub struct ChatView {
     /// A reply thread popup's view (`ChannelView::Context::ReplyThread`):
     /// no reply context lines, reply buttons or reply menu entries.
     pub thread_view: bool,
+    /// A user card's view (`ChannelView::Context::UserCard`), which offers
+    /// "Go to message".
+    pub card_view: bool,
     /// Set while drawing a multi-channel split: its channel indicator
     /// (`ChannelView::getMultiChannelInfo`).
     pub multi: Option<IndicatorMode>,
@@ -671,6 +719,7 @@ impl Default for ChatView {
             views: HashMap::new(),
             search: None,
             thread_view: false,
+            card_view: false,
             multi: None,
             reply_target: None,
             moderation_mode: false,
@@ -813,6 +862,15 @@ impl ChatView {
             && (self.multi.is_some() || !channel.is_special())
     }
 
+    /// `ChannelView::scrollToMessageId`: scrolls `split` to the message
+    /// and flashes it. Whether the split's channel has it is for the
+    /// caller to know (`Channel::find_message`).
+    pub fn scroll_to_message(&mut self, split: u64, id: &str) {
+        let view = self.views.entry(split).or_default();
+        view.jump = Some((id.to_owned(), 4));
+        view.flash = Some((id.to_owned(), None));
+    }
+
     /// Uses new moderation buttons, laying messages out again if they
     /// changed.
     pub fn set_moderation_actions(&mut self, actions: Vec<ModerationAction>) {
@@ -865,6 +923,8 @@ impl ChatView {
             background: rgba(o.backgrounds.regular),
             selection: rgba(o.selection),
             accent: rgba(theme.accent),
+            flash_start: theme.messages.highlight_animation_start,
+            flash_end: theme.messages.highlight_animation_end,
         };
         if colors != self.colors {
             self.colors = colors;
@@ -960,6 +1020,13 @@ impl ChatView {
         };
         let mut actions = Vec::new();
         let can_reply = self.can_reply(channel);
+        // `addMessageContextMenuItems`: search, mentions, AutoMod, reply
+        // thread and user card views can go to a message in its split.
+        let offers_go_to = self.search.is_some()
+            || self.thread_view
+            || self.card_view
+            || channel.name == MENTIONS_CHANNEL
+            || channel.name == AUTOMOD_CHANNEL;
         let is_multi = self.multi.is_some();
         let replies = self.replies;
         let menu = &mut self.menu;
@@ -1136,6 +1203,22 @@ impl ChatView {
                         view.revealing = None;
                     }
                 }
+                // "Go to message": the message at the top of the view, or
+                // as far down as the view goes.
+                if let Some((id, tries)) = &mut view.jump {
+                    let target = view
+                        .index
+                        .key_of_id(channel, id)
+                        .and_then(|key| view.index.find(key));
+                    if let Some(i) = target {
+                        let bottom = (view.index.total_height() - viewport.height()).max(0.0);
+                        reveal = view.index.top(i).min(bottom) - settled.start;
+                    }
+                    *tries = tries.saturating_sub(1);
+                    if target.is_none() || *tries == 0 {
+                        view.jump = None;
+                    }
+                }
                 let delta = settled.shift + reveal;
                 view.expected_start = Some(viewport.min.y + delta);
                 if delta != 0.0 {
@@ -1236,6 +1319,12 @@ impl ChatView {
                     };
                     if let Some(color) = layout.highlight.or_else(client_color) {
                         painter.rect_filled(msg_rect, 0.0, color);
+                    }
+                    if let Some((id, start)) = &mut view.flash
+                        && msg.has_id(id)
+                    {
+                        let start = *start.get_or_insert(now);
+                        painter.rect_filled(msg_rect, 0.0, colors.flash(now - start));
                     }
                     if let Some(url) = clients.icon(msg.client)
                         && let Some(img) = ctx.images.get(url)
@@ -1377,6 +1466,19 @@ impl ChatView {
                         );
                     }
                 }
+                // The flash ends after its time, or when the jump ended
+                // without drawing the message.
+                if let Some((_, start)) = view.flash {
+                    let going = match start {
+                        Some(start) => now - start < FLASH_SECS,
+                        None => view.jump.is_some(),
+                    };
+                    if going {
+                        ctx.ui.ctx().request_repaint();
+                    } else {
+                        view.flash = None;
+                    }
+                }
                 // Drawn directly rather than with egui's tooltips, which
                 // wait for the pointer and content to stop moving, and chat
                 // keeps scrolling.
@@ -1473,6 +1575,14 @@ impl ChatView {
                         Some(ElementLink::JumpToChannel(name)) => {
                             actions.push(ChatAction::JumpToChannel(name));
                         }
+                        // `Link::JumpToMessage`: this view's split, or the
+                        // split a search or popup belongs to.
+                        Some(ElementLink::JumpToMessage(message_id)) => {
+                            actions.push(ChatAction::GoToMessage {
+                                channel: source_channel(),
+                                message_id,
+                            });
+                        }
                         Some(ElementLink::UserAction(action)) => {
                             // Hot or on disk: buttons work on old messages too.
                             let msg =
@@ -1565,7 +1675,16 @@ impl ChatView {
                                 (msg.id.as_ref().is_some_and(|id| !id.text().is_empty())
                                     && has_mod_rights_in(source))
                                 .then_some(source);
-                            context_menu(ui, target, msg, &copy, reply, moderate, &mut actions);
+                            let go_to = offers_go_to.then_some(source);
+                            context_menu(
+                                ui,
+                                target,
+                                msg,
+                                &copy,
+                                reply,
+                                (moderate, go_to),
+                                &mut actions,
+                            );
                         }
                     });
                     if !response.context_menu_opened() {
@@ -1599,7 +1718,7 @@ fn context_menu(
     msg: &Message,
     copy_texts: &CopyTexts,
     reply: Option<Option<&Message>>,
-    moderate: Option<&str>,
+    (moderate, go_to): (Option<&str>, Option<&str>),
     actions: &mut Vec<ChatAction>,
 ) {
     // addImageContextMenuItems
@@ -1650,6 +1769,16 @@ fn context_menu(
     if let Some(channel) = moderate {
         ui.separator();
         moderate_menu(ui, msg, channel, actions);
+    }
+    if let Some(channel) = go_to
+        && let Some(id) = msg.id.as_ref().map(ToString::to_string)
+        && ui.button("Go to message").clicked()
+    {
+        actions.push(ChatAction::GoToMessage {
+            channel: channel.to_owned(),
+            message_id: id,
+        });
+        ui.close();
     }
 
     // addTwitchLinkContextMenuItems
@@ -2505,6 +2634,13 @@ impl LayoutCtx<'_> {
                         let link = Some(ElementLink::Url(url.clone()));
                         let font = self.fonts.medium.clone();
                         self.text_with_link(lines, &b.text, self.colors.link, true, link, &font);
+                        return;
+                    }
+                    // `MessageColor::Text`, like the words around it.
+                    WordAction::JumpToMessage(id) => {
+                        let link = Some(ElementLink::JumpToMessage(id.clone()));
+                        let font = self.fonts.medium.clone();
+                        self.text_with_link(lines, &b.text, self.colors.text, true, link, &font);
                         return;
                     }
                 };
@@ -3702,6 +3838,17 @@ mod tests {
             })
             .collect();
         assert_eq!(durations, [None, Some(60), Some(600), Some(1800)]);
+    }
+
+    #[test]
+    fn go_to_message_flash_fades_out() {
+        let colors = Colors::from_theme(&Theme::default());
+        // In from the end color, brightest at a tenth, then back out.
+        assert_eq!(flash_easing(0.0), 1.0);
+        assert!(flash_easing(0.1).abs() < 1e-9);
+        assert_eq!(flash_easing(1.0), 1.0);
+        assert_eq!(colors.flash(0.1 * FLASH_SECS).a(), colors.flash_start[3]);
+        assert_eq!(colors.flash(FLASH_SECS).a(), colors.flash_end[3]);
     }
 
     #[test]

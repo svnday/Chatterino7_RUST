@@ -254,6 +254,7 @@ fn word_json(word: &Word, text: &str) -> Value {
                 WordAction::AutoModDeny(id) => ("AutoModDeny", id.clone()),
                 WordAction::CopyToClipboard(text) => ("CopyToClipboard", text.clone()),
                 WordAction::Url(url) => ("Url", url.clone()),
+                WordAction::JumpToMessage(id) => ("JumpToMessage", id.clone()),
             };
             ("TextElement", true, Some(link))
         }

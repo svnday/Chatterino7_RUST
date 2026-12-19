@@ -1117,6 +1117,60 @@ impl ChatterinoApp {
             .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
     }
 
+    /// "Go to message" (`ChannelView::scrollToMessage`): scrolls the split
+    /// the view belongs to when it shows the message's channel, else the
+    /// first split in any window that does (`WindowManager::scrollToMessage`
+    /// skips mentions and AutoMod splits), selecting its tab and window.
+    fn go_to_message(&mut self, from: SplitId, channel: &str, message_id: &str) {
+        // A multi-channel split scrolls itself (its merged channel has
+        // the message).
+        if self
+            .multi
+            .get(&from)
+            .is_some_and(|m| m.channel.find_message(message_id).is_some())
+        {
+            self.chat_view.scroll_to_message(from, message_id);
+            return;
+        }
+        if self
+            .session
+            .state
+            .channel(channel)
+            .and_then(|c| c.find_message(message_id))
+            .is_none()
+        {
+            return;
+        }
+        let shows = |s: &Split| s.kind == "twitch" && s.channel.eq_ignore_ascii_case(channel);
+        let own = self.find_split(from).is_some_and(shows).then_some(from);
+        let found = self
+            .session
+            .layout
+            .windows
+            .iter()
+            .enumerate()
+            .flat_map(|(w, window)| window.tabs.iter().map(move |t| (w, window.uid.0, t)))
+            .find_map(|(w, window, tab)| {
+                tab.splits
+                    .splits()
+                    .into_iter()
+                    .find(|s| own.map_or(shows(s), |own| s.id == own))
+                    .map(|s| (w, window, tab.uid.0, s.id))
+            });
+        let Some((w, window, tab, split)) = found else {
+            return;
+        };
+        let before = self.active_window;
+        self.active_window = w;
+        self.select_tab_uid(tab, Some(split));
+        self.active_window = before;
+        self.chat_view.scroll_to_message(split, message_id);
+        self.selected_window = window;
+        let viewport = self.viewport_of(window);
+        self.ctx
+            .send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+    }
+
     /// `NewTabItem::action`: a new tab with one split showing a channel.
     fn new_tab_with_channel(&mut self, channel: &str) {
         let mut tree = SplitTree::default();
@@ -1920,6 +1974,10 @@ impl ChatterinoApp {
             ChatAction::JumpToChannel(name) => {
                 self.in_main_window(|app| app.jump_to_channel(&name))
             }
+            ChatAction::GoToMessage {
+                channel,
+                message_id,
+            } => self.go_to_message(split, &channel, &message_id),
             ChatAction::Mention(user) => {
                 // formatUserMention with mentionUsersWithComma (on by
                 // default): a comma when the mention is the first word.
