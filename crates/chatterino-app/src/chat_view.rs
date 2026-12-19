@@ -526,10 +526,21 @@ struct SplitView {
     /// Last frame, if it showed the bottom: the largest offset and the
     /// newest message.
     at_bottom: Option<(f32, Option<u64>)>,
+    /// Last frame's largest offset and offset.
+    last_max: f32,
+    last_offset: f32,
+    /// When "More messages below" was clicked.
+    go_bottom: Option<f64>,
 }
 
 /// `Scrollbar::currentValueAnimation_`: 150 ms.
 const SMOOTH_SCROLL_SECS: f64 = 0.15;
+
+/// `goToBottom_`'s click scrolls after 180 ms (`QTimer::singleShot`).
+const GO_BOTTOM_DELAY_SECS: f64 = 0.18;
+
+/// `goToBottom_`'s height, `scale() * 26`.
+const GO_BOTTOM_HEIGHT: f32 = 26.0;
 
 /// `QEasingCurve::OutCubic`.
 fn out_cubic(t: f32) -> f32 {
@@ -877,6 +888,8 @@ struct ChatFonts {
     timestamp: FontId,
     /// `FontStyle::Tiny`, for moderation buttons without an icon.
     tiny: FontId,
+    /// `FontStyle::UiMedium`, for "More messages below".
+    ui: FontId,
 }
 
 impl ChatFonts {
@@ -887,6 +900,7 @@ impl ChatFonts {
             bold: fonts.font(FontStyle::ChatMediumBold),
             timestamp: fonts.font(FontStyle::TimestampMedium),
             tiny: fonts.font(FontStyle::Tiny),
+            ui: fonts.font(FontStyle::UiMedium),
         }
     }
 }
@@ -927,6 +941,7 @@ impl Default for ChatView {
                 bold: FontId::proportional(13.0),
                 timestamp: FontId::proportional(13.0),
                 tiny: FontId::monospace(8.0),
+                ui: FontId::proportional(12.0),
             },
         }
     }
@@ -1239,6 +1254,7 @@ impl ChatView {
         let cosmetics = self.badge_options;
         let fonts = self.fonts.clone();
         let tiny = fonts.tiny.clone();
+        let ui_font = fonts.ui.clone();
         let cache = self.splits.entry(split).or_default();
         let select = self.selections.entry(split).or_default();
         let view = self.views.entry(split).or_default();
@@ -1248,10 +1264,27 @@ impl ChatView {
         let channel: &Channel = view.frozen.as_deref().unwrap_or(channel);
         let reply_target = self.reply_target.as_deref();
 
-        // `scrollToBottom(animated)`: while sliding to a new message the
+        // "More messages below" was clicked: `scrollToBottom` once its
+        // delay is over, sliding with `enableSmoothScrollingNewMessages`.
+        let mut jump_to_bottom = false;
+        if let Some(clicked) = view.go_bottom {
+            let left = GO_BOTTOM_DELAY_SECS - (now - clicked);
+            if left > 0.0 {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(left));
+            } else {
+                view.go_bottom = None;
+                if self.paint.smooth_new_messages {
+                    view.smooth = Some((view.last_offset, now));
+                } else {
+                    jump_to_bottom = true;
+                }
+            }
+        }
+        // `scrollToBottom(animated)`: while sliding to the bottom the
         // offset is set every frame, and egui's sticking waits.
         let smooth_offset = view.smooth.and_then(|(from, start)| {
-            let target = view.at_bottom.map_or(from, |(max, _)| max);
+            let target = view.last_max;
             let t = ((now - start) / SMOOTH_SCROLL_SECS) as f32;
             (t < 1.0).then(|| from + (target - from) * out_cubic(t.max(0.0)))
         });
@@ -1263,10 +1296,10 @@ impl ChatView {
             }
             None if view.smooth.take().is_some() => {
                 // Done: exactly at the bottom, so egui sticks there again.
-                if let Some((max, _)) = view.at_bottom {
-                    scroll = scroll.vertical_scroll_offset(max);
-                }
+                scroll = scroll.vertical_scroll_offset(view.last_max);
             }
+            // At the bottom, egui sticks there again.
+            None if jump_to_bottom => scroll = scroll.vertical_scroll_offset(view.last_max),
             None => {}
         }
 
@@ -2020,6 +2053,49 @@ impl ChatView {
             _ => {}
         }
         view.at_bottom = showing_bottom.then_some((max_offset, newest));
+        view.last_max = max_offset;
+        view.last_offset = offset;
+
+        // `goToBottom_`: "More messages below" over the bottom of the view
+        // while it's scrolled up; a click goes back to the newest messages.
+        let scrollable = output.content_size.y > output.inner_rect.height();
+        if !self.overlay && scrollable && !showing_bottom {
+            let inner = output.inner_rect;
+            let bar_width = if self.paint.hide_scrollbar {
+                0.0
+            } else {
+                scrollbar_hit_width(ui.spacing())
+            };
+            let height = GO_BOTTOM_HEIGHT.min(inner.height());
+            let rect = Rect::from_min_max(
+                pos2(inner.min.x, inner.max.y - height),
+                pos2(inner.max.x - bar_width, inner.max.y),
+            );
+            let response = ui
+                .interact(
+                    rect,
+                    ui.scope_id().with(("go-bottom", split)),
+                    Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let painter = ui.painter_at(rect);
+            // `background-color: rgba(0,0,0,0.66); color: #FFF;`
+            painter.rect_filled(rect, 0.0, Color32::from_black_alpha(168));
+            if response.hovered() {
+                painter.rect_filled(rect, 0.0, Color32::from_white_alpha(20));
+            }
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "More messages below",
+                ui_font,
+                Color32::WHITE,
+            );
+            if response.clicked() && view.go_bottom.is_none() {
+                view.go_bottom = Some(now);
+                ui.ctx().request_repaint();
+            }
+        }
 
         // `Scrollbar::paintEvent`: highlighted messages and the last read
         // message, over the bar.
