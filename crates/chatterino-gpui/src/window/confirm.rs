@@ -56,6 +56,17 @@ impl ChatWindow {
                 "enter" => Some(0),
                 _ => return,
             };
+            // Only keys typed in the question's window.
+            let mine = this
+                .update(cx, |this, _| {
+                    this.confirm
+                        .as_ref()
+                        .is_some_and(|c| c.window == this.window().uid.0)
+                })
+                .unwrap_or(false);
+            if !mine {
+                return;
+            }
             cx.stop_propagation();
             this.update(cx, |this, cx| this.answer(answer, cx)).ok();
         });
@@ -78,9 +89,20 @@ impl ChatWindow {
         if let Some(i) = button
             && let Some((_, Some(action))) = confirm.buttons.get(i)
         {
-            action(self, cx);
+            // On the window it was asked in.
+            self.with_window(confirm.window, |this| action(this, cx));
         }
         cx.notify();
+    }
+
+    /// A window closed: its menu and question go too.
+    pub(super) fn forget_window_overlays(&mut self, uid: u64) {
+        if self.confirm.as_ref().is_some_and(|c| c.window == uid) {
+            self.confirm = None;
+        }
+        if self.context_menu_window() == Some(uid) {
+            self.context_menu = None;
+        }
     }
 
     /// The open question, if it is in the window being drawn.

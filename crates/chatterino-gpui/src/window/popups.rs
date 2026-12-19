@@ -144,6 +144,18 @@ impl ChatWindow {
         cx.notify();
     }
 
+    /// Runs `f` with `uid` as the current window (the window a menu or
+    /// question belongs to, or the one under the mouse); nothing when
+    /// that window is gone.
+    pub(super) fn with_window<R>(&mut self, uid: u64, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        self.session.layout.index_of(WindowUid(uid))?;
+        self.windows.current = Some(uid);
+        let out = f(self);
+        // Outside drawing the current window is the selected one.
+        self.windows.current = self.windows.selected;
+        Some(out)
+    }
+
     /// The user clicked or typed in this window.
     pub(super) fn select_window(&mut self, uid: u64) {
         self.windows.selected = Some(uid);
@@ -279,6 +291,8 @@ impl ChatWindow {
             self.prompt = None;
             self.windows.prompt = None;
         }
+        // Its menu and question go with it.
+        self.forget_window_overlays(uid.0);
         self.layout_changed(cx);
     }
 

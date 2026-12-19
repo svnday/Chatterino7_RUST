@@ -48,7 +48,7 @@ impl ChatWindow {
         let Some(index) = self.tab_uid_index(uid) else {
             return;
         };
-        let mut entries = self.tab_menu(index);
+        let mut entries = self.tab_menu(index, false);
         entries.push(MenuEntry::Separator);
         entries.extend(self.notebook_menu());
         self.open_menu(at, entries, cx);
@@ -88,7 +88,7 @@ impl ChatWindow {
                 title.push_str(" ●");
             }
             entries.push(
-                MenuEntry::submenu(title, self.tab_menu(i))
+                MenuEntry::submenu(title, self.tab_menu(i, true))
                     .checked(tab.selected)
                     .on_click(move |this, cx| {
                         if let Some(index) = this.tab_uid_index(uid) {
@@ -105,14 +105,15 @@ impl ChatWindow {
         self.open_menu(at, entries, cx);
     }
 
-    /// The tab at `index`'s own entries.
-    fn tab_menu(&self, index: usize) -> Vec<MenuEntry> {
+    /// The tab at `index`'s own entries. `flat` (as a submenu, which
+    /// can't hold submenus) puts the submenus' entries inline.
+    fn tab_menu(&self, index: usize, flat: bool) -> Vec<MenuEntry> {
         let tab = &self.window().tabs[index];
         let uid = tab.uid.0;
         let visible = self.visible_tabs();
         let vertical = tab_location(self.session.settings.get(&keys::TAB_DIRECTION)).is_vertical();
         let many = visible.iter().filter(|v| **v).count() > 1;
-        let close_many = [
+        let close_many: Vec<MenuEntry> = [
             CloseScope::AllVisible,
             CloseScope::Before,
             CloseScope::After,
@@ -126,7 +127,20 @@ impl ChatWindow {
         })
         .collect();
         let (highlights, always_show) = (tab.highlights_enabled, tab.always_show);
-        vec![
+        let close_many = if flat {
+            close_many
+        } else {
+            vec![MenuEntry::submenu("Close Multiple Tabs", close_many).enabled(many)]
+        };
+        let groups = if flat {
+            let mut entries = vec![MenuEntry::Separator];
+            entries.extend(self.group_entries(uid));
+            entries.push(MenuEntry::Separator);
+            entries
+        } else {
+            vec![MenuEntry::submenu("Move to Group", self.group_entries(uid))]
+        };
+        let mut entries = vec![
             MenuEntry::item("Rename Tab…", move |this, cx| {
                 if let Some(index) = this.tab_uid_index(uid) {
                     this.open_prompt(PromptKind::RenameTab(index), cx);
@@ -137,7 +151,9 @@ impl ChatWindow {
                     this.close_tab(index, cx);
                 }
             }),
-            MenuEntry::submenu("Close Multiple Tabs", close_many).enabled(many),
+        ];
+        entries.extend(close_many.into_iter().map(|e| if many { e } else { e.enabled(false) }));
+        entries.extend([
             MenuEntry::item("Popup Tab", move |this, cx| {
                 if let Some(index) = this.tab_uid_index(uid) {
                     this.popup_tab_window(index);
@@ -145,7 +161,9 @@ impl ChatWindow {
                 }
             }),
             MenuEntry::item("Duplicate Tab", move |this, cx| this.duplicate_tab(uid, cx)),
-            MenuEntry::submenu("Move to Group", self.group_entries(uid)),
+        ]);
+        entries.extend(groups);
+        entries.extend([
             MenuEntry::item("Mark Tab as Unread on New Messages", move |this, cx| {
                 this.set_tab_flag(uid, cx, |tab| tab.highlights_enabled = !highlights);
             })
@@ -154,7 +172,8 @@ impl ChatWindow {
                 this.set_tab_flag(uid, cx, |tab| tab.always_show = !always_show);
             })
             .checked(always_show),
-        ]
+        ]);
+        entries
     }
 
     /// "Move to Group": the other groups, then a new one, then out.

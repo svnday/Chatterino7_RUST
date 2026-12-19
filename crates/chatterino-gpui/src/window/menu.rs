@@ -141,7 +141,18 @@ impl ChatWindow {
     ) {
         let this = cx.weak_entity();
         let escape = cx.intercept_keystrokes(move |event, _, cx| {
-            if is_escape(&event.keystroke) {
+            if !is_escape(&event.keystroke) {
+                return;
+            }
+            // Only Escape typed in the menu's window.
+            let close = this
+                .update(cx, |this, _| {
+                    this.context_menu
+                        .as_ref()
+                        .is_some_and(|m| m.window == this.window().uid.0)
+                })
+                .unwrap_or(false);
+            if close {
                 cx.stop_propagation();
                 this.update(cx, |this, cx| this.close_menu(cx)).ok();
             }
@@ -154,6 +165,10 @@ impl ChatWindow {
             _escape: escape,
         });
         cx.notify();
+    }
+
+    pub(super) fn context_menu_window(&self) -> Option<u64> {
+        self.context_menu.as_ref().map(|m| m.window)
     }
 
     pub(super) fn close_menu(&mut self, cx: &mut Context<Self>) {
@@ -187,7 +202,8 @@ impl ChatWindow {
             _ => None,
         };
         if let Some(action) = action {
-            action(self, cx);
+            // On the window the menu was opened in.
+            self.with_window(menu.window, |this| action(this, cx));
         }
         cx.notify();
     }

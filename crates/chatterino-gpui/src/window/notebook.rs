@@ -90,6 +90,8 @@ pub(super) struct NotebookView {
     buttons: Vec<AnyElement>,
     /// Which of the buttons is the account button.
     account_button: Option<usize>,
+    /// The window's size.
+    size: (f32, f32),
     show_x: bool,
     show_live: bool,
     compact: bool,
@@ -313,6 +315,7 @@ impl ChatWindow {
             items,
             buttons,
             account_button,
+            size: (width, height),
             show_x,
             show_live,
             compact,
@@ -337,8 +340,10 @@ impl ChatWindow {
         root = root.child(
             place(strip_rect(&view))
                 .id("tab-strip")
-                .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
-                    this.tab_wheel(event, window, cx);
+                .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
+                    // The window under the mouse, which may not be the
+                    // selected one.
+                    this.with_window(uid, |this| this.tab_wheel(event, window, cx));
                 }))
                 .on_mouse_down(
                     MouseButton::Right,
@@ -546,7 +551,10 @@ impl ChatWindow {
                 members.first().copied()
             }
         };
-        let own_group = info.group.clone();
+        // Only a tab of an open group keeps drags inside that group;
+        // group items and headers are where everything else crosses.
+        let is_tab = matches!(item, StripItem::Tab(_));
+        let own_group = if is_tab { info.group.clone() } else { None };
         let is_group = info.is_group;
         let menu_item = item.clone();
         let click_item = item.clone();
@@ -594,7 +602,14 @@ impl ChatWindow {
         }))
         .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
             if let Some(target) = target {
-                this.dragged_over(window_uid, target, own_group.as_deref(), rect, event, cx);
+                this.dragged_over(
+                    window_uid,
+                    (target, is_tab),
+                    own_group.as_deref(),
+                    rect,
+                    event,
+                    cx,
+                );
             }
         }))
         .into_any_element()
@@ -654,7 +669,7 @@ impl ChatWindow {
     fn dragged_over(
         &mut self,
         window_uid: u64,
-        target: usize,
+        (target, is_tab): (usize, bool),
         target_group: Option<&str>,
         rect: Rect,
         event: &MouseMoveEvent,
@@ -664,7 +679,9 @@ impl ChatWindow {
             return;
         }
         if self.dragging_split() {
-            if self.selected_tab() != target && self.window().uid.0 == window_uid {
+            // Only a tab opens; a group's item doesn't.
+            if is_tab
+                && self.selected_tab() != target && self.window().uid.0 == window_uid {
                 self.select_tab(target, cx);
                 cx.notify();
             }
@@ -694,7 +711,14 @@ impl ChatWindow {
                 }
                 tab_groups::Drag::Tab(index)
             }
-            Dragged::Group(name) => tab_groups::Drag::Group(name.clone()),
+            Dragged::Group(name) => {
+                // Over an open group's tabs it would cross the group and
+                // come back on the next move.
+                if target_group.is_some() {
+                    return;
+                }
+                tab_groups::Drag::Group(name.clone())
+            }
         };
         if tab_groups::drag_over(&mut self.window_mut().tabs, &core_drag, target) {
             self.session.save_layout();
@@ -728,12 +752,13 @@ impl ChatWindow {
 /// The strip: the side of the window the tabs are on.
 fn strip_rect(view: &NotebookView) -> Rect {
     let page = view.layout.page;
-    let (w, h) = (page.x + page.w, page.y + page.h);
+    let (w, h) = view.size;
+    let (right, bottom) = (page.x + page.w, page.y + page.h);
     match view.location {
-        TabLocation::Top => Rect::new(0.0, 0.0, w.max(page.w), page.y),
-        TabLocation::Bottom => Rect::new(0.0, page.y + page.h, page.w, h),
-        TabLocation::Left => Rect::new(0.0, 0.0, page.x, h.max(page.h)),
-        TabLocation::Right => Rect::new(page.x + page.w, 0.0, w, h),
+        TabLocation::Top => Rect::new(0.0, 0.0, w, page.y),
+        TabLocation::Bottom => Rect::new(0.0, bottom, w, h - bottom),
+        TabLocation::Left => Rect::new(0.0, 0.0, page.x, h),
+        TabLocation::Right => Rect::new(right, 0.0, w - right, h),
     }
 }
 
