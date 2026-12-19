@@ -15,8 +15,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    Context, Div, Keystroke, Stateful, Pixels, Point, SharedString, Subscription, Window, div, point,
-    prelude::*, px,
+    Context, Div, Keystroke, Pixels, Point, SharedString, Stateful, Subscription, Window, div,
+    point, prelude::*, px,
 };
 
 use super::ChatWindow;
@@ -311,23 +311,28 @@ impl ChatWindow {
                     ..
                 } => {
                     let enabled = *enabled;
-                    row(id, label.clone(), has_checks.then_some(checked.unwrap_or(false)))
-                        .when(!shortcut.is_empty(), |r| {
-                            r.child(
-                                div()
-                                    .flex_none()
-                                    .pl(px(16.0))
-                                    .text_color(faint)
-                                    .child(shortcut.clone()),
-                            )
-                        })
-                        .when(enabled, |r| {
-                            r.cursor_pointer()
-                                .hover(move |s| s.bg(hover))
-                                .on_click(cx.listener(move |this, _, _, cx| this.pick(path, cx)))
-                        })
-                        .when(!enabled, |r| r.opacity(0.5))
-                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    row(
+                        id,
+                        label.clone(),
+                        has_checks.then_some(checked.unwrap_or(false)),
+                    )
+                    .when(!shortcut.is_empty(), |r| {
+                        r.child(
+                            div()
+                                .flex_none()
+                                .pl(px(16.0))
+                                .text_color(faint)
+                                .child(shortcut.clone()),
+                        )
+                    })
+                    .when(enabled, |r| {
+                        r.cursor_pointer()
+                            .hover(move |s| s.bg(hover))
+                            .on_click(cx.listener(move |this, _, _, cx| this.pick(path, cx)))
+                    })
+                    .when(!enabled, |r| r.opacity(0.5))
+                    .on_hover(cx.listener(
+                        move |this, hovered: &bool, _, cx| {
                             // Over another entry of the main menu, its
                             // submenu closes.
                             if *hovered
@@ -338,7 +343,8 @@ impl ChatWindow {
                                 menu.open = None;
                                 cx.notify();
                             }
-                        }))
+                        },
+                    ))
                 }
                 MenuEntry::Submenu {
                     label,
@@ -353,28 +359,32 @@ impl ChatWindow {
                         .context_menu
                         .as_ref()
                         .is_some_and(|m| parent.is_none() && m.open == Some(i));
-                    row(id, label.clone(), has_checks.then_some(checked.unwrap_or(false)))
-                        .child(div().flex_none().pl(px(16.0)).child("›"))
-                        .when(clickable, |r| {
-                            r.cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| this.pick(path, cx)))
-                        })
-                        .when(open, |r| r.bg(hover))
-                        .when(enabled, |r| {
-                            r.hover(move |s| s.bg(hover)).on_hover(cx.listener(
-                                move |this, hovered: &bool, _, cx| {
-                                    // One level of submenus only.
-                                    if *hovered
-                                        && parent.is_none()
-                                        && let Some(menu) = &mut this.context_menu
-                                    {
-                                        menu.open = Some(i);
-                                        cx.notify();
-                                    }
-                                },
-                            ))
-                        })
-                        .when(!enabled, |r| r.opacity(0.5))
+                    row(
+                        id,
+                        label.clone(),
+                        has_checks.then_some(checked.unwrap_or(false)),
+                    )
+                    .child(div().flex_none().pl(px(16.0)).child("›"))
+                    .when(clickable, |r| {
+                        r.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| this.pick(path, cx)))
+                    })
+                    .when(open, |r| r.bg(hover))
+                    .when(enabled, |r| {
+                        r.hover(move |s| s.bg(hover)).on_hover(cx.listener(
+                            move |this, hovered: &bool, _, cx| {
+                                // One level of submenus only.
+                                if *hovered
+                                    && parent.is_none()
+                                    && let Some(menu) = &mut this.context_menu
+                                {
+                                    menu.open = Some(i);
+                                    cx.notify();
+                                }
+                            },
+                        ))
+                    })
+                    .when(!enabled, |r| r.opacity(0.5))
                 }
             };
             panel = panel.child(line);
@@ -384,11 +394,7 @@ impl ChatWindow {
 }
 
 /// An entry's row: an optional check box, then the label.
-fn row(
-    id: (&'static str, usize),
-    label: SharedString,
-    check: Option<bool>,
-) -> Stateful<Div> {
+fn row(id: (&'static str, usize), label: SharedString, check: Option<bool>) -> Stateful<Div> {
     div()
         .id(id)
         .h(px(ROW_HEIGHT))

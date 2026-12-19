@@ -75,7 +75,12 @@ impl ChatWindow {
     }
 
     /// A click on a group: its tabs, each with its tab menu on hover.
-    pub(super) fn open_group_list(&mut self, name: &str, at: Point<Pixels>, cx: &mut Context<Self>) {
+    pub(super) fn open_group_list(
+        &mut self,
+        name: &str,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         let tabs = self.tab_infos();
         let mut entries = Vec::new();
         for (i, tab) in tabs.iter().enumerate() {
@@ -99,9 +104,12 @@ impl ChatWindow {
         }
         let name = name.to_owned();
         entries.push(MenuEntry::Separator);
-        entries.push(MenuEntry::item("Show tabs in the tab bar", move |this, cx| {
-            this.expand_group(&name, true, cx);
-        }));
+        entries.push(MenuEntry::item(
+            "Show tabs in the tab bar",
+            move |this, cx| {
+                this.expand_group(&name, true, cx);
+            },
+        ));
         self.open_menu(at, entries, cx);
     }
 
@@ -152,7 +160,11 @@ impl ChatWindow {
                 }
             }),
         ];
-        entries.extend(close_many.into_iter().map(|e| if many { e } else { e.enabled(false) }));
+        entries.extend(
+            close_many
+                .into_iter()
+                .map(|e| if many { e } else { e.enabled(false) }),
+        );
         entries.extend([
             MenuEntry::item("Popup Tab", move |this, cx| {
                 if let Some(index) = this.tab_uid_index(uid) {
@@ -402,7 +414,12 @@ impl ChatWindow {
     }
 
     /// The "New Group…" prompt's answer.
-    pub(in crate::window) fn move_to_new_group(&mut self, uid: u64, text: &str, cx: &mut Context<Self>) {
+    pub(in crate::window) fn move_to_new_group(
+        &mut self,
+        uid: u64,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
         let name = match text.trim() {
             "" => tab_groups::new_group_name(&self.window().tabs),
             name => name.to_owned(),

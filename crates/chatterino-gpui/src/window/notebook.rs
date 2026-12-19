@@ -18,8 +18,8 @@ use chatterino_core::theme::TabColors;
 use chatterino_settings::enums::{NotebookTabLocation, NotebookTabVisibility, TabStyle};
 use chatterino_settings::keys;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent,
-    SharedString, Window, div, point, prelude::*, px,
+    AnyElement, ClickEvent, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
+    Point, ScrollEvent, SharedString, Window, div, point, prelude::*, px,
 };
 
 mod menus;
@@ -234,10 +234,7 @@ impl ChatWindow {
     /// Where a popup `width` wide goes under the account button.
     pub(super) fn account_popup_origin(&self, width: f32) -> Point<Pixels> {
         match self.notebook.account_button {
-            Some(rect) => point(
-                px((rect.x + rect.w - width).max(0.0)),
-                px(rect.y + rect.h),
-            ),
+            Some(rect) => point(px((rect.x + rect.w - width).max(0.0)), px(rect.y + rect.h)),
             None => point(px(0.0), px(TAB_HEIGHT)),
         }
     }
@@ -680,8 +677,7 @@ impl ChatWindow {
         }
         if self.dragging_split() {
             // Only a tab opens; a group's item doesn't.
-            if is_tab
-                && self.selected_tab() != target && self.window().uid.0 == window_uid {
+            if is_tab && self.selected_tab() != target && self.window().uid.0 == window_uid {
                 self.select_tab(target, cx);
                 cx.notify();
             }

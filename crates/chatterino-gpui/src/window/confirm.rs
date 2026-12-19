@@ -146,7 +146,11 @@ impl ChatWindow {
             .text_color(theme_color(splits.header.text))
             // Clicks in the box don't close it.
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-            .child(div().font_weight(gpui::FontWeight::BOLD).child(confirm.title.clone()))
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child(confirm.title.clone()),
+            )
             .child(confirm.text.clone())
             .child(buttons);
         Some(
