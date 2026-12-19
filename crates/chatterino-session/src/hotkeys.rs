@@ -146,9 +146,35 @@ pub fn pressed(
         .collect()
 }
 
+/// The popup window hotkeys (`HotkeyCategory::PopupWindow`) bound to one
+/// key press that a key press is: each one's action and arguments.
+pub fn popup_pressed<'a>(
+    hotkeys: &'a [Hotkey],
+    key: &str,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+) -> Vec<(&'a str, &'a [String])> {
+    hotkeys
+        .iter()
+        .filter(|h| h.category == Category::PopupWindow && h.key_sequence.0.len() == 1)
+        .filter(|h| combo_matches(&h.key_sequence.0[0], key, ctrl, alt, shift))
+        .map(|h| (h.action.as_str(), h.arguments.as_slice()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn popup_hotkeys_match_their_key() {
+        let mut settings = chatterino_settings::Settings::in_memory();
+        let hotkeys = Hotkeys::load(&mut settings).all().to_vec();
+        let pressed = popup_pressed(&hotkeys, "Esc", false, false, false);
+        assert!(pressed.iter().any(|(action, _)| *action == "delete"));
+        assert!(popup_pressed(&hotkeys, "Esc", true, false, false).is_empty());
+    }
 
     #[test]
     fn default_hotkeys_become_actions() {

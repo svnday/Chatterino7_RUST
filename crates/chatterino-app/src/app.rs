@@ -372,6 +372,8 @@ pub struct ChatterinoApp {
     /// The single-key window hotkeys that switch tabs, and the settings
     /// generation they were read at.
     window_hotkeys: Vec<chatterino_settings::hotkeys::Hotkey>,
+    /// The popup window hotkeys user cards act on.
+    popup_hotkeys: Vec<chatterino_settings::hotkeys::Hotkey>,
     /// `incremental-search-history` bindings for the input boxes.
     search_hotkeys: std::sync::Arc<[crate::split_input::SearchHotkey]>,
     applied_hotkeys_generation: Option<u64>,
@@ -502,6 +504,7 @@ impl ChatterinoApp {
             tab_highlights: Default::default(),
             quick_switcher: QuickSwitcher::default(),
             window_hotkeys: Vec::new(),
+            popup_hotkeys: Vec::new(),
             search_hotkeys: Default::default(),
             hotkeys: Default::default(),
             splits_have_keyboard: true,
@@ -988,6 +991,13 @@ impl ChatterinoApp {
             self.applied_hotkeys_generation = Some(generation);
             self.hotkeys = chatterino_settings::hotkeys::Hotkeys::load(&mut self.session.settings);
             self.window_hotkeys = window_hotkeys::load(&self.hotkeys);
+            self.popup_hotkeys = self
+                .hotkeys
+                .all()
+                .iter()
+                .filter(|h| h.category == chatterino_settings::hotkeys::Category::PopupWindow)
+                .cloned()
+                .collect();
             self.search_hotkeys = crate::split_input::SearchHotkey::load(&self.hotkeys).into();
         }
         // Qt scopes split hotkeys to the focused split. Here a popup window
@@ -1652,6 +1662,7 @@ impl ChatterinoApp {
             seventv_button: self.session.settings.get(&keys::STV_USERCARD_BUTTON),
             logs_url: &logs_url,
             hide_similar: self.session.settings.get(&keys::HIDE_SIMILAR),
+            hotkeys: &self.popup_hotkeys,
         };
         let (actions, chat_actions) = self.user_cards.show(
             ctx,
@@ -1942,6 +1953,7 @@ impl ChatterinoApp {
             seventv_button: self.session.settings.get(&keys::STV_USERCARD_BUTTON),
             logs_url: &logs_url,
             hide_similar: self.session.settings.get(&keys::HIDE_SIMILAR),
+            hotkeys: &[],
         };
         self.user_cards.open(user, channel, split, &env);
     }
