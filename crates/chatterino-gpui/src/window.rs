@@ -17,6 +17,7 @@ mod quick_switcher;
 mod reply_thread;
 mod search;
 mod selection;
+mod settings;
 mod split_drag;
 mod typing;
 mod user_card;
@@ -149,6 +150,10 @@ pub struct ChatWindow {
     login: Option<login::Login>,
     /// The account switcher under the account button is open.
     account_popup: bool,
+    /// The open settings window.
+    settings_window: Option<settings::Handle>,
+    /// The settings window is being opened.
+    settings_opening: bool,
     /// When a click outside last closed the account switcher.
     account_popup_closed: Option<std::time::Instant>,
     /// `/accounts/current` as last followed.
@@ -252,6 +257,8 @@ impl ChatWindow {
             login: None,
             account_popup: false,
             account_popup_closed: None,
+            settings_window: None,
+            settings_opening: false,
             current_username: String::new(),
             images,
             inputs: HashMap::new(),
@@ -543,7 +550,28 @@ impl ChatWindow {
             channel,
         };
         match message {
-            Some((seq, message)) => message_row(seq, &message, style, &mut assets),
+            Some((seq, message)) => {
+                let row = message_row(seq, &message, style, &mut assets);
+                // Outline the reply target (`ChannelView::paintEvent`).
+                if self
+                    .navigated_reply(split)
+                    .is_some_and(|id| message.has_id(id))
+                {
+                    div()
+                        .relative()
+                        .child(row)
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .border_2()
+                                .border_color(theme_color(self.theme.accent)),
+                        )
+                        .into_any_element()
+                } else {
+                    row
+                }
+            }
             None => div().into_any_element(),
         }
     }
@@ -763,6 +791,7 @@ impl ChatWindow {
             style.pixels_per_point = window.scale_factor();
         }
         self.forget_layouts();
+        self.settle_reply_scroll();
         self.resolve_selection();
         // Keys go to the window last clicked or typed in.
         if self.drawing_selected() {

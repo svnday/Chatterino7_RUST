@@ -203,6 +203,13 @@ impl ChatWindow {
                 .child(self.account_button(cx))
                 .into_any_element(),
         ));
+        buttons.push((
+            text_width("⚙", window) + 16.0,
+            div()
+                .size_full()
+                .child(self.settings_button(cx))
+                .into_any_element(),
+        ));
         let label = "Switch to egui";
         let text = theme_color(tabs.regular.text);
         let border = theme_color(tabs.divider_line);
