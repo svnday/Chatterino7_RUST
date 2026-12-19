@@ -4,6 +4,7 @@ mod alerts;
 mod channel_picker;
 mod chat;
 mod chatter_list;
+mod confirm;
 mod dialogs;
 mod emote_picker;
 mod followed;
@@ -11,6 +12,9 @@ mod header;
 mod hotkeys;
 mod login;
 mod manage;
+mod menu;
+mod notebook;
+mod overlay;
 mod pinned;
 mod popups;
 mod quick_switcher;
@@ -18,6 +22,7 @@ mod reply_thread;
 mod search;
 mod selection;
 mod settings;
+mod split_drag;
 mod split_menu;
 mod streamlink;
 mod tab_history;
@@ -40,7 +45,7 @@ use chatterino_settings::enums::Renderer;
 use chatterino_settings::{SaveResult, keys};
 use gpui::{
     AnyElement, ClipboardItem, Context, Div, Focusable, FollowMode, ListAlignment, ListOffset,
-    ListState, SharedString, Task, Window, WindowAppearance, div, list, prelude::*, px,
+    ListState, Task, Window, WindowAppearance, div, list, prelude::*, px,
 };
 use tokio::runtime::Handle;
 
@@ -49,7 +54,6 @@ use crate::images::Images;
 use crate::input::{Cancelled, ChatInput, InputColors, InputEvent, Submit};
 use crate::message::{Assets, OnAction, OnLayout, Style, message_row, theme_color};
 
-const TAB_BAR_HEIGHT: f32 = 28.0;
 const HEADER_HEIGHT: f32 = 26.0;
 const INPUT_HEIGHT: f32 = 36.0;
 const INPUT_MAX_HEIGHT: f32 = 150.0;
@@ -182,6 +186,18 @@ pub struct ChatWindow {
     focus_split: Option<SplitId>,
     /// The main window and the popup windows open next to it.
     windows: popups::Windows,
+    /// A split or divider being dragged.
+    moving: split_drag::Moving,
+    /// A split drag just ended: its header's click isn't one.
+    drag_ended: bool,
+    /// The tab bars' state.
+    notebook: notebook::Notebook,
+    /// The open tab or tab bar menu.
+    context_menu: Option<menu::ContextMenu>,
+    /// The open yes/no question.
+    confirm: Option<confirm::Confirm>,
+    /// The splits' overlay windows.
+    overlays: overlay::Overlays,
     focus_prompt: bool,
     tab_visits: tab_history::TabVisits,
     /// The built-in and custom commands a typed line is looked up in.
@@ -285,6 +301,12 @@ impl ChatWindow {
             prompt: None,
             focus_split: None,
             windows: popups::Windows::default(),
+            moving: split_drag::Moving::default(),
+            drag_ended: false,
+            notebook: notebook::Notebook::default(),
+            context_menu: None,
+            confirm: None,
+            overlays: overlay::Overlays::default(),
             focus_prompt: false,
             tab_visits: Default::default(),
             commands: commands::load(),
@@ -614,126 +636,6 @@ impl ChatWindow {
         }
     }
 
-    fn tab_bar(&self, cx: &mut Context<Self>) -> Div {
-        let tabs = &self.theme.tabs;
-        let selected = self.selected_tab();
-        let mut bar = div()
-            .h(px(TAB_BAR_HEIGHT))
-            .w_full()
-            .flex()
-            .flex_none()
-            .items_center()
-            .overflow_hidden()
-            .text_size(px(12.0))
-            .bg(theme_color(tabs.regular.backgrounds.regular));
-        for (i, tab) in self.window().tabs.iter().enumerate() {
-            let colors = if i == selected {
-                &tabs.selected
-            } else {
-                &tabs.regular
-            };
-            let hover = theme_color(colors.backgrounds.hover);
-            bar = bar.child(
-                div()
-                    .id(("tab", i))
-                    .h_full()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .px(px(10.0))
-                    .bg(theme_color(colors.backgrounds.regular))
-                    .border_t_2()
-                    .border_color(theme_color(colors.line.regular))
-                    .text_color(theme_color(colors.text))
-                    .hover(move |style| style.bg(hover))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                        // Double click: rename (`NotebookTab`).
-                        if event.click_count() >= 2 {
-                            this.open_prompt(PromptKind::RenameTab(i), cx);
-                        } else {
-                            this.select_tab(i, cx);
-                            cx.notify();
-                        }
-                    }))
-                    .child(SharedString::from(tab.title()))
-                    .when(i == selected, |tab| {
-                        tab.child(
-                            div()
-                                .id(("close-tab", i))
-                                .ml(px(6.0))
-                                .px(px(3.0))
-                                .rounded(px(3.0))
-                                .hover(move |style| style.bg(hover))
-                                .on_click(cx.listener(
-                                    move |this, event: &gpui::ClickEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        // The second click of a double click
-                                        // would close the tab that moved here.
-                                        if event.click_count() <= 1 {
-                                            this.close_tab(i, cx);
-                                        }
-                                    },
-                                ))
-                                .child("×"),
-                        )
-                    }),
-            );
-        }
-        let plus_hover = theme_color(tabs.regular.backgrounds.hover);
-        bar = bar.child(
-            div()
-                .id("new-tab")
-                .h_full()
-                .flex()
-                .flex_none()
-                .items_center()
-                .px(px(10.0))
-                .text_color(theme_color(tabs.regular.text))
-                .hover(move |style| style.bg(plus_hover))
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| this.open_prompt(PromptKind::NewTab, cx)))
-                .child("+"),
-        );
-        let state = &self.session.state;
-        let status = if state.connected {
-            String::new()
-        } else {
-            state.status.clone()
-        };
-        let text = theme_color(tabs.regular.text);
-        let bar = bar.child(div().flex_1());
-        // The window's own buttons are in the main window only.
-        if !self.window().main {
-            return bar;
-        }
-        bar.children(self.tab_bar_buttons(cx))
-            .child(
-                div()
-                    .flex_none()
-                    .px(px(8.0))
-                    .text_color(theme_color(self.theme.messages.text_colors.system))
-                    .child(SharedString::from(status)),
-            )
-            .child(self.account_button(cx))
-            .child(self.settings_button(cx))
-            .child(
-                div()
-                    .id("switch-to-egui")
-                    .flex_none()
-                    .mx(px(4.0))
-                    .px(px(8.0))
-                    .py(px(2.0))
-                    .rounded(px(3.0))
-                    .border_1()
-                    .border_color(theme_color(tabs.divider_line))
-                    .text_color(text)
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| this.switch_to_egui(cx)))
-                    .child("Switch to egui"),
-            )
-    }
-
     fn split(&self, split: &Split, rect: Rect, cx: &mut Context<Self>) -> Div {
         let splits = &self.theme.splits;
         let header = self.split_header(split, cx);
@@ -899,20 +801,18 @@ impl ChatWindow {
             }
         }
         let size = window.viewport_size();
-        let area = Rect::new(
-            0.0,
-            0.0,
-            size.width.as_f32(),
-            (size.height.as_f32() - TAB_BAR_HEIGHT).max(0.0),
-        );
+        let notebook = self.notebook_layout(size.width.as_f32(), size.height.as_f32(), window, cx);
+        let page = notebook.page();
+        let area = Rect::new(0.0, 0.0, page.w, page.h);
         let selected = self.selected_tab();
+        let dragging = self.dragging_split();
         let placement = self
             .window_mut()
             .tabs
             .get_mut(selected)
-            .map(|tab| tab.splits.layout(area, 1.0))
+            .map(|tab| tab.splits.layout_with_spacing(area, 1.0, dragging))
             .unwrap_or_default();
-        let mut body = div().relative().flex_1().w_full();
+        let mut body = div().relative().size_full();
         if let Some(tab) = self.window().tabs.get(selected) {
             for split in tab.splits.splits() {
                 if let Some((_, rect)) = placement.splits.iter().find(|(id, _)| *id == split.id) {
@@ -938,20 +838,18 @@ impl ChatWindow {
                 );
             }
         }
+        let body = body.child(self.split_overlay(&placement, area, window, cx));
         div()
             .size_full()
             // Tooltips that show their image only with Shift follow the key.
             .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
-            .flex()
-            .flex_col()
             .bg(theme_color(self.theme.splits.background))
             .relative()
             .capture_key_down(cx.listener(Self::hotkey_down))
             .capture_action(cx.listener(Self::modal_send))
             .capture_action(cx.listener(Self::modal_cancel))
             .capture_action(cx.listener(Self::paste_upload))
-            .child(self.tab_bar(cx))
-            .child(body)
+            .child(self.notebook(notebook, body, cx))
             .children(
                 self.drawing_prompt_window()
                     .then(|| self.prompt_overlay(cx))
@@ -1001,6 +899,8 @@ impl ChatWindow {
                     .flatten(),
             )
             .children(self.window().main.then(|| self.login_overlay(cx)).flatten())
+            .children(self.context_menu_overlay(window, cx))
+            .children(self.confirm_overlay(cx))
     }
 }
 

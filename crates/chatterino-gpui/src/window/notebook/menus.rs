@@ -1,0 +1,481 @@
+//! The tab bar's menus: a tab's right-click menu (`NotebookTab`'s
+//! menu), the tab bar's own (`SplitNotebook::addNotebookActionsToMenu`),
+//! a tab group's, and the list a click on a group opens; with what their
+//! entries do.
+
+use chatterino_core::notebook::{self as nb, CloseScope};
+use chatterino_core::tab_groups;
+use chatterino_settings::enums::NotebookTabVisibility;
+use chatterino_settings::keys;
+use gpui::{Context, Pixels, Point};
+
+use super::super::confirm::{button, cancel};
+use super::super::manage::{PromptKind, close_tab};
+use super::super::menu::MenuEntry;
+use super::{ChatWindow, group_name_of, group_uid_of, tab_location};
+
+/// "Tab visibility": what the entries pick.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::window) enum VisibilityChoice {
+    All,
+    LiveOnly,
+    Hidden,
+}
+
+impl ChatWindow {
+    /// The tab group whose strip item has this uid, in the current
+    /// window.
+    pub(in crate::window) fn group_name(&self, group: u64) -> Option<String> {
+        group_name_of(group, &self.window().tabs)
+    }
+
+    fn tab_uid_index(&self, uid: u64) -> Option<usize> {
+        self.window().tabs.iter().position(|t| t.uid.0 == uid)
+    }
+
+    /// Which of the current window's tabs the strip shows (the selected
+    /// one always).
+    fn visible_tabs(&self) -> Vec<bool> {
+        let visibility = self.filter_visibility();
+        self.tab_infos()
+            .iter()
+            .map(|t| nb::is_tab_shown(visibility, t.selected, t.always_show, t.live.live))
+            .collect()
+    }
+
+    /// Right click on a tab.
+    pub(super) fn open_tab_menu(&mut self, uid: u64, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(index) = self.tab_uid_index(uid) else {
+            return;
+        };
+        let mut entries = self.tab_menu(index, false);
+        entries.push(MenuEntry::Separator);
+        entries.extend(self.notebook_menu());
+        self.open_menu(at, entries, cx);
+    }
+
+    /// Right click between the tabs.
+    pub(super) fn open_notebook_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let entries = self.notebook_menu();
+        self.open_menu(at, entries, cx);
+    }
+
+    /// Right click on a group's strip item, or its open header.
+    pub(super) fn open_group_menu(
+        &mut self,
+        name: &str,
+        expanded: bool,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut entries = self.group_menu(name, expanded);
+        entries.push(MenuEntry::Separator);
+        entries.extend(self.notebook_menu());
+        self.open_menu(at, entries, cx);
+    }
+
+    /// A click on a group: its tabs, each with its tab menu on hover.
+    pub(super) fn open_group_list(
+        &mut self,
+        name: &str,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let tabs = self.tab_infos();
+        let mut entries = Vec::new();
+        for (i, tab) in tabs.iter().enumerate() {
+            if tab.group.as_deref() != Some(name) {
+                continue;
+            }
+            let uid = tab.uid;
+            let mut title = tab.title.clone();
+            if tab.live.live {
+                title.push_str(" ●");
+            }
+            entries.push(
+                MenuEntry::submenu(title, self.tab_menu(i, true))
+                    .checked(tab.selected)
+                    .on_click(move |this, cx| {
+                        if let Some(index) = this.tab_uid_index(uid) {
+                            this.select_tab(index, cx);
+                        }
+                    }),
+            );
+        }
+        let name = name.to_owned();
+        entries.push(MenuEntry::Separator);
+        entries.push(MenuEntry::item(
+            "Show tabs in the tab bar",
+            move |this, cx| {
+                this.expand_group(&name, true, cx);
+            },
+        ));
+        self.open_menu(at, entries, cx);
+    }
+
+    /// The tab at `index`'s own entries. `flat` (as a submenu, which
+    /// can't hold submenus) puts the submenus' entries inline.
+    fn tab_menu(&self, index: usize, flat: bool) -> Vec<MenuEntry> {
+        let tab = &self.window().tabs[index];
+        let uid = tab.uid.0;
+        let visible = self.visible_tabs();
+        let vertical = tab_location(self.session.settings.get(&keys::TAB_DIRECTION)).is_vertical();
+        let many = visible.iter().filter(|v| **v).count() > 1;
+        let close_many: Vec<MenuEntry> = [
+            CloseScope::AllVisible,
+            CloseScope::Before,
+            CloseScope::After,
+            CloseScope::Others,
+        ]
+        .into_iter()
+        .map(|scope| {
+            let (label, _) = scope.texts(vertical);
+            MenuEntry::item(label, move |this, cx| this.ask_close_tabs(uid, scope, cx))
+                .enabled(nb::close_scope_enabled(&visible, index, scope))
+        })
+        .collect();
+        let (highlights, always_show) = (tab.highlights_enabled, tab.always_show);
+        let close_many = if flat {
+            close_many
+        } else {
+            vec![MenuEntry::submenu("Close Multiple Tabs", close_many).enabled(many)]
+        };
+        let groups = if flat {
+            let mut entries = vec![MenuEntry::Separator];
+            entries.extend(self.group_entries(uid));
+            entries.push(MenuEntry::Separator);
+            entries
+        } else {
+            vec![MenuEntry::submenu("Move to Group", self.group_entries(uid))]
+        };
+        let mut entries = vec![
+            MenuEntry::item("Rename Tab…", move |this, cx| {
+                if let Some(index) = this.tab_uid_index(uid) {
+                    this.open_prompt(PromptKind::RenameTab(index), cx);
+                }
+            }),
+            MenuEntry::item("Close Tab", move |this, cx| {
+                if let Some(index) = this.tab_uid_index(uid) {
+                    this.close_tab(index, cx);
+                }
+            }),
+        ];
+        entries.extend(
+            close_many
+                .into_iter()
+                .map(|e| if many { e } else { e.enabled(false) }),
+        );
+        entries.extend([
+            MenuEntry::item("Popup Tab", move |this, cx| {
+                if let Some(index) = this.tab_uid_index(uid) {
+                    this.popup_tab_window(index);
+                    cx.notify();
+                }
+            }),
+            MenuEntry::item("Duplicate Tab", move |this, cx| this.duplicate_tab(uid, cx)),
+        ]);
+        entries.extend(groups);
+        entries.extend([
+            MenuEntry::item("Mark Tab as Unread on New Messages", move |this, cx| {
+                this.set_tab_flag(uid, cx, |tab| tab.highlights_enabled = !highlights);
+            })
+            .checked(highlights),
+            MenuEntry::item("Show tab while offline", move |this, cx| {
+                this.set_tab_flag(uid, cx, |tab| tab.always_show = !always_show);
+            })
+            .checked(always_show),
+        ]);
+        entries
+    }
+
+    /// "Move to Group": the other groups, then a new one, then out.
+    fn group_entries(&self, uid: u64) -> Vec<MenuEntry> {
+        let tabs = &self.window().tabs;
+        let current = tabs
+            .iter()
+            .find(|t| t.uid.0 == uid)
+            .and_then(|t| t.group.clone());
+        let names = tab_groups::group_names(tabs);
+        let mut entries: Vec<MenuEntry> = names
+            .iter()
+            .map(|name| {
+                let group = name.clone();
+                MenuEntry::item(name.clone(), move |this, cx| {
+                    this.set_tab_group(uid, Some(group.clone()), cx);
+                })
+                .enabled(current.as_ref() != Some(name))
+            })
+            .collect();
+        if !entries.is_empty() {
+            entries.push(MenuEntry::Separator);
+        }
+        entries.push(MenuEntry::item("New Group…", move |this, cx| {
+            this.open_prompt(PromptKind::NewGroup(uid), cx);
+        }));
+        entries.push(
+            MenuEntry::item("Remove from Group", move |this, cx| {
+                this.set_tab_group(uid, None, cx);
+            })
+            .enabled(current.is_some()),
+        );
+        entries
+    }
+
+    /// `SplitNotebook::addNotebookActionsToMenu`.
+    fn notebook_menu(&self) -> Vec<MenuEntry> {
+        let settings = &self.session.settings;
+        let locked = settings.get(&keys::LOCK_NOTEBOOK_LAYOUT);
+        let top_most = settings.get(&keys::WINDOW_TOP_MOST);
+        let shown = if self.notebook.tabs_hidden {
+            VisibilityChoice::Hidden
+        } else if settings.get(&keys::TAB_VISIBILITY) == NotebookTabVisibility::LiveOnly {
+            VisibilityChoice::LiveOnly
+        } else {
+            VisibilityChoice::All
+        };
+        let visibility = [
+            ("Show all tabs", VisibilityChoice::All),
+            ("Only show live tabs", VisibilityChoice::LiveOnly),
+            ("Hide all tabs", VisibilityChoice::Hidden),
+        ]
+        .into_iter()
+        .map(|(label, choice)| {
+            MenuEntry::item(label, move |this, cx| this.set_tab_visibility(choice, cx))
+                .checked(shown == choice)
+        })
+        .collect();
+        vec![
+            MenuEntry::item("Lock Tab Layout", move |this, cx| {
+                this.session
+                    .settings
+                    .set(&keys::LOCK_NOTEBOOK_LAYOUT, !locked);
+                cx.notify();
+            })
+            .checked(locked),
+            // GPUI can't change it for an open window: it applies to the
+            // windows opened afterwards.
+            MenuEntry::item("Top most window", move |this, cx| {
+                this.session.settings.set(&keys::WINDOW_TOP_MOST, !top_most);
+                cx.notify();
+            })
+            .checked(top_most),
+            MenuEntry::item("Sort Tabs Alphabetically", |this, cx| {
+                if !this.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
+                    nb::sort_alphabetically(&mut this.window_mut().tabs);
+                    this.session.save_layout();
+                    cx.notify();
+                }
+            })
+            .enabled(!locked),
+            MenuEntry::submenu("Tab visibility", visibility),
+        ]
+    }
+
+    /// A group's own entries.
+    fn group_menu(&self, name: &str, expanded: bool) -> Vec<MenuEntry> {
+        let (label, open) = if expanded {
+            ("Collapse Group", false)
+        } else {
+            ("Show Tabs in Tab Bar", true)
+        };
+        let group = group_uid_of(name);
+        let n = name.to_owned();
+        let expand = MenuEntry::item(label, move |this, cx| this.expand_group(&n, open, cx));
+        let n = name.to_owned();
+        let ungroup = MenuEntry::item("Ungroup", move |this, cx| {
+            tab_groups::ungroup(&mut this.window_mut().tabs, &n);
+            let window = this.window().uid.0;
+            if let Some(expanded) = this.notebook.expanded.get_mut(&window) {
+                expanded.remove(&n);
+            }
+            this.session.save_layout();
+            cx.notify();
+        });
+        let n = name.to_owned();
+        let close = MenuEntry::item("Close Group", move |this, cx| {
+            let name = n.clone();
+            this.confirm(
+                "Close Group",
+                format!("Are you sure you want to close all tabs in the group \"{name}\"?"),
+                vec![
+                    button("OK", move |this, cx| this.close_group(&name, cx)),
+                    cancel("Cancel"),
+                ],
+                cx,
+            );
+        });
+        vec![
+            expand,
+            MenuEntry::item("Rename Group…", move |this, cx| {
+                this.open_prompt(PromptKind::RenameGroup(group), cx);
+            }),
+            ungroup,
+            close,
+        ]
+    }
+
+    pub(super) fn expand_group(&mut self, name: &str, open: bool, cx: &mut Context<Self>) {
+        let window = self.window().uid.0;
+        let expanded = self.notebook.expanded.entry(window).or_default();
+        if open {
+            expanded.insert(name.to_owned());
+        } else {
+            expanded.remove(name);
+        }
+        cx.notify();
+    }
+
+    /// The X or a middle click: "Remove this tab".
+    pub(super) fn ask_close_tab(&mut self, uid: u64, cx: &mut Context<Self>) {
+        self.confirm(
+            "Remove this tab",
+            "Are you sure that you want to remove this tab?",
+            vec![
+                button("Yes", move |this, cx| {
+                    if let Some(index) = this.tab_uid_index(uid) {
+                        this.close_tab(index, cx);
+                    }
+                }),
+                cancel("No"),
+            ],
+            cx,
+        );
+    }
+
+    /// "Close Multiple Tabs", after asking.
+    fn ask_close_tabs(&mut self, uid: u64, scope: CloseScope, cx: &mut Context<Self>) {
+        let vertical = tab_location(self.session.settings.get(&keys::TAB_DIRECTION)).is_vertical();
+        let (title, text) = scope.texts(vertical);
+        self.confirm(
+            title,
+            text,
+            vec![
+                button("Yes", move |this, cx| {
+                    let Some(index) = this.tab_uid_index(uid) else {
+                        return;
+                    };
+                    let visible = this.visible_tabs();
+                    // Highest index first, so the others keep their places.
+                    for i in nb::tabs_to_close(&visible, index, scope) {
+                        close_tab(this.window_mut(), i);
+                    }
+                    this.layout_changed(cx);
+                }),
+                cancel("No"),
+            ],
+            cx,
+        );
+    }
+
+    fn close_group(&mut self, name: &str, cx: &mut Context<Self>) {
+        for i in tab_groups::members_descending(&self.window().tabs, name) {
+            close_tab(self.window_mut(), i);
+        }
+        self.layout_changed(cx);
+    }
+
+    /// `Notebook::duplicatePage`: a copy right after the tab.
+    fn duplicate_tab(&mut self, uid: u64, cx: &mut Context<Self>) {
+        let Some(index) = self.tab_uid_index(uid) else {
+            return;
+        };
+        let original = self.window().tabs[index].clone();
+        let copy = nb::duplicate(&original, &mut self.session.ids);
+        self.window_mut().tabs.insert(index + 1, copy);
+        self.layout_changed(cx);
+    }
+
+    fn set_tab_flag(
+        &mut self,
+        uid: u64,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut chatterino_core::layout::Tab),
+    ) {
+        if let Some(tab) = self.window_mut().tabs.iter_mut().find(|t| t.uid.0 == uid) {
+            change(tab);
+            self.session.save_layout();
+            cx.notify();
+        }
+    }
+
+    /// Moves a tab into a group or out of it. A locked layout keeps the
+    /// tab where it is.
+    fn set_tab_group(&mut self, uid: u64, group: Option<String>, cx: &mut Context<Self>) {
+        let Some(index) = self.tab_uid_index(uid) else {
+            return;
+        };
+        if self.session.settings.get(&keys::LOCK_NOTEBOOK_LAYOUT) {
+            self.window_mut().tabs[index].group = group;
+        } else {
+            tab_groups::set_group(&mut self.window_mut().tabs, index, group);
+        }
+        self.session.save_layout();
+        cx.notify();
+    }
+
+    /// The "New Group…" prompt's answer.
+    pub(in crate::window) fn move_to_new_group(
+        &mut self,
+        uid: u64,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let name = match text.trim() {
+            "" => tab_groups::new_group_name(&self.window().tabs),
+            name => name.to_owned(),
+        };
+        self.set_tab_group(uid, Some(name), cx);
+    }
+
+    /// The "Rename Group…" prompt's answer; an open group stays open.
+    pub(in crate::window) fn rename_group(&mut self, group: u64, text: &str) {
+        let Some(from) = self.group_name(group) else {
+            return;
+        };
+        let window = self.window().uid.0;
+        if tab_groups::rename_group(&mut self.window_mut().tabs, &from, text)
+            && let Some(expanded) = self.notebook.expanded.get_mut(&window)
+            && expanded.remove(&from)
+        {
+            expanded.insert(text.trim().to_owned());
+        }
+    }
+
+    /// The "Tab visibility" entries (and later the `setTabVisibility`
+    /// hotkey).
+    fn set_tab_visibility(&mut self, choice: VisibilityChoice, cx: &mut Context<Self>) {
+        let hide = choice == VisibilityChoice::Hidden;
+        self.session.settings.set(
+            &keys::TAB_VISIBILITY,
+            if choice == VisibilityChoice::LiveOnly {
+                NotebookTabVisibility::LiveOnly
+            } else {
+                NotebookTabVisibility::AllTabs
+            },
+        );
+        self.notebook.tabs_hidden = hide;
+        // SplitNotebook::setShowTabs: a note when tabs get hidden.
+        if hide
+            && self
+                .session
+                .settings
+                .get(&keys::INFORM_ON_TAB_VISIBILITY_TOGGLE)
+        {
+            self.confirm(
+                "Rusterino - hidden tabs",
+                "You've just hidden your tabs. You can show them again by right-clicking \
+                 the tab area and picking \"Tab visibility\".",
+                vec![
+                    cancel("OK"),
+                    button("Don't show again", |this, _| {
+                        this.session
+                            .settings
+                            .set(&keys::INFORM_ON_TAB_VISIBILITY_TOGGLE, false);
+                    }),
+                ],
+                cx,
+            );
+        }
+        cx.notify();
+    }
+}

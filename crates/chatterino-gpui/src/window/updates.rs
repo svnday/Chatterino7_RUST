@@ -12,8 +12,8 @@ use gpui::{
     px,
 };
 
+use super::ChatWindow;
 use super::header::text_tooltip;
-use super::{ChatWindow, TAB_BAR_HEIGHT};
 use crate::message::theme_color;
 
 fn icon(bytes: &'static [u8]) -> Arc<Image> {
@@ -158,10 +158,12 @@ impl ChatWindow {
                 cx.notify();
             },
         )));
+        // Under the window's buttons, wherever the tab bar is.
+        let top = self.account_popup_origin(250.0).y;
         let popup = div()
             .id("update-popup")
             .absolute()
-            .top(px(TAB_BAR_HEIGHT))
+            .top(top)
             .right(px(4.0))
             .w(px(250.0))
             .p(px(10.0))

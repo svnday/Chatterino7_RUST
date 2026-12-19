@@ -105,7 +105,8 @@ impl ChatWindow {
                     .overflow_hidden()
                     // `SplitHeader::mouseDoubleClickEvent`: change the channel.
                     .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                        if event.click_count() >= 2 {
+                        // A drag of the header (`Split::drag`) is no click.
+                        if !this.drag_just_ended() && event.click_count() >= 2 {
                             this.open_prompt(PromptKind::ChangeChannel(split_id), cx);
                         }
                     }))
@@ -113,9 +114,11 @@ impl ChatWindow {
                     // split.
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                             this.focus_split = Some(split_id);
                             this.focus_input = true;
+                            // `Split::drag`: the header picks the split up.
+                            this.split_header_pressed(split_id, event, cx);
                             cx.notify();
                         }),
                     )
