@@ -530,6 +530,7 @@ impl Render for SettingsWindow {
                     && keys.key == "f"
                     && this.filter_creator.is_none()
                     && this.font.is_none()
+                    && this.license.is_none()
                 {
                     this.focus_search = true;
                     cx.notify();

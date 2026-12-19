@@ -4,6 +4,8 @@
 //! the texts, licenses and contributors are in
 //! `chatterino_session::settings_pages::about`.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use chatterino_session::settings_pages::about::{
@@ -18,16 +20,27 @@ use gpui::{
 use super::SettingsWindow;
 use super::widgets::{color, *};
 
-/// An embedded image; avatars are PNG or JPEG.
-fn image(bytes: &[u8]) -> Arc<Image> {
-    let format = if bytes.starts_with(&[0xff, 0xd8]) {
-        ImageFormat::Jpeg
-    } else if bytes.starts_with(b"GIF8") {
-        ImageFormat::Gif
-    } else {
-        ImageFormat::Png
-    };
-    Arc::new(Image::from_bytes(format, bytes.to_vec()))
+/// An embedded image; avatars are PNG or JPEG. Cached, so a render
+/// doesn't copy and hash every avatar again.
+fn image(bytes: &'static [u8]) -> Arc<Image> {
+    thread_local! {
+        static CACHE: RefCell<HashMap<usize, Arc<Image>>> = RefCell::default();
+    }
+    CACHE.with_borrow_mut(|cache| {
+        cache
+            .entry(bytes.as_ptr() as usize)
+            .or_insert_with(|| {
+                let format = if bytes.starts_with(&[0xff, 0xd8]) {
+                    ImageFormat::Jpeg
+                } else if bytes.starts_with(b"GIF8") {
+                    ImageFormat::Gif
+                } else {
+                    ImageFormat::Png
+                };
+                Arc::new(Image::from_bytes(format, bytes.to_vec()))
+            })
+            .clone()
+    })
 }
 
 /// A `QGroupBox`: its title above a framed box.
@@ -208,7 +221,11 @@ impl SettingsWindow {
                     .overflow_y_scroll()
                     .p(px(6.0))
                     .bg(color(PAGE_BG))
-                    .font_family("monospace")
+                    .font_family(if cfg!(windows) {
+                        "Consolas"
+                    } else {
+                        "DejaVu Sans Mono"
+                    })
                     .text_size(px(12.0))
                     .children(text.lines().map(|l| {
                         div()

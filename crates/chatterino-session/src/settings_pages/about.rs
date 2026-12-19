@@ -124,8 +124,15 @@ pub fn running_string() -> &'static str {
 /// `QSysInfo::prettyProductName` and `kernelVersion`.
 fn os_info() -> (String, String) {
     let run = |cmd: &str, args: &[&str]| {
-        std::process::Command::new(cmd)
-            .args(args)
+        let mut command = std::process::Command::new(cmd);
+        command.args(args);
+        // No console window flashing up in the windowed release build.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        command
             .output()
             .ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
