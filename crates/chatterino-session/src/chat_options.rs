@@ -176,3 +176,35 @@ pub fn badge_tooltip(
     }
     title.to_owned()
 }
+
+/// The failure messages of `TwitchAccount::autoModAllow/Deny`.
+pub fn automod_error_message(allow: bool, error: &chatterino_helix::Error) -> String {
+    use chatterino_helix::ErrorKind;
+    let verb = if allow { "allow" } else { "deny" };
+    let reason = match error.kind {
+        ErrorKind::MessageAlreadyProcessed => "message has already been processed.",
+        ErrorKind::UserNotAuthenticated => "you need to re-authenticate.",
+        ErrorKind::UserNotAuthorized => "you don't have permission to perform that action",
+        ErrorKind::MessageNotFound => "target message not found.",
+        _ => "an unknown error occurred.",
+    };
+    format!("Failed to {verb} AutoMod message - {reason}")
+}
+
+/// `moderationActions`: the buttons messages get in moderation mode.
+pub fn moderation_actions(
+    settings: &Settings,
+) -> Vec<chatterino_core::moderation_actions::ModerationAction> {
+    #[derive(serde::Deserialize)]
+    struct Saved {
+        #[serde(default)]
+        pattern: String,
+        #[serde(default)]
+        icon: String,
+    }
+    let saved: Vec<Saved> = settings.get_serde(keys::MODERATION_ACTIONS);
+    saved
+        .iter()
+        .map(|a| chatterino_core::moderation_actions::ModerationAction::new(&a.pattern, &a.icon))
+        .collect()
+}

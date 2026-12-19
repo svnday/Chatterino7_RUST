@@ -139,7 +139,7 @@ impl Images {
 
 /// Reads the format and size from the file's header; GPUI decodes the
 /// rest when it first draws the image.
-fn load(bytes: Vec<u8>) -> Option<Loaded> {
+pub(crate) fn load(bytes: Vec<u8>) -> Option<Loaded> {
     let reader = image::ImageReader::new(Cursor::new(&bytes))
         .with_guessed_format()
         .ok()?;
