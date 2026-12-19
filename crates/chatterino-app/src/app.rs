@@ -2764,20 +2764,30 @@ impl ChatterinoApp {
         };
 
         // Input (`SplitInput`).
+        // `Split::refreshInputState`: with `showEmptyInputBox` off, the box
+        // hides while it's empty, but keeps the focus so typing shows it.
+        let input_hidden = !self.session.settings.get(&keys::SHOW_EMPTY_INPUT)
+            && self
+                .inputs
+                .get(&id)
+                .is_none_or(|input| input.text.is_empty() && !input.has_search_bar());
         // The box grows as the text wraps (`ResizingTextEdit`).
         let text_height = self.inputs.get(&id).map_or(0.0, |input| input.text_height);
-        let input_height = (text_height + 2.0 * INPUT_PADDING)
-            .clamp(INPUT_HEIGHT, INPUT_MAX_HEIGHT)
-            + if self.inputs.get(&id).is_some_and(SplitInput::has_reply_bar) {
-                REPLY_BAR_HEIGHT
-            } else {
-                0.0
-            }
-            + if self.inputs.get(&id).is_some_and(SplitInput::has_search_bar) {
-                SEARCH_BAR_HEIGHT
-            } else {
-                0.0
-            };
+        let input_height = if input_hidden {
+            0.0
+        } else {
+            (text_height + 2.0 * INPUT_PADDING).clamp(INPUT_HEIGHT, INPUT_MAX_HEIGHT)
+                + if self.inputs.get(&id).is_some_and(SplitInput::has_reply_bar) {
+                    REPLY_BAR_HEIGHT
+                } else {
+                    0.0
+                }
+                + if self.inputs.get(&id).is_some_and(SplitInput::has_search_bar) {
+                    SEARCH_BAR_HEIGHT
+                } else {
+                    0.0
+                }
+        };
         let input_rect = egui::Rect::from_min_max(
             egui::pos2(rect.min.x + 4.0, rect.max.y - input_height + INPUT_PADDING),
             egui::pos2(rect.max.x - 4.0, rect.max.y - INPUT_PADDING),
@@ -2802,9 +2812,40 @@ impl ChatterinoApp {
                 .max_rect(input_rect)
                 .id_salt(("split-input", id)),
         );
+        if input_hidden {
+            input_ui.set_clip_rect(egui::Rect::NOTHING);
+        }
         let input_id = input_ui.make_persistent_id(("split-input-text", id));
+        let focused_split = self.focused == Some(id) && self.window().uid.0 == self.selected_window;
+        let pulse_on_self = self
+            .session
+            .settings
+            .get(&keys::PULSE_TEXT_INPUT_ON_SELF_MESSAGE);
         let input = self.inputs.entry(id).or_default();
         input.style = input_style(&self.session.settings, &self.theme);
+        // The hidden box is the split's focus proxy, so typing in a
+        // focused split still goes there.
+        if input_hidden && focused_split && input_ui.ctx().memory(|m| m.focused().is_none()) {
+            input_ui.ctx().memory_mut(|m| m.request_focus(input_id));
+        }
+        let now = std::time::Instant::now();
+        let input_channel = self.session.state.channel(&name);
+        input.send_wait = input_channel.and_then(|c| c.send_wait_text(now));
+        if input.send_wait.is_some() && input.style.show_send_wait {
+            input_ui
+                .ctx()
+                .request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        // `Split`'s `messageAddedToChannel`: our own message arrived.
+        let own = input_channel.map(|c| (name.clone(), c.own_messages));
+        if let (Some((seen_name, seen)), Some((now_name, count))) = (&input.own_seen, &own)
+            && seen_name == now_name
+            && count > seen
+            && pulse_on_self
+        {
+            input.pulse();
+        }
+        input.own_seen = own;
         input.search_hotkeys = self.search_hotkeys.clone();
         let completion = self
             .session
@@ -3664,6 +3705,8 @@ fn input_style(settings: &Settings, theme: &Theme) -> crate::split_input::InputS
         reply_prefix: rgba(theme.messages.text_colors.chat_placeholder),
         search_highlight: rgba(theme.splits.input.search_highlight_background),
         search_fail: rgba(theme.splits.input.search_fail_text),
+        show_send_wait: settings.get(&keys::SHOW_SEND_WAIT_TIMER),
+        pulse: rgba(theme.splits.input.background_pulse),
     }
 }
 

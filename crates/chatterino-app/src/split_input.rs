@@ -51,6 +51,11 @@ pub struct InputStyle {
     pub search_highlight: egui::Color32,
     /// `splits.input.searchFailText`.
     pub search_fail: egui::Color32,
+    /// `showSendWaitTimer`.
+    pub show_send_wait: bool,
+    /// `splits.input.backgroundPulse`, flashed when our own message
+    /// arrives (`pulseTextInputOnSelfMessage`).
+    pub pulse: egui::Color32,
 }
 
 impl Default for InputStyle {
@@ -62,6 +67,8 @@ impl Default for InputStyle {
             reply_prefix: egui::Color32::GRAY,
             search_highlight: egui::Color32::from_rgba_unmultiplied(255, 255, 0, 60),
             search_fail: egui::Color32::RED,
+            show_send_wait: false,
+            pulse: egui::Color32::from_rgb(0x40, 0x40, 0x40),
         }
     }
 }
@@ -251,6 +258,26 @@ pub struct SplitInput {
     /// The reply was picked with Ctrl+Up/Down (`replyNavigationTarget_`),
     /// so the chat outlines it.
     navigated: bool,
+    /// `sendWaitStatus`: slow mode or a timeout's time left; set by the app.
+    pub send_wait: Option<String>,
+    /// When the background pulse started (`triggerSelfMessageReceived`).
+    pulse_start: Option<std::time::Instant>,
+    /// The channel and its own-message count last frame, to notice our
+    /// own messages arriving; kept by the app.
+    pub own_seen: Option<(String, u64)>,
+}
+
+/// How long the pulse takes (`backgroundColorAnimation`).
+const PULSE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// `highlightEasingFunction`: 1 is the normal background, 0 the pulse
+/// color. It drops to the pulse color quickly, then fades back.
+fn pulse_easing(progress: f32) -> f32 {
+    if progress <= 0.1 {
+        1.0 - (10.0 * progress).powi(3)
+    } else {
+        1.0 + ((20.0 / 9.0) * (0.5 * progress - 0.5)).powi(3)
+    }
 }
 
 impl SplitInput {
@@ -386,6 +413,27 @@ impl SplitInput {
         }
     }
 
+    /// `triggerSelfMessageReceived`: flashes the box's background.
+    pub fn pulse(&mut self) {
+        self.pulse_start = Some(std::time::Instant::now());
+    }
+
+    /// The box's background this frame, mid-pulse.
+    fn background(&mut self, ctx: &egui::Context, normal: egui::Color32) -> Option<egui::Color32> {
+        let start = self.pulse_start?;
+        let t = start.elapsed().as_secs_f32() / PULSE.as_secs_f32();
+        if t >= 1.0 {
+            self.pulse_start = None;
+            return None;
+        }
+        ctx.request_repaint();
+        Some(
+            self.style
+                .pulse
+                .lerp_to_gamma(normal, pulse_easing(t).clamp(0.0, 1.0)),
+        )
+    }
+
     /// Draws the text box and handles its hotkeys.
     /// The emote picker is open.
     pub fn emote_picker_open(&self) -> bool {
@@ -430,6 +478,8 @@ impl SplitInput {
             .filter(|_| !self.in_thread_popup)
             .map(ReplyTarget::prefix);
         let mut send_clicked = false;
+        let background = self.background(&ctx, ui.visuals().text_edit_bg_color());
+        let send_wait = self.send_wait.clone().filter(|_| style.show_send_wait);
         let search_match = self
             .search
             .as_ref()
@@ -485,7 +535,8 @@ impl SplitInput {
                 };
                 let reserved = 28.0
                     + if style.show_send_button { 48.0 } else { 0.0 }
-                    + if style.show_length { 36.0 } else { 0.0 };
+                    + if style.show_length { 36.0 } else { 0.0 }
+                    + if send_wait.is_some() { 48.0 } else { 0.0 };
                 let width = ui.available_width() - reserved;
                 let scrolls = self.text_height >= MAX_TEXT_HEIGHT;
                 let edit = egui::TextEdit::multiline(&mut self.text)
@@ -498,6 +549,10 @@ impl SplitInput {
                     .layouter(&mut layouter)
                     .lock_focus(true)
                     .return_key(None);
+                let edit = match background {
+                    Some(color) => edit.background_color(color),
+                    None => edit,
+                };
                 // Past the tallest the box gets, the text scrolls.
                 let response = if scrolls {
                     egui::ScrollArea::vertical()
@@ -526,6 +581,11 @@ impl SplitInput {
                         label.weak()
                     };
                     ui.label(label);
+                }
+                // `ui_.sendWaitStatus`: slow mode's countdown.
+                if let Some(wait) = &send_wait {
+                    ui.label(egui::RichText::new(wait).small().weak())
+                        .on_hover_text("Time until you can chat again");
                 }
                 // `ui_.sendButton`.
                 if style.show_send_button && ui.button("SEND").clicked() {
@@ -1079,6 +1139,14 @@ pub fn set_cursor(ctx: &egui::Context, id: egui::Id, char_index: usize) {
 #[cfg(test)]
 mod style_tests {
     use super::*;
+
+    #[test]
+    fn pulse_dips_to_the_pulse_color_and_back() {
+        assert!((pulse_easing(0.0) - 1.0).abs() < 1e-6);
+        assert!(pulse_easing(0.1).abs() < 1e-6);
+        assert!((pulse_easing(1.0) - 1.0).abs() < 1e-6);
+        assert!(pulse_easing(0.5) < 1.0);
+    }
 
     #[test]
     fn greys_the_reply_prefix_and_marks_overflow() {
