@@ -28,6 +28,8 @@ pub(super) enum TableId {
     Nicknames,
     IgnoredPhrases,
     NotifiedChannels,
+    Commands,
+    Filters,
 }
 
 /// A table's state that outlives a frame.
@@ -56,14 +58,22 @@ pub(super) trait RowList {
     fn remove(&mut self, i: usize);
     /// `moveRow`: the row's new index, if it moved.
     fn move_row(&mut self, i: Option<usize>, dir: isize) -> Option<usize>;
-    fn store(&self, settings: &mut Settings);
+    /// Writes the rows back (the settings, or the main window's
+    /// commands).
+    fn store(&self, window: &mut SettingsWindow, cx: &mut Context<SettingsWindow>);
 }
 
-/// A [`RowList`] stored in the settings.
+/// Where a [`List`] keeps its rows.
+pub(super) enum Store<R> {
+    Settings(fn(&mut Settings, &[R])),
+    Window(fn(&mut SettingsWindow, &[R], &mut Context<SettingsWindow>)),
+}
+
+/// A [`RowList`] of `R`s.
 pub(super) struct List<R> {
     pub rows: Vec<R>,
     pub new_row: fn() -> R,
-    pub store: fn(&mut Settings, &[R]),
+    pub store: Store<R>,
 }
 
 impl<R: Row> RowList for List<R> {
@@ -87,10 +97,17 @@ impl<R: Row> RowList for List<R> {
     fn move_row(&mut self, i: Option<usize>, dir: isize) -> Option<usize> {
         move_row(&mut self.rows, i, dir)
     }
-    fn store(&self, settings: &mut Settings) {
-        (self.store)(settings, &self.rows);
+    fn store(&self, window: &mut SettingsWindow, cx: &mut Context<SettingsWindow>) {
+        match self.store {
+            Store::Settings(store) => window.update_settings(cx, |s| store(s, &self.rows)),
+            Store::Window(store) => store(window, &self.rows, cx),
+        }
     }
 }
+
+pub(super) type OnAdd = fn(&mut SettingsWindow, &mut Window, &mut Context<SettingsWindow>);
+pub(super) type OnCellClick =
+    fn(&mut SettingsWindow, usize, usize, &mut Window, &mut Context<SettingsWindow>);
 
 /// How a table looks.
 pub(super) struct TableOptions {
@@ -100,22 +117,41 @@ pub(super) struct TableOptions {
     /// The columns the search looks at; empty when the page's search
     /// doesn't look at the rows.
     pub searched: &'static [usize],
+    /// Replaces appending a row on Add (`addButtonPressed`).
+    pub on_add: Option<OnAdd>,
+    /// A click on a read-only cell: row and column (`QTableView::clicked`).
+    pub on_cell_click: Option<OnCellClick>,
+}
+
+impl TableOptions {
+    pub fn new(columns: &'static [Column], searched: &'static [usize]) -> Self {
+        Self {
+            columns,
+            movable: true,
+            searched,
+            on_add: None,
+            on_cell_click: None,
+        }
+    }
 }
 
 /// A column's width, unless it stretches: wide enough for its title.
-fn column_width(column: &Column) -> f32 {
+/// `QHeaderView::ResizeToContents`: wide enough for the title and the
+/// longest text in the column (`longest` characters), up to 300 px.
+fn column_width(column: &Column, longest: usize) -> f32 {
     let title = column
         .title
         .lines()
         .map(|l| l.chars().count())
         .max()
-        .unwrap_or(0) as f32;
+        .unwrap_or(0)
+        .max(longest) as f32;
     let min = if column.kind == ColumnKind::Check {
         40.0
     } else {
         column.min_width
     };
-    (title * 7.5 + 16.0).max(min)
+    (title * 7.5 + 16.0).clamp(min, 300.0_f32.max(min))
 }
 
 const ROW_HEIGHT: f32 = 26.0;
@@ -133,14 +169,14 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut dyn RowList, &mut TableState) -> bool,
     ) {
-        let Some(mut list) = self.settings(cx).map(|s| self.table_rows(id, s)) else {
+        let Some(mut list) = self.table_rows(id, cx) else {
             return;
         };
         let mut state = self.tables.remove(&id).unwrap_or_default();
         let changed = change(list.as_mut(), &mut state);
         self.tables.insert(id, state);
         if changed {
-            self.update_settings(cx, |s| list.store(s));
+            list.store(self, cx);
         }
         cx.notify();
     }
@@ -220,7 +256,7 @@ impl SettingsWindow {
         extra: Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(list) = self.settings(cx).map(|s| self.table_rows(id, s)) else {
+        let Some(list) = self.table_rows(id, cx) else {
             return div().into_any_element();
         };
         let len = list.len();
@@ -240,6 +276,8 @@ impl SettingsWindow {
             .map(|e| (e.row, e.column, e.input.clone()));
 
         let key = format!("{id:?}");
+        let on_add = options.on_add;
+        let on_cell_click = options.on_cell_click;
         let mut buttons = div()
             .flex()
             .flex_none()
@@ -247,11 +285,12 @@ impl SettingsWindow {
             .gap(px(6.0))
             .child(
                 button(SharedString::from(format!("{key}-add")), "Add", true).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.edit_table(id, cx, |list, _| {
+                    cx.listener(move |this, _, window, cx| match on_add {
+                        Some(add) => add(this, window, cx),
+                        None => this.edit_table(id, cx, |list, _| {
                             list.add();
                             true
-                        });
+                        }),
                     }),
                 ),
             )
@@ -296,6 +335,17 @@ impl SettingsWindow {
         let buttons = buttons.children(extra);
 
         let columns = options.columns;
+        let longest: Vec<usize> = (0..columns.len())
+            .map(|c| match columns[c].kind {
+                ColumnKind::Check => 0,
+                _ => (0..len)
+                    .map(|i| list.row(i))
+                    .filter(|r| !r.is_heading())
+                    .map(|r| r.text(c).chars().count())
+                    .max()
+                    .unwrap_or(0),
+            })
+            .collect();
         let cell = |c: usize| {
             let column = &columns[c];
             let cell = div()
@@ -308,7 +358,7 @@ impl SettingsWindow {
             if column.stretch {
                 cell.flex_1().min_w(px(column.min_width))
             } else {
-                cell.flex_none().w(px(column_width(column)))
+                cell.flex_none().w(px(column_width(column, longest[c])))
             }
         };
 
@@ -399,6 +449,15 @@ impl SettingsWindow {
                                 .when(row.strikethrough(), |l| l.line_through())
                                 .when_some(row.color(c), |l, rgb| l.text_color(color(rgb)))
                                 .child(text.clone());
+                            if !editable && let Some(click) = on_cell_click {
+                                label = label.on_click(cx.listener(
+                                    move |this, _: &ClickEvent, window, cx| {
+                                        this.table_state(id).selected = Some(i);
+                                        click(this, i, c, window, cx);
+                                        cx.notify();
+                                    },
+                                ));
+                            }
                             if editable {
                                 label = label.on_click(cx.listener(
                                     move |this, event: &ClickEvent, window, cx| {
