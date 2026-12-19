@@ -33,7 +33,6 @@ mod selection;
 mod settings_dialog;
 mod split_input;
 mod streamlink;
-mod toasts;
 mod updates;
 mod user_card;
 mod user_notes;
@@ -43,7 +42,7 @@ mod window_hotkeys;
 use chatterino_settings::enums::Renderer;
 use chatterino_settings::{Settings, keys};
 
-use chatterino_session::{accounts, emotes, link_info, sound, streamer_mode};
+use chatterino_session::{accounts, emotes, link_info, sound, streamer_mode, toasts};
 
 /// `FileLogger`: the file named by `CHATTERINO_LOG_TO_FILE`
 /// (`env::LOG_TO_FILE`), truncated at start.
@@ -108,6 +107,7 @@ fn main() -> eframe::Result {
         .iter()
         .any(|a| a == crash::CRASH_RECOVERY_ARG);
     extra_channels.retain(|a| a != crash::CRASH_RECOVERY_ARG);
+    chatterino_session::updates::set_build(updates::current_build());
 
     if renderer(crash_recovery) == Renderer::Gpui {
         // Left behind if GPUI dies before its window opens, so the next

@@ -29,7 +29,6 @@ pub(super) struct QuickSwitcher {
 impl ChatWindow {
     /// Opens the quick switcher, or gives it the keys if it is open.
     // Reached from the hotkeys.
-    #[allow(dead_code)]
     pub fn open_quick_switcher(&mut self, cx: &mut Context<Self>) {
         if let Some(switcher) = &mut self.dialogs.switcher {
             switcher.focus = true;

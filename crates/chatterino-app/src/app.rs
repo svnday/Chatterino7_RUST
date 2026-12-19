@@ -19,7 +19,6 @@ use chatterino_core::paths::Paths;
 use chatterino_core::theme::{self, AutoReload, Theme, ThemeDescriptor, available_themes};
 use chatterino_core::{AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, WHISPERS_CHANNEL};
 use chatterino_settings::{Settings, keys};
-use chatterino_twitch::RoomState;
 use eframe::egui::{self, Align2, FontId, Sense, vec2};
 use tokio::runtime::Handle;
 
@@ -416,7 +415,6 @@ impl ChatterinoApp {
             .and_then(|s| eframe::get_value(s, TABS_KEY))
             .unwrap_or_default();
         egui_extras::install_image_loaders(&cc.egui_ctx);
-        crate::streamlink::start(&cc.egui_ctx);
         let repaint = repaint_handle(&cc.egui_ctx);
         let http = chatterino_providers::http_client();
         let legacy = Legacy {
@@ -438,7 +436,7 @@ impl ChatterinoApp {
         crate::updates::init(
             runtime.clone(),
             http.clone(),
-            cc.egui_ctx.clone(),
+            session.repaint.clone(),
             Paths::new(None).ok().map(|p| p.misc),
         );
         let images = ImageStore::new(
@@ -461,7 +459,7 @@ impl ChatterinoApp {
         let uploader = crate::image_uploader::ImageUploader::new(
             runtime.clone(),
             http.clone(),
-            cc.egui_ctx.clone(),
+            session.repaint.clone(),
         );
         let mut app = Self {
             uploader,
@@ -1066,6 +1064,10 @@ impl ChatterinoApp {
                             self.reload_emotes(id, arg.as_deref());
                         }
                     }
+                    // Not loaded here: egui has these built in.
+                    WindowAction::OpenSettings
+                    | WindowAction::Zoom(_)
+                    | WindowAction::ReopenSplit => {}
                 }
             }
         }
@@ -1399,43 +1401,23 @@ impl ChatterinoApp {
         commands::run_input(self, channel_name, split, text, None);
     }
 
-    /// `actuallyTriggerHighlights`: play the highlight's sound and flash
-    /// the taskbar, unless streamer mode mutes mentions or the channel is
-    /// muted. The sound plays while Chatterino is focused only with
-    /// "Play highlight sound even when Chatterino is focused".
+    /// `actuallyTriggerHighlights`: sounds and the taskbar flash.
     fn trigger_highlights(&mut self) {
-        if self.session.state.alerts.is_empty() {
-            return;
-        }
-        let mute_mentions =
-            crate::streamer_mode::hides(&self.session.settings, &keys::STREAMER_MODE_MUTE_MENTIONS);
-        let muted = self.session.settings.get(&keys::MUTED_CHANNELS);
         // Any of the app's windows (`QApplication::focusWidget`).
         let focused = self
             .ctx
             .input(|i| i.raw.viewports.values().any(|v| v.focused == Some(true)));
-        let play = !focused
-            || self
-                .session
-                .settings
-                .get(&keys::HIGHLIGHT_ALWAYS_PLAY_SOUND);
-        let mut alert = false;
-        for a in self.session.state.alerts.drain(..) {
-            if mute_mentions || is_muted_channel(&muted, &a.channel) {
-                continue;
-            }
-            if play && let Some(sound) = &a.sound {
-                crate::sound::play(sound);
-            }
-            alert |= a.window_alert;
+        if self.session.trigger_highlights(focused) {
+            self.send_alert();
         }
-        if alert {
-            // WindowManager::sendAlert
-            self.ctx
-                .send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
-                    egui::UserAttentionType::Informational,
-                ));
-        }
+    }
+
+    /// `WindowManager::sendAlert`.
+    fn send_alert(&self) {
+        self.ctx
+            .send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Informational,
+            ));
     }
 
     /// `Split::showSearch`: `Some(split)` searches that split, `None` every
@@ -1726,34 +1708,18 @@ impl ChatterinoApp {
         }
     }
 
-    /// The `reloadEmotes` split action (`Split::actions`): the channel's
-    /// third-party emotes unless the argument is `subscriber`, and the
-    /// global Twitch badges unless it is `channel` or `subscriber`. Twitch
-    /// subscriber emotes are not reloaded: the Rust app has none to reload.
+    /// The `reloadEmotes` split action (`Split::actions`).
     fn reload_emotes(&mut self, split: SplitId, arg: Option<&str>) {
-        let Some(channel) = self.split_channel(split).filter(|c| !c.starts_with('/')) else {
-            return;
-        };
-        if arg != Some("subscriber") {
-            self.session
-                .emotes
-                .reload_channel_emotes(&channel, std::time::Instant::now());
-        }
-        if !matches!(arg, Some("channel" | "subscriber")) {
-            self.session.emotes.reload_global_badges(&channel);
+        if let Some(channel) = self.split_channel(split) {
+            self.session.reload_emotes(&channel, arg);
         }
     }
 
     /// `changeMultichannelContext` and "Set Context": picks the channel a
     /// multi-channel split sends to.
     fn change_multichannel_context(&mut self, split: SplitId, arg: Option<&str>) {
-        let Some(spec) = self.split_mut(split).and_then(|s| s.multi.as_mut()) else {
-            return;
-        };
-        let mut multi = MultiChannel::new(spec.children.clone(), spec.indicator, spec.active);
-        match multi.change_context(arg) {
-            Ok(()) => spec.active = multi.active_index(),
-            Err(err) => tracing::warn!(%err, "changeMultichannelContext"),
+        if let Some(split) = self.split_mut(split) {
+            chatterino_session::split_menu::change_multichannel_context(split, arg);
         }
     }
 
@@ -2429,7 +2395,12 @@ impl ChatterinoApp {
             title
         };
         let modes = channel
-            .map(|c| room_modes(&c.room_state, self.has_mod_rights(c)))
+            .map(|c| {
+                chatterino_session::room_modes::room_modes_text(
+                    &c.room_state,
+                    self.has_mod_rights(c),
+                )
+            })
             .unwrap_or_default();
         // `SplitHeader::paintEvent`: background and border by focus.
         let (header_bg, header_border, header_text) = if focused {
@@ -2840,32 +2811,8 @@ impl ChatterinoApp {
     /// `NotificationController::notifyTwitchChannelLive`'s effects: a
     /// toast, the notification sound and a flashing taskbar button.
     fn send_live_notifications(&mut self) {
-        for alert in self.session.services.take_alerts() {
-            let s = &self.session.settings;
-            if alert.outcome.toast {
-                crate::toasts::send(
-                    &self.session.runtime,
-                    chatterino_providers::http_client(),
-                    self.session.helix.clone(),
-                    crate::toasts::Toast {
-                        channel: alert.channel.clone(),
-                        title: alert.title.clone(),
-                        reaction: s.get(&keys::OPEN_FROM_TOAST),
-                        custom_scheme: s.get(&keys::CUSTOM_URI_SCHEME),
-                        silent: s.get(&keys::NOTIFICATION_PLAY_SOUND),
-                    },
-                );
-            }
-            if alert.outcome.sound {
-                crate::sound::play(&notification_sound(s));
-            }
-            if alert.outcome.flash {
-                // WindowManager::sendAlert
-                self.ctx
-                    .send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
-                        egui::UserAttentionType::Informational,
-                    ));
-            }
+        if self.session.send_live_notifications() {
+            self.send_alert();
         }
     }
 
@@ -2957,30 +2904,6 @@ fn migrate_highlight_settings(settings: &mut Settings, storage: Option<&dyn efra
     });
 }
 
-/// The font, zoom and always-on-top values last applied.
-/// `NotificationController::playSound`: the custom file, else the
-/// default ping.
-fn notification_sound(settings: &Settings) -> chatterino_core::highlights::Sound {
-    use chatterino_core::highlights::{DEFAULT_SOUNDS, Sound};
-    if settings.get(&keys::NOTIFICATION_CUSTOM_SOUND) {
-        Sound::Custom(settings.get(&keys::NOTIFICATION_PATH_SOUND))
-    } else {
-        Sound::Default(&DEFAULT_SOUNDS[0])
-    }
-}
-
-/// The `/external/imageUploader/*` settings for an upload.
-fn uploader_settings(settings: &Settings) -> crate::image_uploader::UploaderSettings {
-    crate::image_uploader::UploaderSettings {
-        url: settings.get(&keys::IMAGE_UPLOADER_URL),
-        form_field: settings.get(&keys::IMAGE_UPLOADER_FORM_FIELD),
-        headers: settings.get(&keys::IMAGE_UPLOADER_HEADERS),
-        link: settings.get(&keys::IMAGE_UPLOADER_LINK),
-        deletion_link: settings.get(&keys::IMAGE_UPLOADER_DELETION_LINK),
-        log_dir: crate::settings_dialog::moderation::logs_dir(settings),
-    }
-}
-
 impl ChatterinoApp {
     /// `SplitInput::handleImagePaste`: reports a bad file, asks first
     /// with `askOnImageUpload`, then uploads.
@@ -3017,7 +2940,7 @@ impl ChatterinoApp {
             pending.files,
             pending.split,
             pending.channel,
-            uploader_settings(&self.session.settings),
+            crate::image_uploader::uploader_settings(&self.session.settings),
         );
     }
 
@@ -3348,56 +3271,6 @@ fn old_settings_dir() -> Option<PathBuf> {
     eframe::storage_dir("Chatterino Rust").map(|d| d.join("Settings"))
 }
 
-/// `formatRoomModeUnclean` + `cleanRoomModeText`: e.g. "slow(30), sub",
-/// with a line break after the second mode, or "none" for moderators.
-fn room_modes(state: &RoomState, has_mod_rights: bool) -> String {
-    let mut modes = Vec::new();
-    if state.r9k == Some(true) {
-        modes.push("unique".to_owned());
-    }
-    if let Some(secs) = state.slow.filter(|s| *s > 0) {
-        modes.push(format!("slow({secs})"));
-    }
-    if state.emote_only == Some(true) {
-        modes.push("emote".to_owned());
-    }
-    if state.subs_only == Some(true) {
-        modes.push("sub".to_owned());
-    }
-    match state.followers_only {
-        Some(0) => modes.push("follow".to_owned()),
-        Some(mins) if mins > 0 => modes.push(format!(
-            "follow({})",
-            format_duration_exact(mins as u64 * 60)
-        )),
-        _ => {}
-    }
-    match modes.len() {
-        0 if has_mod_rights => "none".to_owned(),
-        0..=2 => modes.join(", "),
-        _ => format!("{},\n{}", modes[..2].join(", "), modes[2..].join(", ")),
-    }
-}
-
-/// `formatDurationExact`: the largest unit that divides evenly.
-fn format_duration_exact(secs: u64) -> String {
-    if secs == 0 {
-        return "0s".to_owned();
-    }
-    if secs % 60 != 0 {
-        return format!("{secs}s");
-    }
-    let mins = secs / 60;
-    if mins % 60 != 0 {
-        return format!("{mins}m");
-    }
-    let hours = mins / 60;
-    if hours % 24 != 0 {
-        return format!("{hours}h");
-    }
-    format!("{}d", hours / 24)
-}
-
 /// How views show replies and what right-clicking a username does.
 fn reply_view_options(settings: &Settings) -> ReplyViewOptions {
     ReplyViewOptions {
@@ -3452,22 +3325,6 @@ fn visuals(theme: &Theme) -> egui::Visuals {
     v.widgets.inactive.fg_stroke.color = rgba(regular.text);
     v.widgets.hovered.weak_bg_fill = rgba(regular.backgrounds.hover);
     v
-}
-
-/// `Settings::isMutedChannel`.
-fn is_muted_channel(muted: &[String], channel: &str) -> bool {
-    muted
-        .iter()
-        .any(|c| c.to_lowercase() == channel.to_lowercase())
-}
-
-/// `Settings::toggleMutedChannel`.
-fn toggle_muted_channel(muted: &mut Vec<String>, channel: &str) {
-    if is_muted_channel(muted, channel) {
-        muted.retain(|c| c.to_lowercase() != channel.to_lowercase());
-    } else {
-        muted.push(channel.to_owned());
-    }
 }
 
 /// `SelectChannelDialog`'s "Multi" page: the channels in one split, in
@@ -3613,7 +3470,6 @@ fn passes_split_filters(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     #[test]
     fn automod_errors_match_twitch_account() {
@@ -3638,43 +3494,5 @@ mod tests {
             chatterino_session::automod_error_message(false, &error(ErrorKind::Unknown)),
             "Failed to deny AutoMod message - an unknown error occurred."
         );
-    }
-
-    #[test]
-    fn mutes_channels_case_insensitively() {
-        let mut muted = vec!["Forsen".to_owned()];
-        assert!(is_muted_channel(&muted, "forsen"));
-        toggle_muted_channel(&mut muted, "FORSEN");
-        assert!(muted.is_empty());
-        toggle_muted_channel(&mut muted, "xqc");
-        assert_eq!(muted, ["xqc"]);
-    }
-
-    #[test]
-    fn formats_room_modes_like_the_split_header() {
-        let state = RoomState {
-            slow: Some(30),
-            subs_only: Some(true),
-            followers_only: Some(-1),
-            ..RoomState::default()
-        };
-        assert_eq!(room_modes(&state, false), "slow(30), sub");
-        assert_eq!(room_modes(&RoomState::default(), false), "");
-        assert_eq!(room_modes(&RoomState::default(), true), "none");
-        let busy = RoomState {
-            r9k: Some(true),
-            emote_only: Some(true),
-            followers_only: Some(10),
-            ..RoomState::default()
-        };
-        assert_eq!(room_modes(&busy, false), "unique, emote,\nfollow(10m)");
-    }
-
-    #[test]
-    fn exact_durations() {
-        assert_eq!(format_duration_exact(600), "10m");
-        assert_eq!(format_duration_exact(90), "90s");
-        assert_eq!(format_duration_exact(7200), "2h");
-        assert_eq!(format_duration_exact(86_400 * 7), "7d");
     }
 }

@@ -103,6 +103,7 @@ impl Session {
         legacy: &Legacy,
     ) -> Self {
         crate::streamer_mode::start(&repaint);
+        crate::streamlink::start(&repaint);
         let mut settings = match settings_dir() {
             Some(dir) => {
                 carry_over_settings_file(&dir, legacy.settings_dir.as_deref());

@@ -75,7 +75,6 @@ impl ChatWindow {
     /// `Window::showFollowedChannels`: opens the window, or brings it to
     /// the front with the keys in its search box.
     // Reached from the hotkeys and the split menu.
-    #[allow(dead_code)]
     pub fn open_followed_channels(&mut self, cx: &mut Context<Self>) {
         let open = self
             .dialogs

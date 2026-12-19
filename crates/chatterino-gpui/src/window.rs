@@ -1,21 +1,29 @@
 //! The main window: the tab bar, the selected tab's splits and their chat.
 
+mod alerts;
 mod channel_picker;
 mod chat;
 mod chatter_list;
 mod dialogs;
 mod emote_picker;
 mod followed;
+mod header;
+mod hotkeys;
 mod login;
 mod manage;
+mod pinned;
 mod popups;
 mod quick_switcher;
 mod reply_thread;
 mod search;
 mod selection;
 mod settings;
+mod split_menu;
+mod streamlink;
 mod tab_history;
 mod typing;
+mod updates;
+mod uploads;
 mod user_card;
 
 use std::collections::HashMap;
@@ -184,6 +192,20 @@ pub struct ChatWindow {
     /// What `/copy` wants on the clipboard, written once the command
     /// returns: only then is there a GPUI context to write it with.
     copied: Option<String>,
+    /// The window and split hotkeys.
+    hotkeys: hotkeys::LoadedHotkeys,
+    /// The split header menu that is open.
+    split_menu: Option<split_menu::OpenMenu>,
+    /// Streamlink's popups, oldest first; the first is shown.
+    streamlink_popups: Vec<chatterino_session::streamlink::Popup>,
+    /// This window, once drawn: alerts flash it.
+    window_handle: Option<gpui::AnyWindowHandle>,
+    /// Whether each split shows its channel's pinned message.
+    pinned_banners: HashMap<SplitId, chatterino_core::pinned::PinnedBanner>,
+    /// The update button's popup is open.
+    update_popup: bool,
+    /// Pasted and dropped files going to the image host.
+    uploads: uploads::Uploads,
     /// Dialogs in their own windows (user cards), and the user cards'
     /// requests.
     dialogs: dialogs::Dialogs,
@@ -201,6 +223,13 @@ impl ChatWindow {
             chatterino_session::disk_cache(&runtime),
             repaint.clone(),
         );
+        chatterino_session::updates::init(
+            runtime.clone(),
+            http.clone(),
+            repaint.clone(),
+            Paths::new(None).ok().map(|p| p.misc),
+        );
+        let uploads = uploads::Uploads::new(runtime.clone(), http.clone(), repaint.clone());
         chatterino_session::link_info::init(runtime.clone(), http.clone(), repaint.clone());
         // Link previews load their thumbnails only while they show.
         let this = cx.weak_entity();
@@ -261,6 +290,13 @@ impl ChatWindow {
             commands: commands::load(),
             command_channel: String::new(),
             copied: None,
+            hotkeys: hotkeys::LoadedHotkeys::default(),
+            split_menu: None,
+            streamlink_popups: Vec::new(),
+            window_handle: None,
+            pinned_banners: HashMap::new(),
+            update_popup: false,
+            uploads,
             dialogs: dialogs::Dialogs::default(),
             card_loader: None,
             _wakes: wakes,
@@ -297,9 +333,12 @@ impl ChatWindow {
                 view.list.remeasure();
             }
         }
-        // Sounds, toasts and taskbar flashes aren't ported yet.
-        self.session.state.alerts.clear();
-        self.session.services.take_alerts();
+        self.send_alerts(cx);
+        self.load_hotkeys();
+        self.poll_streamlink();
+        self.update_pinned_banners();
+        self.updater_tick(cx);
+        self.poll_uploads(cx);
         self.tick_dialogs(cx);
         self.sync_views(cx);
         cx.notify();
@@ -495,14 +534,6 @@ impl ChatWindow {
         }
     }
 
-    /// Tells the channel the running command was typed in that the
-    /// command needs UI this renderer doesn't have.
-    fn command_unavailable(&mut self) {
-        let channel = std::mem::take(&mut self.command_channel);
-        self.add_system_message(&channel, "That isn't available in the GPUI renderer yet.");
-        self.command_channel = channel;
-    }
-
     /// The message a split's list shows at `index`.
     fn message_element(
         &mut self,
@@ -676,83 +707,36 @@ impl ChatWindow {
         if !self.window().main {
             return bar;
         }
-        bar.child(
-            div()
-                .flex_none()
-                .px(px(8.0))
-                .text_color(theme_color(self.theme.messages.text_colors.system))
-                .child(SharedString::from(status)),
-        )
-        .child(self.account_button(cx))
-        .child(self.settings_button(cx))
-        .child(
-            div()
-                .id("switch-to-egui")
-                .flex_none()
-                .mx(px(4.0))
-                .px(px(8.0))
-                .py(px(2.0))
-                .rounded(px(3.0))
-                .border_1()
-                .border_color(theme_color(tabs.divider_line))
-                .text_color(text)
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| this.switch_to_egui(cx)))
-                .child("Switch to egui"),
-        )
+        bar.children(self.tab_bar_buttons(cx))
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(8.0))
+                    .text_color(theme_color(self.theme.messages.text_colors.system))
+                    .child(SharedString::from(status)),
+            )
+            .child(self.account_button(cx))
+            .child(self.settings_button(cx))
+            .child(
+                div()
+                    .id("switch-to-egui")
+                    .flex_none()
+                    .mx(px(4.0))
+                    .px(px(8.0))
+                    .py(px(2.0))
+                    .rounded(px(3.0))
+                    .border_1()
+                    .border_color(theme_color(tabs.divider_line))
+                    .text_color(text)
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.switch_to_egui(cx)))
+                    .child("Switch to egui"),
+            )
     }
 
     fn split(&self, split: &Split, rect: Rect, cx: &mut Context<Self>) -> Div {
         let splits = &self.theme.splits;
-        let header = div()
-            .h(px(HEADER_HEIGHT))
-            .w_full()
-            .flex()
-            .flex_none()
-            .items_center()
-            .text_size(px(12.0))
-            .bg(theme_color(splits.header.background))
-            .border_1()
-            .border_color(theme_color(splits.header.border))
-            .text_color(theme_color(splits.header.text));
-        let split_id = split.id;
-        let header_hover = theme_color(splits.header.border);
-        let header_button = |name: &'static str, label: &'static str| {
-            div()
-                .id((name, split_id))
-                .flex_none()
-                .px(px(7.0))
-                .rounded(px(3.0))
-                .cursor_pointer()
-                .hover(move |style| style.bg(header_hover))
-                .child(label)
-        };
-        let header = header
-            // As wide as the buttons on the right, to center the title.
-            .child(div().flex_none().w(px(44.0)))
-            .child(
-                div()
-                    .id(("split-title", split_id))
-                    .flex_1()
-                    .flex()
-                    .justify_center()
-                    .overflow_hidden()
-                    .cursor_pointer()
-                    // `SplitHeader`: a click on the title changes the channel.
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_prompt(PromptKind::ChangeChannel(split_id), cx);
-                    }))
-                    .child(SharedString::from(split_title(split))),
-            )
-            .child(
-                header_button("add-split", "+").on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_prompt(PromptKind::AddSplit(Some(split_id)), cx)
-                })),
-            )
-            .child(
-                header_button("close-split", "×")
-                    .on_click(cx.listener(move |this, _, _, cx| this.close_split(split_id, cx))),
-            );
+        let header = self.split_header(split, cx);
         let chat = match (split_channel_name(split), self.splits.get(&split.id)) {
             (Some(channel), Some(view)) => {
                 let this = cx.weak_entity();
@@ -862,7 +846,12 @@ impl ChatWindow {
             .flex_col()
             .overflow_hidden()
             .bg(theme_color(self.theme.messages.backgrounds.regular))
+            .on_drop(cx.listener({
+                let id = split.id;
+                move |this, paths: &gpui::ExternalPaths, _, cx| this.files_dropped(id, paths, cx)
+            }))
             .child(header)
+            .children(self.pinned_banner(split, cx))
             .child(chat)
             .children(reply_bar)
             .child(input)
@@ -881,6 +870,11 @@ impl ChatWindow {
     /// open prompt. [`Self::render_in`] says which window.
     fn window_contents(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.style.pixels_per_point = window.scale_factor();
+        // Alerts flash the main window.
+        if self.window().main {
+            self.window_handle = Some(window.window_handle());
+        }
+        self.track_focused_split(window, cx);
         if let Some(style) = &mut self.moderation_style {
             style.pixels_per_point = window.scale_factor();
         }
@@ -952,11 +946,36 @@ impl ChatWindow {
             .flex_col()
             .bg(theme_color(self.theme.splits.background))
             .relative()
+            .capture_key_down(cx.listener(Self::hotkey_down))
+            .capture_action(cx.listener(Self::modal_send))
+            .capture_action(cx.listener(Self::modal_cancel))
+            .capture_action(cx.listener(Self::paste_upload))
             .child(self.tab_bar(cx))
             .child(body)
             .children(
                 self.drawing_prompt_window()
                     .then(|| self.prompt_overlay(cx))
+                    .flatten(),
+            )
+            .children(
+                self.drawing_selected()
+                    .then(|| self.streamlink_overlay(cx))
+                    .flatten(),
+            )
+            .children(
+                self.drawing_selected()
+                    .then(|| self.split_menu_overlay(cx))
+                    .flatten(),
+            )
+            .children(
+                self.drawing_selected()
+                    .then(|| self.upload_prompt_overlay(cx))
+                    .flatten(),
+            )
+            .children(
+                self.window()
+                    .main
+                    .then(|| self.update_overlay(cx))
                     .flatten(),
             )
             .children(
@@ -1055,8 +1074,8 @@ impl CommandHost for ChatWindow {
         self.popup_split_window(split);
     }
 
-    fn open_streamlink(&mut self, _channel_or_url: &str) {
-        self.command_unavailable();
+    fn open_streamlink(&mut self, channel_or_url: &str) {
+        chatterino_session::streamlink::request(channel_or_url);
     }
 
     fn copy_text(&mut self, text: String) {
