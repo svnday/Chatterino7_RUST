@@ -14,6 +14,8 @@ pub(super) struct TabVisits {
     replaying: bool,
     /// The selected tab last seen.
     selected: Option<u64>,
+    /// The main window's tabs last seen, to drop closed ones.
+    known: Vec<u64>,
 }
 
 impl ChatWindow {
@@ -23,17 +25,29 @@ impl ChatWindow {
         let Some(main) = self.session.layout.main_index() else {
             return;
         };
-        let selected = self.session.layout.windows[main]
-            .tabs
+        let tabs = &self.session.layout.windows[main].tabs;
+        let uids: Vec<u64> = tabs.iter().map(|t| t.uid.0).collect();
+        // Like `selected_tab`, no flagged tab means the first one.
+        let selected = tabs
             .iter()
             .find(|t| t.selected)
+            .or_else(|| tabs.first())
             .map(|t| t.uid.0);
-        let previous = std::mem::replace(&mut self.tab_visits.selected, selected);
-        if self.tab_visits.replaying || previous == selected {
+        let visits = &mut self.tab_visits;
+        // Closed tabs leave the history (`Notebook::removePage`).
+        let mut closed_previous = false;
+        for gone in visits.known.iter().filter(|uid| !uids.contains(uid)) {
+            visits.history.remove_page(*gone);
+            closed_previous |= visits.selected == Some(*gone);
+        }
+        visits.known = uids;
+        let previous = std::mem::replace(&mut visits.selected, selected);
+        // Falling to a neighbour after a close isn't a visit.
+        if visits.replaying || closed_previous || previous == selected {
             return;
         }
         if let Some(new) = selected {
-            self.tab_visits.history.record_navigation(previous, new);
+            visits.history.record_navigation(previous, new);
         }
     }
 
@@ -43,7 +57,7 @@ impl ChatWindow {
     }
 
     /// `Notebook::selectHistoryBack` / `selectHistoryForward`.
-    // Reached from the hotkeys.
+    // The hotkeys (another change) call this.
     #[allow(dead_code)]
     pub fn select_tab_history(&mut self, forward: bool, cx: &mut Context<Self>) {
         // Entries of tabs that are gone are skipped.
