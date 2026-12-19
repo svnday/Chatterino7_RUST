@@ -139,6 +139,10 @@ impl ChatWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The click that ends a drag selects and does nothing else.
+        if self.has_selection() && !matches!(action, ChatAction::Menu { .. }) {
+            return;
+        }
         match action {
             ChatAction::OpenLink(url) => open_url(&url),
             ChatAction::Mention(user) => {
@@ -173,6 +177,10 @@ impl ChatWindow {
                 if let Some(link) = link {
                     items.push(("Open link", Item::OpenLink(link.clone()), true));
                     items.push(("Copy link", Item::Copy(link), true));
+                }
+                // "Copy selection", shown only with a selection.
+                if let Some(text) = self.selected_text(cx) {
+                    items.push(("Copy selection", Item::Copy(text), true));
                 }
                 if let Some(msg) = self.split_message(split, seq) {
                     items.push(("Copy message", Item::Copy(copy_text(&msg, false)), true));

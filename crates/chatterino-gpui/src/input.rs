@@ -102,6 +102,8 @@ pub enum InputEvent {
     Edited,
     /// Ctrl+E.
     EmotePicker,
+    /// Ctrl+C with no text selected in the input.
+    Copy,
 }
 
 /// The input's colors.
@@ -234,7 +236,10 @@ impl ChatInput {
             return;
         }
         let selected = self.editor.selected_text();
-        if !selected.is_empty() {
+        if selected.is_empty() {
+            // Nothing selected here: the owner may have something.
+            cx.emit(InputEvent::Copy);
+        } else {
             cx.write_to_clipboard(ClipboardItem::new_string(selected.to_owned()));
         }
     }

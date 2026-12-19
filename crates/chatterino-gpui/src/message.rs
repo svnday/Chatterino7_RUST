@@ -19,8 +19,8 @@ use chatterino_session::BadgeOptions;
 use chatterino_session::emotes::Badges;
 use chatterino_settings::enums::{KeyboardModifier, UsernameRightClickBehavior};
 use gpui::{
-    AnyElement, App, Div, FontWeight, Modifiers, MouseButton, Pixels, Rgba, SharedString, Stateful,
-    Window, div, img, prelude::*, px,
+    AnyElement, App, Bounds, Div, FontWeight, Modifiers, MouseButton, Pixels, Rgba, SharedString,
+    Stateful, Window, div, img, prelude::*, px,
 };
 
 use crate::images::{Images, Loaded, Lookup};
@@ -34,6 +34,8 @@ pub struct Style {
     pub text: Rgba,
     pub system: Rgba,
     pub link: Rgba,
+    /// Behind selected text.
+    pub selection: Rgba,
     pub font: SharedString,
     pub font_size: Pixels,
     /// The "show header" settings for announcements, subs and watch
@@ -121,6 +123,10 @@ enum RightClick {
     },
 }
 
+/// Where a row reports the bounds of its items, in the order they were
+/// added, once it is laid out: message `seq`, then one box per item.
+pub type OnLayout = Rc<dyn Fn(u64, Vec<Bounds<Pixels>>)>;
+
 /// Where a row's clicks go.
 pub type OnAction = Rc<dyn Fn(ChatAction, &mut Window, &mut App)>;
 
@@ -178,6 +184,10 @@ pub fn tooltip(
 /// Where a row's images come from, and where its clicks go.
 pub struct Assets<'a> {
     pub on_action: &'a OnAction,
+    /// Told where the row's items ended up, for the text selection.
+    pub on_layout: Option<&'a OnLayout>,
+    /// The row's selected items, by their place in the row.
+    pub selection: Option<std::ops::Range<usize>>,
     /// `ChannelView::canReplyToMessages`: not in special channels.
     pub can_reply: bool,
     pub images: &'a mut Images,
@@ -193,6 +203,7 @@ impl Style {
             text: theme_color(colors.regular),
             system: theme_color(colors.system),
             link: theme_color(colors.link),
+            selection: theme_color(theme.messages.selection),
             font: SharedString::from(font.to_owned()),
             font_size: px(font_size),
             announcement_header: true,
@@ -247,6 +258,15 @@ struct Row<'a, 'b> {
     next_image: usize,
     /// The link a right click landed on, for the row's menu.
     link_hit: Rc<std::cell::RefCell<Option<String>>>,
+    /// How many items the row has so far.
+    count: usize,
+    /// The next item shapes the row (a line break, the reply line): it
+    /// is never drawn as selected.
+    structural: bool,
+    /// What the next item says when copied; images say nothing.
+    next_text: Option<String>,
+    /// Each item's copy text, kept only when asked for.
+    texts: Option<Vec<Option<String>>>,
     style: &'a Style,
     assets: &'a mut Assets<'b>,
 }
@@ -305,6 +325,7 @@ impl Row<'_, '_> {
                 _ => self.assets.channel,
             };
             let Some(image) = self.assets.badges.get(channel, &badge.name, &badge.version) else {
+                self.placeholder();
                 continue;
             };
             let image = image.clone();
@@ -312,6 +333,8 @@ impl Row<'_, '_> {
                 let tip = chatterino_session::badge_tooltip(&image.title, badge, msg);
                 let holder = self.image_box(loaded.clone(), size);
                 self.push_tip(holder, vec![(loaded, tip.into())]);
+            } else {
+                self.placeholder();
             }
         }
         for b in &msg.rare.external_badges {
@@ -327,6 +350,7 @@ impl Row<'_, '_> {
             _ => &badge.images,
         };
         let Some((loaded, size)) = self.image(images) else {
+            self.placeholder();
             return;
         };
         let mut holder = self.image_box(loaded.clone(), size);
@@ -362,6 +386,9 @@ impl Row<'_, '_> {
         if drawn.is_empty() {
             self.text(&emote.name, color);
             return;
+        }
+        if self.texts.is_some() {
+            self.next_text = Some(emote.name.clone());
         }
         let mut holder = div().flex_none().relative().w(px(size[0])).h(px(size[1]));
         for (loaded, s) in drawn {
@@ -478,7 +505,10 @@ impl Row<'_, '_> {
         self.push_any(word.into_any_element());
     }
 
-    fn word_div(&self, text: &str, color: Rgba, bold: bool) -> Div {
+    fn word_div(&mut self, text: &str, color: Rgba, bold: bool) -> Div {
+        if self.texts.is_some() {
+            self.next_text = Some(text.to_owned());
+        }
         let mut word = div()
             .flex_none()
             .max_w_full()
@@ -569,11 +599,22 @@ impl Row<'_, '_> {
             Some(view) => line.child(self.clickable(text, view, None)),
             None => line.child(text),
         };
+        self.structural = true;
         self.push(line);
+    }
+
+    /// Stands in for an image that can't be shown, taking no room: a
+    /// row has the same items whatever has loaded, so that places in it
+    /// stay put.
+    fn placeholder(&mut self) {
+        self.structural = true;
+        let gap = self.style.font_size * 0.28;
+        self.push(div().flex_none().w_0().h_0().ml(-gap));
     }
 
     /// `LinebreakElement`: what follows starts a new line.
     fn line_break(&mut self) {
+        self.structural = true;
         self.push(div().w_full().h_0());
     }
 
@@ -587,8 +628,29 @@ impl Row<'_, '_> {
     }
 
     fn push_any(&mut self, element: AnyElement) {
+        let text = self.next_text.take();
+        if let Some(texts) = &mut self.texts {
+            texts.push(text);
+        }
+        let selected = !std::mem::take(&mut self.structural)
+            && self
+                .assets
+                .selection
+                .as_ref()
+                .is_some_and(|range| range.contains(&self.count));
+        self.count += 1;
         let row = std::mem::replace(&mut self.row, div());
-        self.row = row.child(element);
+        self.row = if selected {
+            row.child(
+                div()
+                    .flex_none()
+                    .max_w_full()
+                    .bg(self.style.selection)
+                    .child(element),
+            )
+        } else {
+            row.child(element)
+        };
     }
 
     fn words(&mut self, msg: &Message, color: Rgba, link: Rgba) {
@@ -637,12 +699,21 @@ impl Row<'_, '_> {
                 } else {
                     &cheer.tier.still
                 };
+                // The image says the whole cheer when copied, e.g.
+                // `Cheer100`; the amount after it nothing more.
+                if self.texts.is_some() {
+                    self.next_text = Some(format!("{}{}", cheer.tier.prefix, cheer.amount));
+                }
                 if let Some((loaded, size)) = self.image(&emote.images) {
                     let image = self.image_box(loaded, size);
                     self.push(image);
+                } else {
+                    self.placeholder();
                 }
                 let color = cheer.tier.color.map_or(color, rgb);
-                self.text(&cheer.amount.to_string(), color);
+                let amount = self.word_div(&cheer.amount.to_string(), color, false);
+                self.next_text = None;
+                self.push(amount);
             }
             Word::Mention(mention) => {
                 let color = match mention.color {
@@ -666,12 +737,52 @@ impl Row<'_, '_> {
     }
 }
 
+/// What each item of a message's row says when copied, in the order
+/// [`message_row`] lays them out; images and badges say nothing.
+pub fn row_texts(msg: &Message, style: &Style, assets: &mut Assets<'_>) -> Vec<Option<String>> {
+    if style.hides(msg) {
+        return Vec::new();
+    }
+    build(msg, style, assets, true).texts.unwrap_or_default()
+}
+
 /// A message as one row that wraps at the width it is given.
 pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'_>) -> AnyElement {
     // Every element skipped: the message takes no space.
     if style.hides(msg) {
         return div().into_any_element();
     }
+    let mut out = build(msg, style, assets, false);
+    let mut row = std::mem::replace(&mut out.row, div());
+    if msg.highlighted
+        && let Some(color) = msg.rare.highlight_color
+    {
+        row = row.bg(theme_color([color.r, color.g, color.b, color.a]));
+    }
+    // Timed out and similar messages are dimmed.
+    if msg.disabled {
+        row = row.opacity(0.5);
+    }
+    if let Some(on_layout) = out.assets.on_layout.cloned() {
+        row = row.on_children_prepainted(move |bounds, _, _| on_layout(seq, bounds));
+    }
+    let on = out.assets.on_action.clone();
+    let hit = out.link_hit;
+    row.id(("message", seq))
+        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+            let link = hit.borrow_mut().take();
+            on(ChatAction::Menu { seq, link }, window, cx);
+        })
+        .into_any_element()
+}
+
+/// The row's items, in order.
+fn build<'a, 'b>(
+    msg: &Message,
+    style: &'a Style,
+    assets: &'a mut Assets<'b>,
+    texts: bool,
+) -> Row<'a, 'b> {
     let space = style.font_size * 0.28;
     let mut out = Row {
         row: div()
@@ -688,6 +799,10 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
             .line_height(style.font_size * 1.3),
         next_image: 0,
         link_hit: Rc::default(),
+        count: 0,
+        structural: false,
+        next_text: None,
+        texts: texts.then(Vec::new),
         style,
         assets,
     };
@@ -771,22 +886,5 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
             out.words(msg, color, style.link);
         }
     }
-    let mut row = std::mem::replace(&mut out.row, div());
-    if msg.highlighted
-        && let Some(color) = msg.rare.highlight_color
-    {
-        row = row.bg(theme_color([color.r, color.g, color.b, color.a]));
-    }
-    // Timed out and similar messages are dimmed.
-    if msg.disabled {
-        row = row.opacity(0.5);
-    }
-    let on = out.assets.on_action.clone();
-    let hit = out.link_hit;
-    row.id(("message", seq))
-        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
-            let link = hit.borrow_mut().take();
-            on(ChatAction::Menu { seq, link }, window, cx);
-        })
-        .into_any_element()
+    out
 }
