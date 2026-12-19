@@ -25,6 +25,9 @@ use gpui::{
 mod menus;
 
 use super::ChatWindow;
+
+/// The widest the connection status in the tab bar gets.
+const STATUS_MAX_WIDTH: f32 = 140.0;
 use super::manage::PromptKind;
 use crate::message::theme_color;
 
@@ -190,16 +193,22 @@ impl ChatWindow {
         let state = &self.session.state;
         if !state.connected && !state.status.is_empty() {
             let status = state.status.clone();
-            let width = text_width(&status, window) + 16.0;
+            // Capped, so a long error doesn't push the buttons over the
+            // tabs in a narrow window; the full text is its tooltip.
+            let width = (text_width(&status, window) + 16.0).min(STATUS_MAX_WIDTH);
+            let tooltip = SharedString::from(status.clone());
             buttons.push((
                 width,
                 div()
+                    .id("connection-status")
                     .flex()
                     .items_center()
-                    .justify_center()
                     .size_full()
+                    .px(px(8.0))
+                    .overflow_hidden()
                     .text_color(theme_color(self.theme.messages.text_colors.system))
-                    .child(SharedString::from(status))
+                    .tooltip(move |_, cx| super::header::text_tooltip(tooltip.clone(), cx))
+                    .child(div().min_w_0().truncate().child(SharedString::from(status)))
                     .into_any_element(),
             ));
         }
