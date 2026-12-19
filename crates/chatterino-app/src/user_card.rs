@@ -102,6 +102,11 @@ pub struct UserCards {
 }
 
 impl UserCards {
+    /// Whether none is open.
+    pub fn is_empty(&self) -> bool {
+        self.cards.is_empty()
+    }
+
     pub fn new(
         runtime: Handle,
         http: reqwest::Client,

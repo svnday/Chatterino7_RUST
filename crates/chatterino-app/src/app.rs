@@ -2167,6 +2167,16 @@ impl ChatterinoApp {
             .filter(|t| t.1)
             .flat_map(|t| t.3.iter())
             .collect();
+        // Chat in other channels needn't draw anything right away. A user
+        // card, search, thread or overlay can show any channel, so while
+        // one is open every channel counts as on screen.
+        let anything = !self.user_cards.is_empty()
+            || !self.search_popups.is_empty()
+            || !self.thread_popups.is_empty()
+            || self.overlays.splits().next().is_some();
+        self.session.repaint.set_shown_channels(
+            (!anything).then(|| visible.iter().map(|name| (*name).clone()).collect()),
+        );
         let mut scanned: HashMap<&str, HighlightState> = HashMap::new();
         for name in tabs.iter().flat_map(|t| t.3.iter()) {
             if scanned.contains_key(name.as_str()) {

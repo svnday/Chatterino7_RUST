@@ -49,6 +49,31 @@ pub struct Legacy {
 /// 20 frames a second, however many channels are busy.
 const CHAT_WAKE: Duration = Duration::from_millis(50);
 
+/// How long an event in a channel that isn't on screen may wait. With
+/// dozens of busy tabs open, their chat would otherwise redraw the window
+/// 20 times a second for nothing; this way tab colors, mentions and
+/// highlight sounds from those channels are at most this late.
+const HIDDEN_CHAT_WAKE: Duration = Duration::from_secs(1);
+
+/// The channel of an event that only matters to that channel's own chat,
+/// and so can wait while the channel is hidden. Anything else (whispers,
+/// notices, connection changes) is handled without that wait.
+fn hidden_tab_channel(event: &ClientEvent) -> Option<&str> {
+    let ClientEvent::Event(event) = event else {
+        return None;
+    };
+    match event {
+        TwitchEvent::Message(m) => Some(&m.channel),
+        TwitchEvent::UserNotice(n) => Some(&n.channel),
+        TwitchEvent::ClearChat { channel, .. }
+        | TwitchEvent::ClearMsg { channel, .. }
+        | TwitchEvent::Join { channel, .. }
+        | TwitchEvent::Part { channel, .. }
+        | TwitchEvent::UserState { channel, .. } => Some(channel),
+        _ => None,
+    }
+}
+
 /// What [`Session::pump`] wants the UI to know.
 #[derive(Default)]
 pub struct Pumped {
@@ -636,12 +661,15 @@ fn start_client(
     let repaint = repaint.clone();
     runtime.spawn(async move {
         while let Some(event) = events.recv().await {
+            // Not at once: a frame per message would draw busy channels
+            // as fast as the display allows. And what happens in a tab
+            // that isn't shown changes little on screen (a tab's color).
+            let hidden = hidden_tab_channel(&event).is_some_and(|c| !repaint.shows_channel(c));
+            let wait = if hidden { HIDDEN_CHAT_WAKE } else { CHAT_WAKE };
             if tx.send(event).is_err() {
                 break;
             }
-            // Not at once: a frame per message would draw busy channels
-            // (and every hidden tab's) as fast as the display allows.
-            repaint.request_repaint_after(CHAT_WAKE);
+            repaint.request_repaint_after(wait);
         }
     });
     (client, rx)

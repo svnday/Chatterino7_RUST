@@ -197,8 +197,17 @@ fn gpui_marker() -> Option<std::path::PathBuf> {
 /// visual, so prefer a DirectX 12 adapter and use that swapchain; without
 /// one the overlay gets an opaque background.
 fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
-    #[allow(unused_mut)]
     let mut config = eframe::egui_wgpu::WgpuConfiguration::default();
+    // A chat window has little to draw: tell the GPU backend to keep its
+    // memory pools small instead of sized for speed.
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut config.wgpu_setup {
+        let describe = create.device_descriptor.clone();
+        create.device_descriptor = std::sync::Arc::new(move |adapter| {
+            let mut descriptor = describe(adapter);
+            descriptor.memory_hints = eframe::wgpu::MemoryHints::MemoryUsage;
+            descriptor
+        });
+    }
     #[cfg(windows)]
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut config.wgpu_setup {
         use eframe::wgpu;
