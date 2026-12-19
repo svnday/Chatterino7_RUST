@@ -1990,6 +1990,43 @@ impl ChatterinoApp {
                 channel,
                 message_id,
             } => self.go_to_message(split, &channel, &message_id),
+            ChatAction::ExecuteCommand {
+                name,
+                channel,
+                words,
+                login,
+                message_id,
+                text,
+                element_text,
+            } => {
+                use chatterino_core::commands::{MessageVars, exec_custom_command};
+                let Some(command) = self
+                    .commands
+                    .custom_commands()
+                    .iter()
+                    .find(|c| c.name == name)
+                    .cloned()
+                else {
+                    return;
+                };
+                let mut env = self.command_env(&channel);
+                env.message = Some(MessageVars {
+                    login_name: login,
+                    id: message_id,
+                    text,
+                });
+                let input = self
+                    .inputs
+                    .get(&split)
+                    .map(|i| i.text.clone())
+                    .unwrap_or_default();
+                let context = std::collections::HashMap::from([
+                    ("input.text".to_owned(), input),
+                    ("element.copytext".to_owned(), element_text),
+                ]);
+                let value = exec_custom_command(&words, &command, &env, &context);
+                self.run_command(split, &channel, &value);
+            }
             ChatAction::Mention(user) => {
                 // formatUserMention with mentionUsersWithComma (on by
                 // default): a comma when the mention is the first word.
@@ -3207,6 +3244,21 @@ impl eframe::App for ChatterinoApp {
             self.login.error =
                 Some("Your saved login no longer works. Please log in again.".to_owned());
         }
+        // Views offer "Execute command" with these, and "Search with …".
+        crate::chat_view::set_menu_commands(
+            self.commands
+                .custom_commands()
+                .iter()
+                .filter(|c| c.show_in_msg_context_menu)
+                .map(|c| c.name.clone())
+                .collect(),
+        );
+        let s = &self.session.settings;
+        let engine_url = s.get(&keys::SEARCH_ENGINE_URL);
+        crate::chat_view::set_search_engine(
+            (s.get(&keys::SEARCH_ENABLED) && !engine_url.is_empty())
+                .then(|| (engine_url, s.get(&keys::SEARCH_ENGINE_NAME))),
+        );
         // Views offer "Moderate" where we have mod rights.
         crate::chat_view::set_mod_channels(
             self.session
