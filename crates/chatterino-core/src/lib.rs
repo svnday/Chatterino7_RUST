@@ -292,6 +292,12 @@ pub struct Channel {
     pub user_colors: std::collections::HashMap<String, Rgb>,
     /// Users who joined or left, waiting to be listed together.
     pub(crate) membership: Option<Box<membership::Pending>>,
+    /// `TwitchChannel::sendWaitEnd_`: when slow mode or a timeout lets us
+    /// chat again.
+    pub send_wait_until: Option<std::time::Instant>,
+    /// How many of our own messages arrived live (for
+    /// `pulseTextInputOnSelfMessage`).
+    pub own_messages: u64,
     /// `findAllUsernames`: mention names written without an `@`.
     pub find_all_usernames: bool,
     /// `channelLinks` (Technorino): `#name` words open that channel.
@@ -397,6 +403,8 @@ impl Channel {
             history: recent_messages::HistoryState::default(),
             user_colors: std::collections::HashMap::new(),
             membership: None,
+            send_wait_until: None,
+            own_messages: 0,
             find_all_usernames: false,
             channel_links: false,
             abnormal_nonces: false,
@@ -827,6 +835,36 @@ impl Channel {
         self.is_mod || self.is_vip || self.name.eq_ignore_ascii_case(login)
     }
 
+    /// `TwitchChannel::setSendWait`: we can't chat for `secs` more seconds
+    /// (0 clears it).
+    pub fn set_send_wait(&mut self, secs: u64) {
+        self.send_wait_until =
+            (secs > 0).then(|| std::time::Instant::now() + std::time::Duration::from_secs(secs));
+    }
+
+    /// `syncSendWaitTimer`: what's left of the wait, as the input box shows
+    /// it ("1m 30s"), or `None` once we can chat.
+    pub fn send_wait_text(&self, now: std::time::Instant) -> Option<String> {
+        let left = self.send_wait_until?.checked_duration_since(now)?.as_secs();
+        (left > 0).then(|| format_duration_parts(left, 2))
+    }
+
+    /// `parsePrivMessageInto` for our own messages: the badges tell our
+    /// standing, and slow mode starts counting.
+    fn own_message_seen(&mut self, m: &chatterino_twitch::ChatMessage, login: &str) {
+        let has = |name: &str| m.badges.iter().any(|b| b.name == name);
+        self.is_mod = has("moderator") || has("lead_moderator");
+        self.is_vip = has("vip");
+        self.is_staff = has("staff");
+        self.set_send_wait(0);
+        if !self.has_high_rate_limit(login)
+            && let Some(slow) = self.room_state.slow.filter(|&s| s > 0)
+        {
+            self.set_send_wait(slow);
+        }
+        self.own_messages += 1;
+    }
+
     /// Applies a Twitch event addressed to this channel, without
     /// highlights. Returns `false` if the event is for another channel or
     /// isn't shown.
@@ -1127,6 +1165,11 @@ impl Channel {
                 let mut m = process_ignores(highlighter.ignores, m);
                 threads::strip_leading_reply_mention(highlighter.replies, &mut m);
                 let m = &m;
+                if let Some(me) = highlighter.login
+                    && m.sender_login.eq_ignore_ascii_case(me)
+                {
+                    self.own_message_seen(m, me);
+                }
                 let thread = self.reply_thread(m, highlighter);
                 let mut msg = self.build_chat(m);
                 msg.set_external_badges(self.external_badges(&msg));
@@ -1186,10 +1229,18 @@ impl Channel {
                 } else if let Some(m) = raw.tags.get("mod") {
                     self.is_mod = m == "1";
                 }
+                // Mods and VIPs aren't held back by slow mode or timeouts.
+                if self.is_mod || self.is_vip || self.is_broadcaster {
+                    self.set_send_wait(0);
+                }
                 return false;
             }
             TwitchEvent::RoomState(s) if s.channel == self.name => {
                 merge_room_state(&mut self.room_state, s);
+                // `setRoomModes`: no slow mode, no wait.
+                if s.slow == Some(0) {
+                    self.set_send_wait(0);
+                }
                 return false;
             }
             TwitchEvent::ClearChat {
@@ -1201,6 +1252,13 @@ impl Channel {
                 // IrcMessageHandler::handleClearChatMessage
                 let style = highlighter.moderation.stack_style;
                 let now = chrono::Local::now();
+                // We were timed out: wait it out (`setSendWait`).
+                if let (Some(user), Some(me), Some(secs)) =
+                    (target_login, highlighter.login, *duration_secs)
+                    && user.eq_ignore_ascii_case(me)
+                {
+                    self.set_send_wait(secs);
+                }
                 match target_login {
                     Some(user) => self.add_or_replace_timeout(
                         moderation::timeout_message(user, *duration_secs, now),
@@ -1240,6 +1298,16 @@ fn merge_room_state(state: &mut RoomState, update: &RoomState) {
         )*};
     }
     merge!(emote_only, followers_only, r9k, slow, subs_only);
+}
+
+/// `formatTime(time, components)`: [`format_duration`] with at most
+/// `components` parts ("1d 2h" instead of "1d 2h 3m 4s").
+pub fn format_duration_parts(secs: u64, components: usize) -> String {
+    format_duration(secs)
+        .split(' ')
+        .take(components)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Formats a timeout length the way Chatterino does: `10m`, `1h 30m`, `7d`.
@@ -2323,6 +2391,39 @@ mod tests {
         assert!(channel.is_mod && !channel.is_vip);
         channel.apply(&event("@badges=;mod=0 :tmi.twitch.tv USERSTATE #chan"));
         assert!(!channel.has_high_rate_limit("me"));
+    }
+
+    /// `setSendWait`: slow mode counts from our own message, timeouts
+    /// from the ban, and mods wait for nothing.
+    #[test]
+    fn send_wait_follows_slow_mode_and_timeouts() {
+        let mut state = ChatState::default();
+        state.set_login(Some("me"));
+        state.open("chan");
+        let feed = |state: &mut ChatState, line: &str| {
+            state.apply(&ClientEvent::Event(event(line)));
+        };
+        let wait = |state: &ChatState| state.channels[0].send_wait_text(std::time::Instant::now());
+        feed(&mut state, "@slow=30 :tmi.twitch.tv ROOMSTATE #chan");
+        feed(&mut state, ":other!o@o PRIVMSG #chan :hi");
+        assert_eq!(wait(&state), None, "someone else's message");
+        feed(&mut state, ":me!me@me PRIVMSG #chan :hi");
+        assert_eq!(state.channels[0].own_messages, 1);
+        assert!(
+            wait(&state).is_some_and(|t| t.ends_with('s')),
+            "{:?}",
+            wait(&state)
+        );
+        feed(&mut state, "@slow=0 :tmi.twitch.tv ROOMSTATE #chan");
+        assert_eq!(wait(&state), None);
+        feed(
+            &mut state,
+            "@ban-duration=600 :tmi.twitch.tv CLEARCHAT #chan :me",
+        );
+        assert!(wait(&state).is_some_and(|t| t.starts_with("9m") || t == "10m"));
+        feed(&mut state, "@badges=vip/1 :tmi.twitch.tv USERSTATE #chan");
+        assert_eq!(wait(&state), None);
+        assert_eq!(format_duration_parts(90_061, 2), "1d 1h");
     }
 
     #[test]
