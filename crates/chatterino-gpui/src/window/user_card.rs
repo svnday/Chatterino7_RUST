@@ -146,7 +146,7 @@ impl ChatWindow {
     }
 
     /// Does what a card's button asked for.
-    fn card_action(&mut self, action: CardAction, cx: &mut Context<Self>) {
+    pub(super) fn card_action(&mut self, action: CardAction, cx: &mut Context<Self>) {
         let Some(action) = self.session.card_action(action) else {
             cx.notify();
             return;

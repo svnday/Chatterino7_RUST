@@ -1,11 +1,15 @@
 //! The main window: the tab bar, the selected tab's splits and their chat.
 
+mod channel_picker;
 mod chat;
 mod chatter_list;
 mod dialogs;
 mod emote_picker;
+mod followed;
 mod login;
 mod manage;
+mod quick_switcher;
+mod reply_thread;
 mod search;
 mod selection;
 mod typing;
@@ -856,7 +860,10 @@ impl Render for ChatWindow {
             self.focus_input = false;
         } else if self.focus_login(window, cx) {
             // The login dialog keeps the keys.
-        } else if std::mem::take(&mut self.focus_input) && self.prompt.is_none() {
+        } else if std::mem::take(&mut self.focus_input)
+            && self.prompt.is_none()
+            && !self.overlay_open()
+        {
             self.focus_first_input(window, cx);
         }
         let size = window.viewport_size();
@@ -910,6 +917,8 @@ impl Render for ChatWindow {
             .child(self.tab_bar(cx))
             .child(body)
             .children(self.prompt_overlay(cx))
+            .children(self.quick_switcher_overlay(window, cx))
+            .children(self.channel_picker_overlay(window, cx))
             .children(self.menu_overlay(window, cx))
             .children(self.account_popup_overlay(cx))
             .children(self.login_overlay(cx))

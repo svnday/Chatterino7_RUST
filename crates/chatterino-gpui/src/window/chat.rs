@@ -229,8 +229,7 @@ impl ChatWindow {
                 let channel = self.split_channel_name(split).unwrap_or_default();
                 self.open_user_card(split, &login, &channel, cx);
             }
-            // The reply thread popup isn't ported.
-            ChatAction::ViewThread { .. } => {}
+            ChatAction::ViewThread { root_id } => self.open_reply_thread(split, &root_id, cx),
             ChatAction::Menu { seq, link } => {
                 let mut items = Vec::new();
                 if let Some(link) = link {

@@ -7,6 +7,7 @@ use chatterino_core::layout::{Direction, Split, SplitId, SplitTree, Tab, WindowL
 use gpui::{Context, Div, Focusable, SharedString, Window, div, prelude::*, px, rgba};
 
 use super::ChatWindow;
+use super::channel_picker::Target;
 use crate::input::{Cancelled, ChatInput, Submit};
 use crate::message::theme_color;
 
@@ -91,6 +92,17 @@ pub(super) fn close_tab(layout: &mut WindowLayout, index: usize) {
 impl ChatWindow {
     pub(super) fn open_prompt(&mut self, kind: PromptKind, cx: &mut Context<Self>) {
         self.menu = None;
+        // Splits get the full channel picker.
+        match kind {
+            PromptKind::AddSplit(relative) => {
+                return self.open_channel_picker(Target::NewSplit(relative), cx);
+            }
+            PromptKind::ChangeChannel(id) => {
+                return self.open_channel_picker(Target::Change(id), cx);
+            }
+            PromptKind::NewTab | PromptKind::RenameTab(_) => {}
+        }
+        self.menu = None;
         let colors = self.input_colors();
         let initial = match kind {
             PromptKind::RenameTab(index) => self
@@ -136,7 +148,7 @@ impl ChatWindow {
         }
     }
 
-    fn find_split(&self, id: SplitId) -> Option<&Split> {
+    pub(super) fn find_split(&self, id: SplitId) -> Option<&Split> {
         self.session
             .layout
             .windows
@@ -206,7 +218,7 @@ impl ChatWindow {
         }
     }
 
-    fn apply_channel(&mut self, kind: PromptKind, channel: &str) {
+    pub(super) fn apply_channel(&mut self, kind: PromptKind, channel: &str) {
         match kind {
             PromptKind::NewTab => {
                 let id = self.session.ids.next_id();
@@ -261,7 +273,7 @@ impl ChatWindow {
 
     /// After any change to tabs or splits: joins and leaves channels,
     /// drops what belonged to splits that are gone, and saves.
-    fn layout_changed(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn layout_changed(&mut self, cx: &mut Context<Self>) {
         let alive: std::collections::HashSet<SplitId> = self
             .session
             .layout
