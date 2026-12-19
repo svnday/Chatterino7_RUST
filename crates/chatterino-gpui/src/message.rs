@@ -17,6 +17,7 @@ use chatterino_core::threads::Reply;
 use chatterino_core::words::WordAction;
 use chatterino_core::{HeaderKind, Message, MessageKind, Word};
 use chatterino_providers::badges::{BadgeSource, ExternalBadge};
+use chatterino_providers::paints::Paint;
 use chatterino_providers::{Emote, ImageSet};
 use chatterino_session::emotes::Badges;
 use chatterino_session::{BadgeOptions, link_info};
@@ -367,6 +368,83 @@ fn rgb([r, g, b]: chatterino_core::Rgb) -> Rgba {
     theme_color([r, g, b, 255])
 }
 
+/// A name filled with a 7TV paint (`Paint::getPixmap`). GPUI colors
+/// text per run, not with a brush, so every letter takes the paint's
+/// color at its place in the name; a drop shadow is a copy of the name
+/// in the shadow's color behind it, with fainter ones around it for
+/// its blur. Image paints stay plain, and a gradient that runs straight
+/// up or down shows as its middle color.
+fn painted_name(text: &str, color: Rgba, paint: &Paint, style: &Style) -> Div {
+    let user = [color.r, color.g, color.b].map(|c| (c * 255.0).round() as u8);
+    // The colon after a name keeps the name's color.
+    let name = text.strip_suffix(':').unwrap_or(text);
+    let letters = name.chars().count().max(1) as f32;
+    let size = f32::from(style.font_size);
+    // Bold letters are about 0.6 em wide; only the proportions matter.
+    let (w, h) = (letters * size * 0.6, size * 1.3);
+    let highlights: Vec<_> = name
+        .char_indices()
+        .enumerate()
+        .filter_map(|(i, (at, c))| {
+            let x = (i as f32 + 0.5) / letters * w;
+            let [r, g, b] = paint.color_at(x, h / 2.0, w, h, user)?;
+            let highlight = gpui::HighlightStyle {
+                color: Some(gpui::rgb(u32::from_be_bytes([0, r, g, b])).into()),
+                ..Default::default()
+            };
+            Some((at..at + c.len_utf8(), highlight))
+        })
+        .collect();
+    let label = SharedString::from(text.to_owned());
+    let mut word = div()
+        .flex_none()
+        .max_w_full()
+        .relative()
+        .text_color(color)
+        .font_weight(FontWeight::BOLD);
+    // An image paint stays plain, shadows included, as in egui until
+    // its image is read.
+    if style.badges.paint_shadows && !highlights.is_empty() {
+        // How many copies around the offset stand in for the blur.
+        const BLUR_STEPS: usize = 8;
+        let copy = |x: f32, y: f32, [r, g, b, a]: chatterino_core::theme::Rgba| {
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .text_color(theme_color([r, g, b, a]))
+                .child(label.clone())
+        };
+        // Each shadow lies under the name and the shadows before it.
+        for shadow in paint.shadows.iter().rev().filter(|s| s.is_valid()) {
+            let radius = if style.badges.large_paint_shadows {
+                shadow.radius * 3.0
+            } else {
+                shadow.radius
+            };
+            // A soft blur: a dim copy at the offset and fainter ones
+            // around it.
+            let spread = (radius / 2.0).min(4.0);
+            let [r, g, b, a] = shadow.color;
+            let ring = (u32::from(a) / (BLUR_STEPS as u32 / 2)) as u8;
+            for i in 0..BLUR_STEPS {
+                let angle = i as f32 / BLUR_STEPS as f32 * std::f32::consts::TAU;
+                word = word.child(copy(
+                    shadow.x_offset + angle.cos() * spread,
+                    shadow.y_offset + angle.sin() * spread,
+                    [r, g, b, ring],
+                ));
+            }
+            word = word.child(copy(shadow.x_offset, shadow.y_offset, [r, g, b, a / 2]));
+        }
+    }
+    word.child(
+        div()
+            .relative()
+            .child(gpui::StyledText::new(label).with_highlights(highlights)),
+    )
+}
+
 /// The words of a message, in the order they are laid out.
 struct Row<'a, 'b> {
     row: Div,
@@ -624,12 +702,25 @@ impl Row<'_, '_> {
 
     /// A name: a click opens its user card, a right click mentions it.
     fn name(&mut self, text: &str, color: Rgba, login: &str, right: Option<RightClick>) {
-        let word = self.word_div(text, color, true);
+        let mut word = self.word_div(text, color, true);
+        if let Some(paint) = self.paint(login, color) {
+            word = painted_name(text, color, &paint, self.style);
+        }
         let card = ChatAction::UserCard {
             login: login.to_owned(),
         };
         let word = self.clickable(word, card, right);
         self.push_any(word.into_any_element());
+    }
+
+    /// The 7TV paint that colors `login`'s name, when paints are on.
+    /// System-colored names stay plain (`paintable` in egui).
+    fn paint(&self, login: &str, color: Rgba) -> Option<Arc<Paint>> {
+        if !self.style.badges.paints || color == self.style.system {
+            return None;
+        }
+        let paints = self.assets.badges.paints.read().ok()?;
+        paints.get(&login.to_lowercase()).cloned()
     }
 
     fn word_div(&mut self, text: &str, color: Rgba, bold: bool) -> Div {

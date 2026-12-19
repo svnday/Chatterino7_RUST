@@ -45,20 +45,19 @@ fn pin_icon(color: Rgba) -> Arc<Image> {
 }
 
 impl ChatWindow {
-    /// Brings the shown splits' banners up to date with their channels'
-    /// pins. Called every tick.
+    /// Brings the shown splits' banners, in every window, up to date
+    /// with their channels' pins. Called every tick.
     pub(super) fn update_pinned_banners(&mut self) {
-        let Some(main) = self.session.layout.main_index() else {
-            return;
-        };
-        let selected = self.selected_tab();
-        let Some(tab) = self.session.layout.windows[main].tabs.get(selected) else {
-            return;
-        };
-        let shown: Vec<(SplitId, String)> = tab
-            .splits
-            .splits()
-            .into_iter()
+        let shown: Vec<(SplitId, String)> = self
+            .session
+            .layout
+            .windows
+            .iter()
+            .filter_map(|window| {
+                let tabs = &window.tabs;
+                tabs.iter().find(|t| t.selected).or(tabs.first())
+            })
+            .flat_map(|tab| tab.splits.splits())
             .filter_map(|split| Some((split.id, split_channel_name(split)?)))
             .collect();
         for (id, channel) in shown {

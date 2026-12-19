@@ -217,10 +217,7 @@ impl ChatWindow {
 
     /// The split hotkeys act on: the one typing goes to in the shown tab.
     fn hotkey_split(&self) -> Option<SplitId> {
-        let main = self.session.layout.main_index()?;
-        let tab = self.session.layout.windows[main]
-            .tabs
-            .get(self.selected_tab())?;
+        let tab = self.window().tabs.get(self.selected_tab())?;
         let splits = tab.splits.splits();
         splits
             .iter()
@@ -267,13 +264,21 @@ impl ChatWindow {
                     self.split_view_hotkey(id, &name, &args, cx);
                 }
             }
+            WindowAction::Popup(arg) => match arg.as_deref() {
+                Some("split") => {
+                    if let Some(id) = split {
+                        self.popup_split_window(id);
+                    }
+                }
+                Some("window") => self.popup_tab_window(self.selected_tab()),
+                _ => tracing::warn!(r#"Invalid popup target. Use "split" or "window"."#),
+            },
             WindowAction::OpenQuickSwitcher => self.open_quick_switcher(cx),
             WindowAction::OpenFollowedChannels => self.open_followed_channels(cx),
             // Not in the GPUI renderer yet, or nothing to do here.
             WindowAction::HistoryBack
             | WindowAction::HistoryForward
             | WindowAction::SetTabVisibility(_)
-            | WindowAction::Popup(_)
             | WindowAction::OpenSettings
             | WindowAction::Zoom(_)
             | WindowAction::ReopenSplit => {
@@ -286,11 +291,7 @@ impl ChatWindow {
 
     /// The `openTab` hotkey: `next`, `previous`, `last` or an index.
     fn open_tab_by(&mut self, target: &str, cx: &mut Context<Self>) {
-        let count = self
-            .session
-            .layout
-            .main_index()
-            .map_or(0, |main| self.session.layout.windows[main].tabs.len());
+        let count = self.window().tabs.len();
         let all = vec![true; count];
         let index = match target {
             "last" => count.checked_sub(1),
@@ -314,7 +315,7 @@ impl ChatWindow {
             return;
         }
         let selected = self.selected_tab();
-        let tabs = &mut self.session.layout.main_window_mut().tabs;
+        let tabs = &mut self.window_mut().tabs;
         match nb::move_target(selected, tabs.len(), arg) {
             Ok(Some(to)) => {
                 nb::move_item(tabs, selected, to);
@@ -382,8 +383,7 @@ impl ChatWindow {
     /// `down`), nearest first.
     fn split_beside(&mut self, id: SplitId, direction: &str) -> Option<SplitId> {
         let selected = self.selected_tab();
-        let main = self.session.layout.main_index()?;
-        let tab = self.session.layout.windows[main].tabs.get_mut(selected)?;
+        let tab = self.window_mut().tabs.get_mut(selected)?;
         let placement = tab.splits.layout(Rect::new(0.0, 0.0, 1000.0, 1000.0), 1.0);
         let center = |r: &Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
         let (_, from) = placement.splits.iter().find(|(s, _)| *s == id)?;

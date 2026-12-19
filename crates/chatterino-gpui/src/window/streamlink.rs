@@ -30,10 +30,7 @@ impl ChatWindow {
 
     /// The channel of the split typing goes to in the shown tab.
     fn selected_split_channel(&self) -> Option<String> {
-        let main = self.session.layout.main_index()?;
-        let tab = self.session.layout.windows[main]
-            .tabs
-            .get(self.selected_tab())?;
+        let tab = self.window().tabs.get(self.selected_tab())?;
         let splits = tab.splits.splits();
         let split = splits
             .iter()

@@ -250,10 +250,26 @@ impl ChatWindow {
         }
     }
 
-    /// Rows that are no longer drawn are forgotten; called before the
-    /// visible ones report again.
+    /// Before a window is drawn: its splits' rows are laid out anew (the
+    /// other windows' stay), and the rows of splits that are gone go too.
     pub(super) fn forget_layouts(&self) {
-        self.layouts.borrow_mut().clear();
+        let ids = |tabs: &[chatterino_core::layout::Tab]| -> Vec<SplitId> {
+            tabs.iter()
+                .flat_map(|tab| tab.splits.splits())
+                .map(|split| split.id)
+                .collect()
+        };
+        let drawn = ids(&self.window().tabs);
+        let all: std::collections::HashSet<SplitId> = self
+            .session
+            .layout
+            .windows
+            .iter()
+            .flat_map(|window| ids(&window.tabs))
+            .collect();
+        self.layouts
+            .borrow_mut()
+            .retain(|(id, _), _| all.contains(id) && !drawn.contains(id));
     }
 
     /// Whether chat text is selected: a click that ends a drag over a

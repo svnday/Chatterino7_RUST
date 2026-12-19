@@ -329,8 +329,8 @@ impl ChatWindow {
             SplitCommand::Search => self.open_search(Some(id), cx),
             SplitCommand::ChatterList => self.open_chatter_list(id, cx),
             SplitCommand::FollowedChannels => self.open_followed_channels(cx),
-            SplitCommand::Popup
-            | SplitCommand::PopupOverlay
+            SplitCommand::Popup => self.popup_split_window(id),
+            SplitCommand::PopupOverlay
             | SplitCommand::ToggleOverlayInertia(_)
             | SplitCommand::SetFilters => {
                 self.split_notice(id, "This isn't in the GPUI renderer yet: switch to egui.");
