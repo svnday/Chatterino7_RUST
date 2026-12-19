@@ -1027,6 +1027,9 @@ impl Row<'_, '_> {
                         ChatAction::OpenLink(url.clone()),
                     );
                 }
+                // `Link::JumpToMessage`: regular text here; jumping to
+                // the message is egui-only so far.
+                WordAction::JumpToMessage(_) => self.text(&button.text, style.text),
             },
             Word::LineBreak => self.line_break(),
             // Only shown where several channels meet, such as /mentions.

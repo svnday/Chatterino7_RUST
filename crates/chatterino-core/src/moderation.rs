@@ -6,7 +6,7 @@
 use chrono::{DateTime, Local, TimeDelta};
 use std::sync::Arc;
 
-use crate::{Channel, Message, MessageKind, format_duration};
+use crate::{Channel, Message, MessageKind, Word, format_duration};
 
 /// `TimeoutStackStyle`: whether repeated timeouts of one user, or
 /// repeated clears, are merged into one line with a count.
@@ -108,6 +108,14 @@ pub fn deletion_message(original: &Message, length_limit: usize) -> Message {
         &format!("A message from {name} was deleted: {text}"),
         Local::now(),
     );
+    // The deleted text scrolls to the message (`Link::JumpToMessage`).
+    if let Some(id) = &original.id {
+        msg.words = format!("A message from {name} was deleted:")
+            .split(' ')
+            .map(Word::text)
+            .chain(crate::words::jump_to_message_words(&text, &id.to_string()))
+            .collect();
+    }
     msg.set_timeout_user(
         original
             .id
@@ -528,6 +536,12 @@ mod tests {
             c.messages[1].text,
             format!("A message from BOB was deleted: {}…", "a".repeat(50)).into()
         );
+        // The deleted text scrolls to the message.
+        assert!(matches!(
+            c.messages[1].words.last(),
+            Some(crate::Word::Button(b))
+                if b.action == crate::WordAction::JumpToMessage("abc".to_owned())
+        ));
         assert!(!c.delete_message("missing", &ModerationOptions::default()));
     }
 }

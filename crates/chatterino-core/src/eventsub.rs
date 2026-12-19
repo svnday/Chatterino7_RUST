@@ -100,6 +100,16 @@ impl<'a> Line<'a> {
         self
     }
 
+    /// Text that scrolls to the message `id` when clicked
+    /// (`Link::JumpToMessage`).
+    fn jump(&mut self, text: &str, id: &str) -> &mut Self {
+        self.space();
+        self.text.push_str(text);
+        self.words
+            .extend(crate::words::jump_to_message_words(text, id));
+        self
+    }
+
     /// `EventSubMessageBuilder::appendUser`.
     fn user(&mut self, name: &str, login: &str) -> &mut Self {
         self.space();
@@ -337,11 +347,12 @@ pub fn moderate(
             }
             line.word("saying:");
             let body = str_of(&data, "message_body");
+            let id = str_of(&data, "message_id");
             let limit = options.deleted_message_length_limit;
             if limit > 0 && body.chars().count() > limit {
-                line.word(&(body.chars().take(limit).collect::<String>() + "…"));
+                line.jump(&(body.chars().take(limit).collect::<String>() + "…"), id);
             } else {
-                line.word(body);
+                line.jump(body, id);
             }
         }
         "followers" => {
@@ -835,6 +846,9 @@ mod tests {
                     (word.plain(&msg.text).unwrap_or_default(), true)
                 }
                 Word::Mention(m) => (&*m.text, m.trailing_space),
+                Word::Button(b) if matches!(b.action, WordAction::JumpToMessage(_)) => {
+                    (&*b.text, true)
+                }
                 _ => continue,
             };
             out.push_str(text);
@@ -981,6 +995,28 @@ mod tests {
             ),
             "ModGuy deleted message from WEEB123 saying: hello there"
         );
+        // The deleted text scrolls to the message.
+        let ModerateOutcome::Message(msg) = moderate(
+            &event(
+                "delete",
+                &format!(r#"{{{USER},"message_id":"m1","message_body":"hello there"}}"#),
+            ),
+            now(),
+            &ModerationOptions::default(),
+            &HashMap::new(),
+        ) else {
+            panic!("a deletion line");
+        };
+        let jumps: Vec<_> = msg
+            .words
+            .iter()
+            .filter_map(|w| match w {
+                Word::Button(b) => Some((b.text.as_str(), b.action.clone())),
+                _ => None,
+            })
+            .collect();
+        let to_m1 = WordAction::JumpToMessage("m1".to_owned());
+        assert_eq!(jumps, [("hello", to_m1.clone()), ("there", to_m1)]);
         assert_eq!(
             text(
                 "approve_unban_request",

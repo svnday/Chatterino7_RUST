@@ -412,7 +412,7 @@ impl ChatterinoApp {
     }
 
     /// The viewport a window is drawn in.
-    fn viewport_of(&self, uid: u64) -> egui::ViewportId {
+    pub(super) fn viewport_of(&self, uid: u64) -> egui::ViewportId {
         match self.session.layout.windows.iter().find(|w| w.uid.0 == uid) {
             Some(w) if !w.main => viewport_id(w.uid),
             _ => egui::ViewportId::ROOT,

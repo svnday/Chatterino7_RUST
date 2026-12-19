@@ -107,12 +107,14 @@ impl UserCards {
         repaint: Repaint,
         ctx: egui::Context,
     ) -> Self {
+        let mut view = ChatView::default();
+        view.card_view = true;
         Self {
             ctx,
             loader: CardLoader::new(runtime, http, helix, repaint),
             cards: Vec::new(),
             next_id: 0,
-            view: ChatView::default(),
+            view,
         }
     }
 
