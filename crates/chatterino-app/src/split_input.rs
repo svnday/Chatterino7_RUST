@@ -836,11 +836,10 @@ impl SplitInput {
                                                         egui::Sense::hover(),
                                                     );
                                                     if ui.is_rect_visible(rect) {
-                                                        egui::Image::new((
-                                                            animation.frame(img),
-                                                            size,
-                                                        ))
-                                                        .paint_at(ui, rect);
+                                                        animation
+                                                            .frame(img)
+                                                            .image(size)
+                                                            .paint_at(ui, rect);
                                                     }
                                                 }
                                                 None => {

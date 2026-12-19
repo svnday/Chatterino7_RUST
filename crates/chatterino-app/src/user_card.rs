@@ -353,12 +353,9 @@ fn card_ui(
                     egui::Image::new(egui::include_image!("../../../resources/streamerMode.png"))
                         .paint_at(ui, rect);
                 } else if let Some(img) = shown.as_deref().and_then(|u| images.get(u)) {
-                    ui.painter().image(
-                        movie.frame(img),
-                        rect,
-                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
+                    let frame = movie.frame(img);
+                    ui.painter()
+                        .image(frame.texture, rect, frame.uv, Color32::WHITE);
                     movie.schedule(ui.ctx());
                 }
                 // `switchAvatars`: only when 7TV has its own picture.

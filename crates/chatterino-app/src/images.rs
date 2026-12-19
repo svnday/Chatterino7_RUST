@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use chatterino_providers::cache::{DiskCache, Source};
 
-use eframe::egui::{self, ColorImage, TextureHandle, TextureId, TextureOptions};
+use eframe::egui::{self, ColorImage, Rect, TextureHandle, TextureId, TextureOptions, pos2};
 use image::{AnimationDecoder, ImageFormat};
 use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
@@ -50,11 +50,35 @@ fn frame_delay(delay: image::Delay) -> Duration {
 pub struct LoadedImage {
     /// Size in pixels.
     pub size: [u32; 2],
-    /// A few colors of the first frame, for images asked for with
-    /// [`ImageStore::get_sampled`] (7TV image paints).
+    /// A few colors of the first frame (for 7TV image paints).
     pub samples: Option<Samples>,
-    frames: Vec<(TextureHandle, Duration)>,
+    /// The textures the frames are on: one for a still, and for an
+    /// animation one sheet with every frame (more if they don't fit).
+    pages: Vec<TextureHandle>,
+    frames: Vec<FrameAt>,
     total: Duration,
+}
+
+/// Where one frame of an image is, and how long it shows.
+struct FrameAt {
+    page: usize,
+    uv: Rect,
+    delay: Duration,
+}
+
+/// What to draw for an image right now: a texture and the part of it
+/// that holds the frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    pub texture: TextureId,
+    pub uv: Rect,
+}
+
+impl Frame {
+    /// An `egui::Image` of this frame at `size`.
+    pub fn image(self, size: egui::Vec2) -> egui::Image<'static> {
+        egui::Image::new((self.texture, size)).uv(self.uv)
+    }
 }
 
 /// What the store holds and has downloaded, for the performance log.
@@ -80,18 +104,23 @@ impl LoadedImage {
     }
 
     /// The frame to show `time` after the animation clock started.
-    fn frame_at(&self, time: Duration) -> TextureId {
-        if !self.is_animated() {
-            return self.frames[0].0.id();
+    fn frame_at(&self, time: Duration) -> Frame {
+        let index = if self.is_animated() {
+            frame_position(self.frames.iter().map(|f| f.delay), self.total, time).0
+        } else {
+            0
+        };
+        let frame = &self.frames[index];
+        Frame {
+            texture: self.pages[frame.page].id(),
+            uv: frame.uv,
         }
-        let (index, _) = frame_position(self.frames.iter().map(|(_, d)| *d), self.total, time);
-        self.frames[index].0.id()
     }
 
     /// How long the frame shown at `time` stays up; `None` for a still.
     fn until_next_frame(&self, time: Duration) -> Option<Duration> {
         self.is_animated()
-            .then(|| frame_position(self.frames.iter().map(|(_, d)| *d), self.total, time).1)
+            .then(|| frame_position(self.frames.iter().map(|f| f.delay), self.total, time).1)
     }
 }
 
@@ -126,14 +155,14 @@ pub struct Animation {
 
 impl Animation {
     /// The texture to draw `image` with, noting when its next frame is due.
-    pub fn frame(&mut self, image: &LoadedImage) -> TextureId {
+    pub fn frame(&mut self, image: &LoadedImage) -> Frame {
         self.note(image);
         image.frame_at(self.time)
     }
 
     /// [`Self::frame`] for an image that's drawn but can't be seen
     /// (scrolled out of the clip rectangle): it wakes nothing.
-    pub fn frame_unseen(&self, image: &LoadedImage) -> TextureId {
+    pub fn frame_unseen(&self, image: &LoadedImage) -> Frame {
         image.frame_at(self.time)
     }
 
@@ -156,11 +185,14 @@ impl Animation {
     }
 }
 
-/// The shortest wait before repainting for an animation. Each animated
-/// image asks for its own next frame, so without a floor a screen of
-/// emotes whose frames end at different times would repaint as fast as
-/// the display allows; the fixed 16 ms it replaces never did.
-pub(crate) const MIN_WAKE: Duration = Duration::from_millis(16);
+/// The shortest wait before repainting for an animation: 30 frames a
+/// second. Each animated image asks for its own next frame, so without a
+/// floor a screen of emotes whose frames end at different times would
+/// repaint as fast as the display allows. `GIFTimer` ticks every 20 ms,
+/// but a repaint here redraws the whole window on the GPU, and 50 a
+/// second for emotes alone showed up as constant CPU and GPU use. Emotes
+/// keep their speed; ones with frames shorter than this skip some.
+pub(crate) const MIN_WAKE: Duration = Duration::from_millis(33);
 
 /// The first frame shrunk to a small grid of average colors, to color
 /// text with an image (egui can't clip an image to glyphs).
@@ -226,12 +258,95 @@ enum Entry {
 
 /// A message from a loading task: the image at a URL, or `None` if it
 /// failed, and whether this is the whole image or only its first frame.
-type Done = (String, Option<Decoded>, bool);
+type Done = (String, Option<Sheets>, bool);
 
-/// Pixels and frame delays, from the decoding thread.
+/// Pixels and frame delays, from the decoder.
 struct Decoded {
     size: [u32; 2],
     frames: Vec<(ColorImage, Duration)>,
+}
+
+/// A decoded image laid out for the GPU: the frames of an animation side
+/// by side on as few textures as they fit on, instead of a texture each.
+/// (An emote with 150 frames was 150 textures, and a few chats of 7TV
+/// emotes several thousand; each costs far more than its pixels.)
+struct Sheets {
+    size: [u32; 2],
+    samples: Option<Samples>,
+    pages: Vec<ColorImage>,
+    /// Each frame's page, its top left corner on it in pixels, and delay.
+    frames: Vec<(usize, [usize; 2], Duration)>,
+}
+
+/// The longest side of a sheet. Every GPU egui runs on takes textures
+/// this big.
+const MAX_SHEET_SIDE: usize = 2048;
+
+/// Packs the frames of `decoded` into sheets. A still stays as it is.
+/// Frames of an animation get a border one pixel wide that repeats their
+/// edge, so that smooth scaling never blends in the frame next door.
+fn pack(decoded: Decoded) -> Sheets {
+    let samples = decoded.frames.first().map(|(f, _)| Samples::of(f));
+    let size = decoded.size;
+    let [w, h] = decoded
+        .frames
+        .first()
+        .map_or([0, 0], |(f, _)| f.resolution());
+    let same_size = decoded.frames.iter().all(|(f, _)| f.resolution() == [w, h]);
+    let (cell_w, cell_h) = (w + 2, h + 2);
+    let packable = decoded.frames.len() >= 2
+        && same_size
+        && w > 0
+        && h > 0
+        && cell_w <= MAX_SHEET_SIDE
+        && cell_h <= MAX_SHEET_SIDE;
+    if !packable {
+        // One texture per frame, used whole.
+        let (pages, frames) = decoded
+            .frames
+            .into_iter()
+            .enumerate()
+            .map(|(i, (image, delay))| (image, (i, [0, 0], delay)))
+            .unzip();
+        return Sheets {
+            size,
+            samples,
+            pages,
+            frames,
+        };
+    }
+    let count = decoded.frames.len();
+    // As square as it gets, so no side grows long.
+    let wanted = ((count * cell_h) as f64 / cell_w as f64).sqrt().ceil() as usize;
+    let columns = wanted.clamp(1, MAX_SHEET_SIDE / cell_w).min(count);
+    let per_page = columns * (MAX_SHEET_SIDE / cell_h);
+    let mut pages = Vec::new();
+    let mut frames = Vec::with_capacity(count);
+    for chunk in decoded.frames.chunks(per_page) {
+        let rows = chunk.len().div_ceil(columns);
+        let page_w = columns.min(chunk.len()) * cell_w;
+        let mut pixels = vec![egui::Color32::TRANSPARENT; page_w * rows * cell_h];
+        for (i, (image, delay)) in chunk.iter().enumerate() {
+            let (x0, y0) = ((i % columns) * cell_w, (i / columns) * cell_h);
+            let source = image.pixels();
+            for row in 0..cell_h {
+                let from = row.saturating_sub(1).min(h - 1) * w;
+                let line = &source[from..from + w];
+                let to = (y0 + row) * page_w + x0;
+                pixels[to] = line[0];
+                pixels[to + 1..to + 1 + w].copy_from_slice(line);
+                pixels[to + 1 + w] = line[w - 1];
+            }
+            frames.push((pages.len(), [x0 + 1, y0 + 1], *delay));
+        }
+        pages.push(ColorImage::new([page_w, rows * cell_h], pixels));
+    }
+    Sheets {
+        size,
+        samples,
+        pages,
+        frames,
+    }
 }
 
 /// Images that ship with the app, by `resource:` URL (Qt's `:/` paths).
@@ -279,8 +394,6 @@ pub struct ImageStore {
     /// Goes up whenever an image finishes loading, since that can change
     /// the size of what's drawn.
     pub generation: u64,
-    /// URLs whose images keep [`Samples`].
-    sampled: std::collections::HashSet<String>,
     /// `GIFTimer::position`: how long animations have played. It stands
     /// still while they're off (`animateEmotes`) or the app isn't focused
     /// (`animationsWhenFocused`), so they freeze on their current frame.
@@ -312,7 +425,6 @@ impl ImageStore {
             done_tx,
             done_rx,
             generation: 0,
-            sampled: std::collections::HashSet::new(),
             position: Duration::ZERO,
             playing: true,
             last_tick: Instant::now(),
@@ -379,14 +491,8 @@ impl ImageStore {
     }
 
     /// [`Self::get`], keeping a few colors of the image ([`Samples`]).
+    /// Every image keeps them now, so this is [`Self::get`].
     pub fn get_sampled(&mut self, url: &str) -> Option<&LoadedImage> {
-        if !self.sampled.contains(url) {
-            self.sampled.insert(url.to_owned());
-            // Decode it again if it was loaded without samples.
-            if matches!(self.entries.get(url), Some(Entry::Ready(..))) {
-                self.entries.remove(url);
-            }
-        }
         self.get(url)
     }
 
@@ -403,9 +509,15 @@ impl ImageStore {
                 Entry::Ready(image, _) => {
                     stats.ready += 1;
                     stats.animated += usize::from(image.is_animated());
-                    stats.textures += image.frames.len();
-                    stats.texture_bytes +=
-                        image.frames.len() * image.size[0] as usize * image.size[1] as usize * 4;
+                    stats.textures += image.pages.len();
+                    stats.texture_bytes += image
+                        .pages
+                        .iter()
+                        .map(|page| {
+                            let [w, h] = page.resolution();
+                            w * h * 4
+                        })
+                        .sum::<usize>();
                 }
             }
         }
@@ -448,29 +560,41 @@ impl ImageStore {
         }
     }
 
-    /// Uploads a decoded image's frames as textures.
-    fn upload(&self, url: &str, decoded: Decoded) -> Entry {
-        let samples = self
-            .sampled
-            .contains(url)
-            .then(|| decoded.frames.first().map(|(f, _)| Samples::of(f)))
-            .flatten();
-        let frames: Vec<_> = decoded
-            .frames
+    /// Uploads a decoded image's sheets as textures.
+    fn upload(&self, url: &str, sheets: Sheets) -> Entry {
+        let sizes: Vec<[usize; 2]> = sheets.pages.iter().map(ColorImage::resolution).collect();
+        let pages: Vec<TextureHandle> = sheets
+            .pages
             .into_iter()
             .enumerate()
-            .map(|(i, (pixels, delay))| {
-                let texture =
-                    self.ctx
-                        .load_texture(format!("{url}#{i}"), pixels, TextureOptions::LINEAR);
-                (texture, delay)
+            .map(|(i, pixels)| {
+                self.ctx
+                    .load_texture(format!("{url}#{i}"), pixels, TextureOptions::LINEAR)
             })
             .collect();
-        let total = frames.iter().map(|(_, d)| *d).sum();
+        let [w, h] = sheets.size.map(|side| side as f32);
+        let frames: Vec<FrameAt> = sheets
+            .frames
+            .into_iter()
+            .map(|(page, [x, y], delay)| {
+                let [page_w, page_h] = sizes[page].map(|side| side.max(1) as f32);
+                let (x, y) = (x as f32, y as f32);
+                FrameAt {
+                    page,
+                    uv: Rect::from_min_max(
+                        pos2(x / page_w, y / page_h),
+                        pos2((x + w) / page_w, (y + h) / page_h),
+                    ),
+                    delay,
+                }
+            })
+            .collect();
+        let total = frames.iter().map(|f| f.delay).sum();
         Entry::Ready(
             LoadedImage {
-                size: decoded.size,
-                samples,
+                size: sheets.size,
+                samples: sheets.samples,
+                pages,
                 frames,
                 total,
             },
@@ -488,10 +612,10 @@ impl ImageStore {
             .collect();
         let entry = self.upload(
             url,
-            Decoded {
+            pack(Decoded {
                 size: [28, 28],
                 frames,
-            },
+            }),
         );
         self.entries.insert(url.to_owned(), entry);
         self.generation += 1;
@@ -540,16 +664,17 @@ impl ImageStore {
                         // Show the first frame of an animation while the
                         // rest decodes.
                         decode(&bytes, &mut |first| {
+                            let first = pack(first);
                             let _ = preview_done.send((preview_url.clone(), Some(first), false));
                             preview_ctx.request_repaint();
                         })
+                        .map(|decoded| (decoded.frames.len(), pack(decoded)))
                     })
                     .await
                     .unwrap_or_else(|e| Err(e.to_string()));
                     match decoded {
-                        Ok(d) => {
+                        Ok((frames, d)) => {
                             let ms = started.elapsed().as_millis();
-                            let frames = d.frames.len();
                             tracing::debug!(
                                 %url, bytes = len, from_disk, download_ms, queued_ms,
                                 decode_ms = ms, frames, "image loaded"
@@ -738,6 +863,96 @@ mod tests {
     use super::*;
     use image::codecs::gif::{GifEncoder, Repeat};
     use image::{Delay, Frame, RgbaImage};
+
+    fn solid(size: [usize; 2], shade: u8) -> (ColorImage, Duration) {
+        (
+            ColorImage::filled(size, egui::Color32::from_gray(shade)),
+            Duration::from_millis(40),
+        )
+    }
+
+    #[test]
+    fn a_still_keeps_its_own_texture() {
+        let sheets = pack(Decoded {
+            size: [4, 3],
+            frames: vec![solid([4, 3], 7)],
+        });
+        assert_eq!(sheets.pages.len(), 1);
+        assert_eq!(sheets.pages[0].resolution(), [4, 3]);
+        assert_eq!(sheets.frames[0].0, 0);
+        assert_eq!(sheets.frames[0].1, [0, 0]);
+    }
+
+    #[test]
+    fn an_animation_shares_one_sheet_with_borders_of_its_own_color() {
+        let frames: Vec<_> = (0..7).map(|i| solid([4, 3], 10 * (i + 1))).collect();
+        let sheets = pack(Decoded {
+            size: [4, 3],
+            frames,
+        });
+        assert_eq!(sheets.pages.len(), 1, "seven frames, one texture");
+        let page = &sheets.pages[0];
+        let [page_w, page_h] = page.resolution();
+        assert_eq!(sheets.frames.len(), 7);
+        for (i, (index, [x, y], delay)) in sheets.frames.iter().enumerate() {
+            assert_eq!(*index, 0);
+            assert_eq!(*delay, Duration::from_millis(40));
+            let color = egui::Color32::from_gray(10 * (i as u8 + 1));
+            // The frame and the one-pixel border around it.
+            for py in y - 1..y + 3 + 1 {
+                for px in x - 1..x + 4 + 1 {
+                    assert!(px < page_w && py < page_h);
+                    assert_eq!(page.pixels()[py * page_w + px], color, "frame {i}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn frames_that_do_not_fit_one_sheet_go_on_more() {
+        // 202 px cells: ten columns by ten rows fit in 2048.
+        let frames: Vec<_> = (0..230).map(|i| solid([200, 200], i as u8)).collect();
+        let sheets = pack(Decoded {
+            size: [200, 200],
+            frames,
+        });
+        assert_eq!(sheets.pages.len(), 3);
+        for page in &sheets.pages {
+            let [w, h] = page.resolution();
+            assert!(w <= MAX_SHEET_SIDE && h <= MAX_SHEET_SIDE);
+        }
+        assert_eq!(sheets.frames[229].0, 2);
+        let (page, [x, y], _) = sheets.frames[101];
+        let [w, _] = sheets.pages[page].resolution();
+        assert_eq!(
+            sheets.pages[page].pixels()[y * w + x],
+            egui::Color32::from_gray(101)
+        );
+    }
+
+    #[test]
+    fn each_frame_draws_its_own_part_of_the_sheet() {
+        let ctx = egui::Context::default();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let mut store = ImageStore::new(
+            runtime.handle().clone(),
+            reqwest::Client::new(),
+            ctx,
+            DiskCache::new(std::env::temp_dir().join("rusterino-sheet-test"), None),
+        );
+        let delay = Duration::from_millis(40);
+        store.insert_for_test("a", &[delay, delay, delay]);
+        let image = store.get("a").unwrap();
+        let first = image.frame_at(Duration::ZERO);
+        let second = image.frame_at(delay);
+        assert_eq!(first.texture, second.texture, "one texture for all frames");
+        assert_ne!(first.uv, second.uv);
+        for frame in [first, second] {
+            assert!(frame.uv.min.x >= 0.0 && frame.uv.max.x <= 1.0);
+            assert!(frame.uv.min.y >= 0.0 && frame.uv.max.y <= 1.0);
+            assert!(frame.uv.width() > 0.0 && frame.uv.height() > 0.0);
+        }
+    }
 
     #[test]
     fn decodes_png() {
