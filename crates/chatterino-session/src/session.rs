@@ -447,8 +447,16 @@ impl Session {
                 }
             }
             Some(applied) if applied != autorun => {
-                crate::autorun::set_registered(autorun);
-                self.applied_autorun = Some(autorun);
+                // When Windows refuses, the checkbox goes back to what it has.
+                let now = if crate::autorun::set_registered(autorun) {
+                    autorun
+                } else {
+                    crate::autorun::is_registered()
+                };
+                self.applied_autorun = Some(now);
+                if now != autorun {
+                    self.settings.set(&keys::AUTORUN, now);
+                }
             }
             Some(_) => {}
         }

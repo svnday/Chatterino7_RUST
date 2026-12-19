@@ -2180,8 +2180,8 @@ fn context_menu(
         }
         ui.separator();
         if ui.button("Open player in browser").clicked() {
-            // FromTwitchLinkOpenChannelIn::BrowserPlayer
-            open_url(&format!(
+            // FromTwitchLinkOpenChannelIn::BrowserPlayer (`openStreamUrl`)
+            chatterino_session::incognito::open_stream(&format!(
                 "https://player.twitch.tv/?channel={name}&parent=twitch.tv"
             ));
             ui.close();

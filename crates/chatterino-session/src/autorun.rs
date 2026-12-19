@@ -17,27 +17,29 @@ pub fn is_registered() -> bool {
         .is_ok_and(|v| !v.is_empty())
 }
 
-/// Makes the app start with Windows, or stop doing so.
+/// Makes the app start with Windows, or stop doing so. Returns whether
+/// that worked.
 #[cfg(windows)]
-pub fn set_registered(on: bool) {
+pub fn set_registered(on: bool) -> bool {
     let Ok(key) = windows_registry::CURRENT_USER.create(RUN_KEY) else {
         tracing::warn!("could not open the startup programs key");
-        return;
+        return false;
     };
     let result = if on {
         match std::env::current_exe() {
             Ok(exe) => key.set_string(VALUE, format!("\"{}\"", exe.display())),
             Err(err) => {
                 tracing::warn!("could not find the app's path: {err}");
-                return;
+                return false;
             }
         }
     } else {
         key.remove_value(VALUE)
     };
-    if let Err(err) = result {
+    if let Err(err) = &result {
         tracing::warn!("could not change starting with Windows: {err}");
     }
+    result.is_ok()
 }
 
 #[cfg(not(windows))]
@@ -46,4 +48,6 @@ pub fn is_registered() -> bool {
 }
 
 #[cfg(not(windows))]
-pub fn set_registered(_on: bool) {}
+pub fn set_registered(_on: bool) -> bool {
+    false
+}

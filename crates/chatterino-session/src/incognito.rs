@@ -2,7 +2,7 @@
 //! private window (`openLinksIncognito`, `openStreamsIncognito`,
 //! `searchIncognito`).
 
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static LINKS: AtomicBool = AtomicBool::new(false);
@@ -60,10 +60,22 @@ fn command_program(command: &str) -> Option<String> {
     (!program.is_empty()).then(|| program.to_owned())
 }
 
-/// `getDefaultBrowserExecutable`: what opens http links. Looked up once.
-fn default_browser() -> Option<&'static str> {
-    static BROWSER: OnceLock<Option<String>> = OnceLock::new();
-    BROWSER.get_or_init(find_default_browser).as_deref()
+/// `getDefaultBrowserExecutable`: what opens http links. C++ asks every
+/// time; menus ask every frame, so the answer is kept for a few seconds.
+fn default_browser() -> Option<String> {
+    const FRESH: std::time::Duration = std::time::Duration::from_secs(5);
+    static BROWSER: Mutex<Option<(std::time::Instant, Option<String>)>> = Mutex::new(None);
+    let mut cached = BROWSER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match &*cached {
+        Some((at, browser)) if at.elapsed() < FRESH => browser.clone(),
+        _ => {
+            let browser = find_default_browser();
+            *cached = Some((std::time::Instant::now(), browser.clone()));
+            browser
+        }
+    }
 }
 
 /// `getAssociatedExecutable` for the `http` protocol: the user's choice,
@@ -105,13 +117,15 @@ fn find_default_browser() -> Option<String> {
 /// `supportsIncognitoLinks`: the default browser has a private mode we
 /// know how to ask for.
 pub fn supported() -> bool {
-    default_browser().is_some_and(|b| private_switch(b).is_some())
+    default_browser().is_some_and(|b| private_switch(&b).is_some())
 }
 
 /// `openLinkIncognito`. Returns whether the browser started.
 pub fn open_private(url: &str) -> bool {
-    let Some((browser, switch)) = default_browser().and_then(|b| Some((b, private_switch(b)?)))
-    else {
+    let Some((browser, switch)) = default_browser().and_then(|b| {
+        let switch = private_switch(&b)?;
+        Some((b, switch))
+    }) else {
         return false;
     };
     std::process::Command::new(browser)
