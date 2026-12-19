@@ -48,8 +48,6 @@ use crate::images::{self, Animation, ImageStore};
 use crate::link_info;
 use crate::selection::{self, CopyMode, Part, Sel, Selection, SelectionItem, add_selection_text};
 
-/// The `timestampFormat` setting's default, Qt `h:mm`: 24-hour, no leading
-/// zero on the hour.
 const MARGIN_X: f32 = 8.0;
 const MARGIN_Y: f32 = 4.0;
 const COMPACT_EMOTES_OFFSET: f32 = 4.0;
@@ -1167,8 +1165,9 @@ impl ChatView {
                 // put `viewport.min`; the scroll position catches up next
                 // frame.
                 let rect = alloc.translate(vec2(0.0, viewport.min.y - settled.start));
-                let copy =
-                    handle_selection(ctx.ui, rect, &order, cache, select, split, !self.overlay);
+                // egui only draws the bar when the messages don't fit.
+                let scrollbar = !self.overlay && total > viewport.height();
+                let copy = handle_selection(ctx.ui, rect, &order, cache, select, split, scrollbar);
                 let double_clicked = std::mem::take(&mut select.double_clicked);
                 // `mousePressEvent`: with "Double click to open links" a
                 // press pauses the chat briefly.
@@ -1856,8 +1855,13 @@ fn handle_selection(
 /// How far from a scroll area's right edge its (hovered, widest) scrollbar
 /// takes presses.
 fn scrollbar_hit_width(spacing: &egui::style::Spacing) -> f32 {
+    // A floating bar senses `bar_width` from the edge (`max_bar_rect`).
     let scroll = &spacing.scroll;
-    scroll.bar_width + scroll.bar_inner_margin + scroll.bar_outer_margin
+    if scroll.floating {
+        scroll.bar_width + scroll.bar_outer_margin
+    } else {
+        scroll.bar_width + scroll.bar_inner_margin + scroll.bar_outer_margin
+    }
 }
 
 /// A left press: `mousePressEvent`, or `mouseDoubleClickEvent` for the
@@ -2857,14 +2861,11 @@ impl LayoutCtx<'_> {
         lines.part = Part::Meta;
         let abnormal = header.kind == HeaderKind::AbnormalNonce;
         let reward = header.kind == HeaderKind::ChannelPointReward;
-        // Sub and announcement headers have their own
-        // `MessageElementFlag::HeaderTimestamp`; the abnormal nonce and
-        // reward headers use the plain `Timestamp` flag.
-        let shown = if abnormal || reward {
-            self.show_timestamps
-        } else {
-            self.headers.timestamps
-        };
+        // Every header timestamp needs the plain `Timestamp` flag; sub,
+        // announcement and watch streak ones also need `HeaderTimestamp`
+        // (`TimestampElement` adds `Timestamp`, and `exhaustiveFlags`
+        // requires all of them).
+        let shown = self.show_timestamps && (abnormal || reward || self.headers.timestamps);
         if shown {
             let time = format_timestamp(msg.time, self.timestamp_format);
             let timestamp = self.fonts.timestamp.clone();
