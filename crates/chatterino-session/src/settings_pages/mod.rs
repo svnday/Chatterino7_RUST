@@ -4,4 +4,40 @@
 
 pub mod external_tools;
 pub mod general;
+pub mod tabs;
 pub mod view;
+
+use chatterino_core::paths::Paths;
+use chatterino_settings::keys;
+
+use crate::Session;
+
+/// What the pages show of the app: folders, the chat font, the
+/// current account's blocked users.
+pub fn page_context(session: &Session) -> view::PageContext {
+    let settings = &session.settings;
+    let paths = Paths::new(None).ok();
+    view::PageContext {
+        settings_dir: crate::settings_dir(),
+        app_data_dir: paths.as_ref().map(|p| p.root.clone()),
+        cache_dir: paths
+            .as_ref()
+            .map(|p| p.cache_directory(&settings.get(&keys::CACHE_PATH))),
+        font_label: format!(
+            "{}, {}pt",
+            settings.get(&keys::CHAT_FONT_FAMILY),
+            settings.get(&keys::CHAT_FONT_SIZE)
+        ),
+        blocked_users: if session.account.is_some() {
+            session
+                .state
+                .ignores()
+                .blocked_user_logins
+                .iter()
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        },
+    }
+}
