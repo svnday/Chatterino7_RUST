@@ -1,0 +1,382 @@
+//! Dialogs in windows of their own, as the egui renderer's
+//! `popup_viewport` windows (`UserInfoPopup` and the others are
+//! top-level windows in C++): user cards, search popups and chatter
+//! lists so far.
+//!
+//! The [`ChatWindow`] keeps every dialog's state. A dialog's window only
+//! has a thin root view that draws through it, so a dialog reads the
+//! session (and the images) the way the main window does, and its
+//! buttons act on the `ChatWindow` directly.
+
+use std::collections::HashMap;
+
+use gpui::{
+    AnyElement, AnyView, AnyWindowHandle, App, Bounds, Context, FocusHandle, KeyDownEvent,
+    SharedString, Subscription, WeakEntity, Window, WindowBounds, WindowOptions, div, point,
+    prelude::*, px, size,
+};
+
+use chatterino_core::layout::SplitId;
+
+use super::ChatWindow;
+use super::chatter_list::ChatterListDialog;
+use super::search::SearchDialog;
+use super::user_card::CardDialog;
+use std::rc::Rc;
+
+use chatterino_session::commands::CommandHost;
+
+use crate::message::{ChatAction, OnAction, theme_color};
+
+/// What a dialog window shows.
+pub(super) enum Dialog {
+    UserCard(Box<CardDialog>),
+    Search(Box<SearchDialog>),
+    ChatterList(Box<ChatterListDialog>),
+}
+
+impl Dialog {
+    fn title(&self) -> String {
+        match self {
+            Self::UserCard(card) => card.title(),
+            Self::Search(search) => search.title(),
+            Self::ChatterList(list) => list.title(),
+        }
+    }
+}
+
+/// An open dialog: its window once it is open, and its state.
+pub(super) struct OpenDialog {
+    window: Option<AnyWindowHandle>,
+    /// The title its window was last given.
+    title: String,
+    pub(super) dialog: Dialog,
+}
+
+/// A dialog a command asked for. Commands run without a GPUI context, so
+/// it opens once the command returns.
+pub(super) enum Request {
+    /// `/usercard`: the split, the user and the channel.
+    UserCard(SplitId, String, String),
+}
+
+#[derive(Default)]
+pub(super) struct Dialogs {
+    pub(super) open: HashMap<u64, OpenDialog>,
+    pub(super) requested: Vec<Request>,
+    next_id: u64,
+}
+
+impl Dialogs {
+    pub(super) fn next_id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    pub(super) fn get_mut(&mut self, id: u64) -> Option<&mut Dialog> {
+        self.open.get_mut(&id).map(|open| &mut open.dialog)
+    }
+}
+
+/// A dialog window's root: draws the dialog `id` through the
+/// [`ChatWindow`], and closes with Escape.
+pub(super) struct DialogRoot {
+    main: WeakEntity<ChatWindow>,
+    id: u64,
+    focus: FocusHandle,
+    focused: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl DialogRoot {
+    fn new(
+        main: WeakEntity<ChatWindow>,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut subscriptions = Vec::new();
+        // The dialog draws what the main window knows: draw again when it
+        // changes.
+        if let Some(entity) = main.upgrade() {
+            subscriptions.push(cx.observe(&entity, |_, _, cx| cx.notify()));
+        }
+        // `autoCloseUserPopup` and the like.
+        subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                return;
+            }
+            let id = this.id;
+            let close = this
+                .main
+                .update(cx, |main, _| main.dialog_closes_on_focus_loss(id))
+                .unwrap_or(false);
+            if close {
+                window.remove_window();
+            }
+        }));
+        // The window closed: forget the dialog.
+        let weak = main.clone();
+        cx.on_release(move |_, cx| {
+            let _ = weak.update(cx, |main, cx| {
+                main.dialogs.open.remove(&id);
+                cx.notify();
+            });
+        })
+        .detach();
+        Self {
+            main,
+            id,
+            focus: cx.focus_handle(),
+            focused: false,
+            _subscriptions: subscriptions,
+        }
+    }
+}
+
+impl Render for DialogRoot {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !std::mem::replace(&mut self.focused, true) {
+            window.focus(&self.focus, cx);
+        }
+        let id = self.id;
+        let content = self
+            .main
+            .update(cx, |main, cx| main.render_dialog(id, window, cx))
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| div().into_any_element());
+        div()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key != "escape" {
+                    return;
+                }
+                let id = this.id;
+                let close = this
+                    .main
+                    .update(cx, |main, cx| main.dialog_escape(id, cx))
+                    .unwrap_or(true);
+                if close {
+                    window.remove_window();
+                }
+            }))
+            .child(content)
+    }
+}
+
+impl ChatWindow {
+    /// Where clicks in a dialog's messages go: links open, names open a
+    /// user card and reply lines their thread, for `split` (else the
+    /// selected split). The rest needs the split's own window.
+    pub(super) fn dialog_on_action(split: Option<SplitId>, cx: &mut Context<Self>) -> OnAction {
+        let this = cx.weak_entity();
+        Rc::new(move |action, window, cx| {
+            if !matches!(
+                action,
+                ChatAction::OpenLink(_)
+                    | ChatAction::UserCard { .. }
+                    | ChatAction::ViewThread { .. }
+            ) {
+                return;
+            }
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |this, cx| {
+                    let split = split.or_else(|| CommandHost::main_selected_split(this));
+                    if let Some(split) = split {
+                        this.chat_action(split, action, window, cx);
+                    }
+                });
+            }
+        })
+    }
+
+    /// Opens the dialogs commands asked for.
+    pub(super) fn open_requested_dialogs(&mut self, cx: &mut Context<Self>) {
+        for request in std::mem::take(&mut self.dialogs.requested) {
+            match request {
+                Request::UserCard(split, user, channel) => {
+                    self.open_user_card(split, &user, &channel, cx);
+                }
+            }
+        }
+    }
+
+    /// Opens `dialog` in a window of its own, `size` big, near the middle
+    /// of the screen.
+    pub(super) fn open_dialog(
+        &mut self,
+        id: u64,
+        dialog: Dialog,
+        (width, height): (f32, f32),
+        cx: &mut Context<Self>,
+    ) {
+        let title = dialog.title();
+        self.dialogs.open.insert(
+            id,
+            OpenDialog {
+                window: None,
+                title: title.clone(),
+                dialog,
+            },
+        );
+        let mut bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+        // Each one a little further, so they don't hide each other.
+        let offset = px(24.0 * (self.dialogs.open.len() % 8) as f32);
+        bounds.origin += point(offset, offset);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(250.0), px(200.0))),
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some(title.into()),
+                ..Default::default()
+            }),
+            app_id: Some("chatterino".to_owned()),
+            ..Default::default()
+        };
+        let main = cx.weak_entity();
+        let opened = cx.open_window(options, move |window, cx| {
+            let handle = window.window_handle();
+            let _ = main.update(cx, |main, _| {
+                if let Some(open) = main.dialogs.open.get_mut(&id) {
+                    open.window = Some(handle);
+                }
+            });
+            cx.new(|cx| DialogRoot::new(main, id, window, cx))
+        });
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = opened.await {
+                tracing::error!("could not open a dialog window: {err:#}");
+                let _ = this.update(cx, |this, _| this.dialogs.open.remove(&id));
+            }
+        })
+        .detach();
+    }
+
+    /// Closes the dialog `id`'s window.
+    pub(super) fn close_dialog(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(handle) = self.dialogs.open.get(&id).and_then(|open| open.window) else {
+            return;
+        };
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        });
+    }
+
+    /// Closes every dialog: the main window is closing.
+    pub(super) fn close_dialogs(&mut self, cx: &mut App) {
+        for open in std::mem::take(&mut self.dialogs.open).into_values() {
+            if let Some(handle) = open.window {
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+            }
+        }
+    }
+
+    /// Applies what finished loading for the dialogs. Called every tick.
+    pub(super) fn tick_dialogs(&mut self, cx: &mut Context<Self>) {
+        self.poll_user_cards(cx);
+        self.poll_chatter_lists();
+        // Each window's title follows its dialog's.
+        for open in self.dialogs.open.values_mut() {
+            let title = open.dialog.title();
+            let Some(handle) = open.window.filter(|_| open.title != title) else {
+                continue;
+            };
+            open.title.clone_from(&title);
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, _| window.set_window_title(&title));
+            });
+        }
+    }
+
+    fn render_dialog(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let kind = match self.dialogs.open.get(&id).map(|open| &open.dialog) {
+            Some(Dialog::UserCard(_)) => DialogKind::UserCard,
+            Some(Dialog::Search(_)) => DialogKind::Search,
+            Some(Dialog::ChatterList(_)) => DialogKind::ChatterList,
+            None => return None,
+        };
+        Some(match kind {
+            DialogKind::UserCard => self.render_user_card(id, window, cx),
+            DialogKind::Search => self.render_search(id, window, cx),
+            DialogKind::ChatterList => self.render_chatter_list(id, window, cx),
+        })
+    }
+
+    /// Escape in a dialog: `true` closes it, unless something inside it
+    /// takes the key first.
+    fn dialog_escape(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
+        match self.dialogs.get_mut(id) {
+            Some(Dialog::UserCard(card)) => {
+                let close = card.escape();
+                cx.notify();
+                close
+            }
+            Some(Dialog::Search(_) | Dialog::ChatterList(_)) | None => true,
+        }
+    }
+
+    fn dialog_closes_on_focus_loss(&mut self, id: u64) -> bool {
+        let auto_close = self
+            .session
+            .settings
+            .get(&chatterino_settings::keys::AUTO_CLOSE_USER_POPUP);
+        match self.dialogs.get_mut(id) {
+            Some(Dialog::UserCard(card)) => auto_close && card.closes_on_focus_loss(),
+            Some(Dialog::Search(_) | Dialog::ChatterList(_)) | None => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum DialogKind {
+    UserCard,
+    Search,
+    ChatterList,
+}
+
+/// A tooltip with one line of text.
+pub(super) struct Tip {
+    text: SharedString,
+    background: gpui::Rgba,
+    color: gpui::Rgba,
+}
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(6.0))
+            .py(px(3.0))
+            .rounded(px(3.0))
+            .text_size(px(12.0))
+            .bg(self.background)
+            .text_color(self.color)
+            .child(self.text.clone())
+    }
+}
+
+impl ChatWindow {
+    /// A tooltip builder showing `text` in the theme's colors.
+    pub(super) fn tip(
+        &self,
+        text: impl Into<SharedString>,
+    ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+        let text = text.into();
+        let background = theme_color(self.theme.window.background);
+        let color = theme_color(self.theme.window.text);
+        move |_, cx| {
+            cx.new(|_| Tip {
+                text: text.clone(),
+                background,
+                color,
+            })
+            .into()
+        }
+    }
+}
