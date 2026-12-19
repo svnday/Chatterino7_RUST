@@ -39,6 +39,7 @@ use chatterino_core::{
 use chatterino_providers::badges::{BadgeSource, ExternalBadge};
 use chatterino_providers::{Emote, ImageSet};
 use chatterino_settings::enums::{KeyboardModifier, UsernameRightClickBehavior};
+use chatterino_settings::{Settings, keys};
 use eframe::egui::{self, Color32, FontId, Galley, Pos2, Rect, Sense, Vec2, pos2, vec2};
 
 use crate::emotes::Badges;
@@ -49,7 +50,6 @@ use crate::selection::{self, CopyMode, Part, Sel, Selection, SelectionItem, add_
 
 /// The `timestampFormat` setting's default, Qt `h:mm`: 24-hour, no leading
 /// zero on the hour.
-const TIMESTAMP_FORMAT: &str = "%-H:%M";
 const MARGIN_X: f32 = 8.0;
 const MARGIN_Y: f32 = 4.0;
 const COMPACT_EMOTES_OFFSET: f32 = 4.0;
@@ -275,6 +275,49 @@ impl HeaderOptions {
             HeaderKind::ChannelPointReward => true,
         }
     }
+}
+
+/// How message timestamps show (`showTimestamps`, `timestampFormat` and
+/// `hideMessageTimestampsWhenLive`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimestampOptions {
+    pub show: bool,
+    /// A Qt time format (`QLocale::toString`), like `h:mm`.
+    pub format: String,
+    pub hide_when_live: bool,
+}
+
+impl Default for TimestampOptions {
+    fn default() -> Self {
+        Self {
+            show: true,
+            format: "h:mm".to_owned(),
+            hide_when_live: false,
+        }
+    }
+}
+
+impl TimestampOptions {
+    pub fn from_settings(settings: &Settings) -> Self {
+        Self {
+            show: settings.get(&keys::SHOW_TIMESTAMPS),
+            format: settings.get(&keys::TIMESTAMP_FORMAT),
+            hide_when_live: settings.get(&keys::HIDE_MESSAGE_TIMESTAMPS_WHEN_LIVE),
+        }
+    }
+
+    /// Whether a channel's messages show timestamps:
+    /// `MessageElementFlag::Timestamp` is only set with `showTimestamps`
+    /// (`WindowManager::updateWordTypeMask`), and `ChannelView::getFlags`
+    /// unsets it in a live channel with `hideMessageTimestampsWhenLive`.
+    pub fn shown_in(&self, channel_live: bool) -> bool {
+        self.show && !(self.hide_when_live && channel_live)
+    }
+}
+
+/// `TimestampElement::formatTime`.
+fn format_timestamp(time: chrono::DateTime<chrono::Local>, format: &str) -> String {
+    chatterino_core::logging::format_qt_time(time, format)
 }
 
 pub use chatterino_session::BadgeOptions;
@@ -592,6 +635,7 @@ pub struct ChatView {
     pub pause_modifier: KeyboardModifier,
     replies: ReplyViewOptions,
     headers: HeaderOptions,
+    timestamps: TimestampOptions,
     hidden: HiddenMessages,
     badge_options: BadgeOptions,
     colors: Colors,
@@ -640,6 +684,7 @@ impl Default for ChatView {
             pause_modifier: KeyboardModifier::None,
             replies: ReplyViewOptions::default(),
             headers: HeaderOptions::default(),
+            timestamps: TimestampOptions::default(),
             hidden: HiddenMessages::default(),
             badge_options: BadgeOptions::default(),
             menu: None,
@@ -726,6 +771,15 @@ impl ChatView {
     pub fn set_header_options(&mut self, options: HeaderOptions) {
         if options != self.headers {
             self.headers = options;
+            self.splits.clear();
+        }
+    }
+
+    /// Uses new timestamp settings, laying messages out again if they
+    /// changed (`updateWordTypeMask`, `forceLayoutChannelViews`).
+    pub fn set_timestamp_options(&mut self, options: &TimestampOptions) {
+        if *options != self.timestamps {
+            self.timestamps = options.clone();
             self.splits.clear();
         }
     }
@@ -830,6 +884,7 @@ impl ChatView {
         }
         self.set_reply_options(main.replies);
         self.set_header_options(main.headers);
+        self.set_timestamp_options(&main.timestamps);
         self.set_hidden_messages(main.hidden);
         self.set_badge_options(main.badge_options);
         self.set_my_login(main.my_login.as_deref());
@@ -941,6 +996,7 @@ impl ChatView {
                 // The indicator mode changes what's drawn.
                 let indicator = self.multi.map_or(0, |m| m as u64 + 1);
                 let moderation = self.moderation_mode && !self.moderation_actions.is_empty();
+                let show_timestamps = self.timestamps.shown_in(channel.live.status.live);
                 let key = (
                     (width * 4.0) as u32
                         ^ (((ppp * 100.0) as u32) << 20)
@@ -948,7 +1004,9 @@ impl ChatView {
                     images
                         .generation
                         .wrapping_add(badge_generation << 32)
-                        .wrapping_add(indicator << 60),
+                        .wrapping_add(indicator << 60)
+                        // Going live can hide the timestamps.
+                        ^ (u64::from(show_timestamps) << 63),
                 );
                 let mut ctx = LayoutCtx {
                     ui,
@@ -976,6 +1034,8 @@ impl ChatView {
                     reply_context: !self.thread_view && !self.replies.hide_reply_context,
                     reply_button: self.replies.show_reply_button && can_reply,
                     headers: self.headers,
+                    show_timestamps,
+                    timestamp_format: &self.timestamps.format,
                     hidden: self.hidden,
                     moderation_actions: if moderation {
                         &self.moderation_actions
@@ -1107,7 +1167,15 @@ impl ChatView {
                 // put `viewport.min`; the scroll position catches up next
                 // frame.
                 let rect = alloc.translate(vec2(0.0, viewport.min.y - settled.start));
-                let copy = handle_selection(ctx.ui, rect, &order, cache, select, split);
+                let copy = handle_selection(
+                    ctx.ui,
+                    rect,
+                    &order,
+                    cache,
+                    select,
+                    split,
+                    !self.overlay,
+                );
                 let double_clicked = std::mem::take(&mut select.double_clicked);
                 // `mousePressEvent`: with "Double click to open links" a
                 // press pauses the chat briefly.
@@ -1718,6 +1786,7 @@ fn handle_selection(
     cache: &HashMap<u64, Layout>,
     state: &mut SelectState,
     split: u64,
+    scrollbar: bool,
 ) -> bool {
     let ctx = ui.ctx().clone();
     let (buttons, down, pointer, time) = ui.input(|i| {
@@ -1742,7 +1811,13 @@ fn handle_selection(
         )
     });
     let double_delay = ctx.options(|o| o.input_options.max_double_click_delay);
-    let clip = ui.clip_rect();
+    let mut clip = ui.clip_rect();
+    // The scrollbar floats over the messages' right edge; pressing it
+    // drags the bar and must not start a selection (in C++ it is its own
+    // widget, so `ChannelView` never sees those presses).
+    if scrollbar {
+        clip.max.x -= scrollbar_hit_width(ui.spacing());
+    }
     // Over this view, and not under a menu or popup.
     let over_view = |p: Pos2| clip.contains(p) && ctx.layer_id_at(p) == Some(ui.layer_id());
 
@@ -1783,6 +1858,13 @@ fn handle_selection(
     copy && !state.selection.is_empty()
         && ctx.data(|d| d.get_temp::<u64>(selection_owner_id())) == Some(split)
         && !text_box_has_selection(&ctx)
+}
+
+/// How far from a scroll area's right edge its (hovered, widest) scrollbar
+/// takes presses.
+fn scrollbar_hit_width(spacing: &egui::style::Spacing) -> f32 {
+    let scroll = &spacing.scroll;
+    scroll.bar_width + scroll.bar_inner_margin + scroll.bar_outer_margin
 }
 
 /// A left press: `mousePressEvent`, or `mouseDoubleClickEvent` for the
@@ -2145,6 +2227,10 @@ struct LayoutCtx<'a> {
     reply_context: bool,
     reply_button: bool,
     headers: HeaderOptions,
+    /// `MessageElementFlag::Timestamp` (`showTimestamps`, unless hidden
+    /// while live) and the `timestampFormat` every timestamp uses.
+    show_timestamps: bool,
+    timestamp_format: &'a str,
     hidden: HiddenMessages,
     /// The buttons to put in front of messages; empty outside moderation
     /// mode.
@@ -2349,9 +2435,11 @@ impl LayoutCtx<'_> {
                 }
             }
             Word::Timestamp(time) => {
-                let font = self.fonts.timestamp.clone();
-                let text = time.format(TIMESTAMP_FORMAT).to_string();
-                self.text_with_link(lines, &text, self.colors.system, true, None, &font);
+                if self.show_timestamps {
+                    let font = self.fonts.timestamp.clone();
+                    let text = format_timestamp(*time, self.timestamp_format);
+                    self.text_with_link(lines, &text, self.colors.system, true, None, &font);
+                }
                 // AutoMod and suspicious user lines: the buttons act on
                 // the user named next (`eventsub/MessageBuilder.cpp`).
                 let part = std::mem::replace(&mut lines.part, Part::Meta);
@@ -2629,11 +2717,11 @@ impl LayoutCtx<'_> {
         {
             self.reply_context_line(&mut lines, reply);
         }
-        let time = msg.time.format(TIMESTAMP_FORMAT).to_string();
         // TimestampElement draws in the system color.
         let timestamp = self.fonts.timestamp.clone();
         lines.part = Part::Meta;
-        if !msg.is_redemption_line() {
+        if !msg.is_redemption_line() && self.show_timestamps {
+            let time = format_timestamp(msg.time, self.timestamp_format);
             self.text_with_link(&mut lines, &time, colors.system, true, None, &timestamp);
         }
         lines.part = Part::Body;
@@ -2776,8 +2864,16 @@ impl LayoutCtx<'_> {
         lines.part = Part::Meta;
         let abnormal = header.kind == HeaderKind::AbnormalNonce;
         let reward = header.kind == HeaderKind::ChannelPointReward;
-        if self.headers.timestamps || abnormal || reward {
-            let time = msg.time.format(TIMESTAMP_FORMAT).to_string();
+        // Sub and announcement headers have their own
+        // `MessageElementFlag::HeaderTimestamp`; the abnormal nonce and
+        // reward headers use the plain `Timestamp` flag.
+        let shown = if abnormal || reward {
+            self.show_timestamps
+        } else {
+            self.headers.timestamps
+        };
+        if shown {
+            let time = format_timestamp(msg.time, self.timestamp_format);
             let timestamp = self.fonts.timestamp.clone();
             self.text_with_link(lines, &time, colors.system, true, None, &timestamp);
         }
@@ -4286,6 +4382,151 @@ mod cost {
             .collect();
         assert!(
             matches!(lines[..], [Some(a), Some(b), None, None] if a < b),
+            "{copied:?}"
+        );
+    }
+
+    /// Copies the whole view's text, with the given timestamp settings
+    /// and the channel live or not.
+    fn copy_all_with(timestamps: &TimestampOptions, live: bool) -> String {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ctx = egui::Context::default();
+        let mut images = ImageStore::new(
+            rt.handle().clone(),
+            chatterino_providers::http_client(),
+            ctx.clone(),
+            chatterino_providers::cache::DiskCache::new(std::env::temp_dir().join("cv-test"), None),
+        );
+        let badges = Badges::default();
+        let mut channel = Channel::with_limit("forsen", 10);
+        channel.live.status.live = live;
+        let mut msg = Message::system("hello");
+        msg.time = chrono::TimeZone::with_ymd_and_hms(&chrono::Local, 2024, 5, 6, 15, 4, 9)
+            .single()
+            .unwrap();
+        channel.push(msg);
+        let mut view = ChatView::default();
+        view.set_timestamp_options(timestamps);
+        let mut frame = |view: &mut ChatView, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                view.show(ui, 1, &channel, &mut images, &badges, 0, None);
+            });
+            out.textures_delta.clear();
+            out.platform_output.commands
+        };
+        for _ in 0..3 {
+            frame(&mut view, vec![]);
+        }
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let end = view.views[&1].index.top(1);
+        let (from, to) = (pos2(1.0, 2.0), pos2(399.0, end - 2.0));
+        frame(
+            &mut view,
+            vec![egui::Event::PointerMoved(from), button(from, true)],
+        );
+        frame(&mut view, vec![egui::Event::PointerMoved(to)]);
+        frame(&mut view, vec![button(to, false)]);
+        frame(&mut view, vec![egui::Event::Copy])
+            .into_iter()
+            .find_map(|c| match c {
+                egui::OutputCommand::CopyText(text) => Some(text),
+                _ => None,
+            })
+            .expect("copied the message")
+    }
+
+    /// Unchecking "Show timestamps" or picking a format applies to the
+    /// shown messages at once (it used to be saved but never used).
+    #[test]
+    fn timestamp_settings_apply() {
+        let shown = TimestampOptions::default();
+        let copied = copy_all_with(&shown, false);
+        assert!(copied.contains("15:04") && copied.contains("hello"), "{copied:?}");
+
+        let format = TimestampOptions {
+            format: "hh:mm:ss a".to_owned(),
+            ..TimestampOptions::default()
+        };
+        let copied = copy_all_with(&format, false);
+        assert!(copied.contains("03:04:09 pm"), "{copied:?}");
+
+        let hidden = TimestampOptions {
+            show: false,
+            ..TimestampOptions::default()
+        };
+        let copied = copy_all_with(&hidden, false);
+        assert!(!copied.contains("15:04") && copied.contains("hello"), "{copied:?}");
+
+        // `hideMessageTimestampsWhenLive` only hides them while live.
+        let when_live = TimestampOptions {
+            hide_when_live: true,
+            ..TimestampOptions::default()
+        };
+        assert!(copy_all_with(&when_live, false).contains("15:04"));
+        let copied = copy_all_with(&when_live, true);
+        assert!(!copied.contains("15:04") && copied.contains("hello"), "{copied:?}");
+    }
+
+    /// Dragging the scrollbar scrolls without selecting messages.
+    #[test]
+    fn scrollbar_drag_selects_nothing() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ctx = egui::Context::default();
+        let mut images = ImageStore::new(
+            rt.handle().clone(),
+            chatterino_providers::http_client(),
+            ctx.clone(),
+            chatterino_providers::cache::DiskCache::new(std::env::temp_dir().join("cv-test"), None),
+        );
+        let badges = Badges::default();
+        let mut channel = Channel::with_limit("forsen", 200);
+        for i in 0..100 {
+            channel.push(Message::system(&format!("line {i} with some words in it")));
+        }
+        let mut view = ChatView::default();
+        let mut frame = |view: &mut ChatView, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                view.show(ui, 1, &channel, &mut images, &badges, 0, None);
+            });
+            out.textures_delta.clear();
+            out.platform_output.commands
+        };
+        for _ in 0..3 {
+            frame(&mut view, vec![]);
+        }
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // Grab the bar at the right edge and drag it up, past messages.
+        let (from, to) = (pos2(396.0, 290.0), pos2(150.0, 100.0));
+        frame(&mut view, vec![egui::Event::PointerMoved(from)]);
+        frame(&mut view, vec![button(from, true)]);
+        frame(&mut view, vec![egui::Event::PointerMoved(to)]);
+        frame(&mut view, vec![button(to, false)]);
+        assert!(view.selections[&1].selection.is_empty());
+        let copied = frame(&mut view, vec![egui::Event::Copy]);
+        assert!(
+            !copied
+                .iter()
+                .any(|c| matches!(c, egui::OutputCommand::CopyText(_))),
             "{copied:?}"
         );
     }

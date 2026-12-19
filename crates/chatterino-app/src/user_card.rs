@@ -120,6 +120,10 @@ impl UserCards {
         self.view.set_badge_options(options);
     }
 
+    pub fn set_timestamp_options(&mut self, options: &crate::chat_view::TimestampOptions) {
+        self.view.set_timestamp_options(options);
+    }
+
     pub fn set_header_options(&mut self, options: crate::chat_view::HeaderOptions) {
         self.view.set_header_options(options);
     }

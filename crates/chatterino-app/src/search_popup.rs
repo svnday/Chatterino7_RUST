@@ -130,6 +130,12 @@ impl SearchPopups {
         }
     }
 
+    pub fn set_timestamp_options(&mut self, options: &crate::chat_view::TimestampOptions) {
+        for p in &mut self.popups {
+            p.view.set_timestamp_options(options);
+        }
+    }
+
     pub fn set_header_options(&mut self, options: crate::chat_view::HeaderOptions) {
         for p in &mut self.popups {
             p.view.set_header_options(options);

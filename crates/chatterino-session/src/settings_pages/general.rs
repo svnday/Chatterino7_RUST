@@ -32,7 +32,6 @@ const ZOOM_LEVELS: &[&str] = &[
 /// (`HotkeyController::addDefaults`), until hotkeys are ported.
 const REMOVE_TAB_HOTKEY: &str = "Ctrl+Shift+W";
 const TOGGLE_LOCAL_R9K_HOTKEY: &str = "Ctrl+H";
-#[cfg(not(windows))]
 const OPEN_SETTINGS_HOTKEY: &str = "Ctrl+P";
 
 /// `Theme::availableThemes`: the built-in themes, then the custom ones
@@ -267,18 +266,17 @@ pub fn layout() -> Vec<Item> {
         Widget::checkbox("Start with Windows", &keys::AUTORUN)
             .tooltip("Start Rusterino when your computer starts."),
     );
-    // `!BaseWindow::supportsCustomWindowFrame()`: everywhere but Windows.
-    #[cfg(not(windows))]
-    {
-        l.add(Widget::inverse_checkbox(
-            format!("Show preferences button ({OPEN_SETTINGS_HOTKEY} to show)"),
-            &keys::HIDE_PREFERENCES_BUTTON,
-        ));
-        l.add(Widget::inverse_checkbox(
-            "Show user button",
-            &keys::HIDE_USER_BUTTON,
-        ));
-    }
+    // `!BaseWindow::supportsCustomWindowFrame()`. C++ hides these on
+    // Windows, where the buttons sit in its own title bar; Rusterino has no
+    // custom title bar yet, so the buttons are in the tab bar everywhere.
+    l.add(Widget::inverse_checkbox(
+        format!("Show preferences button ({OPEN_SETTINGS_HOTKEY} to show)"),
+        &keys::HIDE_PREFERENCES_BUTTON,
+    ));
+    l.add(Widget::inverse_checkbox(
+        "Show user button",
+        &keys::HIDE_USER_BUTTON,
+    ));
     l.add(
         Widget::checkbox("Mark tabs with live channels", &keys::SHOW_TAB_LIVE)
             .tooltip("Shows a red dot in the top right corner of a tab to indicate one of the channels in the tab is live."),
