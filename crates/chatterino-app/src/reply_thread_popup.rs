@@ -75,25 +75,12 @@ pub struct ReplyThreadPopups {
     next_id: u64,
 }
 
-/// `addMessagesFromThread`: the root, then the replies still in the
-/// channel, shared with it. They keep their channel numbers, which the
-/// view's layout cache tells them apart by; a root numbered like one of
-/// the replies (from elsewhere) gets a copy numbered 0.
+/// The thread as a channel of its own (`Channel::thread_messages`).
 fn thread_channel(channel: &Channel, root: &Arc<Message>, root_id: &str) -> Channel {
     let mut virtual_channel = Channel::with_limit(&channel.name, usize::MAX);
-    let replies: Vec<Arc<Message>> = channel.thread_replies(root_id).cloned().collect();
-    let root = if replies
-        .iter()
-        .any(|r| r.seq == root.seq && !Arc::ptr_eq(r, root))
-    {
-        let mut copy = Message::clone(root);
-        copy.seq = 0;
-        Arc::new(copy)
-    } else {
-        Arc::clone(root)
-    };
-    virtual_channel.messages.push_back(root);
-    virtual_channel.messages.extend(replies);
+    virtual_channel
+        .messages
+        .extend(channel.thread_messages(root, root_id));
     virtual_channel
 }
 
