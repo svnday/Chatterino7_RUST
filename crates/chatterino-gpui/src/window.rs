@@ -128,6 +128,9 @@ pub struct ChatWindow {
     session: Session,
     theme: Theme,
     style: Style,
+    /// `style` with the moderation buttons, for splits in moderation
+    /// mode; `None` without any moderation action.
+    moderation_style: Option<Style>,
     splits: HashMap<SplitId, SplitView>,
     /// The settings generation (and streamer mode) last applied.
     applied: Option<u64>,
@@ -219,6 +222,7 @@ impl ChatWindow {
             session,
             theme,
             style,
+            moderation_style: None,
             splits: HashMap::new(),
             applied: None,
             login_warned: false,
@@ -328,6 +332,20 @@ impl ChatWindow {
             || streamer_mode::hides(s, &keys::STREAMER_MODE_HIDE_MOD_ACTIONS);
         self.style.hide_restricted =
             streamer_mode::hides(s, &keys::STREAMER_MODE_HIDE_RESTRICTED_USERS);
+        // `moderationActions`: drawn in splits in moderation mode.
+        let actions = chatterino_session::moderation_actions(s);
+        self.moderation_style = (!actions.is_empty()).then(|| {
+            let mut style = self.style.clone();
+            style.moderation = Some(crate::message::Moderation {
+                actions: actions.into(),
+                me: self
+                    .session
+                    .account
+                    .as_ref()
+                    .map(|account| account.login.as_str().into()),
+            });
+            style
+        });
     }
 
     fn selected_tab(&self) -> usize {
@@ -496,6 +514,11 @@ impl ChatWindow {
             Some((view.index.seq(index), view.index.message(channel, index)?))
         });
         let selection = self.selected_items(split, index);
+        let moderation = self.split_moderation(split);
+        let style = match &self.moderation_style {
+            Some(style) if moderation => style,
+            _ => &self.style,
+        };
         let mut assets = Assets {
             on_action,
             on_layout: Some(on_layout),
@@ -506,7 +529,7 @@ impl ChatWindow {
             channel,
         };
         match message {
-            Some((seq, message)) => message_row(seq, &message, &self.style, &mut assets),
+            Some((seq, message)) => message_row(seq, &message, style, &mut assets),
             None => div().into_any_element(),
         }
     }
@@ -821,6 +844,9 @@ impl ChatWindow {
 impl Render for ChatWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.style.pixels_per_point = window.scale_factor();
+        if let Some(style) = &mut self.moderation_style {
+            style.pixels_per_point = window.scale_factor();
+        }
         self.focus_emote_picker(window, cx);
         self.forget_layouts();
         self.prepare_popups(window, cx);

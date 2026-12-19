@@ -2083,7 +2083,7 @@ impl ChatterinoApp {
                         .manage_automod_messages(&user_id, &id, action)
                         .await
                         .err()?;
-                    Some(automod_error_message(allow, &error))
+                    Some(chatterino_session::automod_error_message(allow, &error))
                 });
             }
             // ChannelView::handleLinkClick, Link::UserAction: fill in the
@@ -3442,20 +3442,6 @@ fn old_settings_dir() -> Option<PathBuf> {
     eframe::storage_dir("Chatterino Rust").map(|d| d.join("Settings"))
 }
 
-/// The failure messages of `TwitchAccount::autoModAllow/Deny`.
-fn automod_error_message(allow: bool, error: &chatterino_helix::Error) -> String {
-    use chatterino_helix::ErrorKind;
-    let verb = if allow { "allow" } else { "deny" };
-    let reason = match error.kind {
-        ErrorKind::MessageAlreadyProcessed => "message has already been processed.",
-        ErrorKind::UserNotAuthenticated => "you need to re-authenticate.",
-        ErrorKind::UserNotAuthorized => "you don't have permission to perform that action",
-        ErrorKind::MessageNotFound => "target message not found.",
-        _ => "an unknown error occurred.",
-    };
-    format!("Failed to {verb} AutoMod message - {reason}")
-}
-
 /// `formatRoomModeUnclean` + `cleanRoomModeText`: e.g. "slow(30), sub",
 /// with a line break after the second mode, or "none" for moderators.
 fn room_modes(state: &RoomState, has_mod_rights: bool) -> String {
@@ -3751,15 +3737,18 @@ mod tests {
             message: String::new(),
         };
         assert_eq!(
-            automod_error_message(true, &error(ErrorKind::MessageAlreadyProcessed)),
+            chatterino_session::automod_error_message(
+                true,
+                &error(ErrorKind::MessageAlreadyProcessed)
+            ),
             "Failed to allow AutoMod message - message has already been processed."
         );
         assert_eq!(
-            automod_error_message(false, &error(ErrorKind::UserNotAuthorized)),
+            chatterino_session::automod_error_message(false, &error(ErrorKind::UserNotAuthorized)),
             "Failed to deny AutoMod message - you don't have permission to perform that action"
         );
         assert_eq!(
-            automod_error_message(false, &error(ErrorKind::Unknown)),
+            chatterino_session::automod_error_message(false, &error(ErrorKind::Unknown)),
             "Failed to deny AutoMod message - an unknown error occurred."
         );
     }
