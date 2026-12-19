@@ -184,6 +184,16 @@ impl ChatWindow {
             chatterino_session::disk_cache(&runtime),
             repaint.clone(),
         );
+        chatterino_session::link_info::init(runtime.clone(), http.clone(), repaint.clone());
+        // Link previews load their thumbnails only while they show.
+        let this = cx.weak_entity();
+        crate::message::set_thumbnails(std::rc::Rc::new(move |url, cx| {
+            let this = this.upgrade()?;
+            this.update(cx, |this, _| match this.images.get(url) {
+                crate::images::Lookup::Ready(loaded) => Some(loaded),
+                crate::images::Lookup::Loading | crate::images::Lookup::Failed => None,
+            })
+        }));
         let session = Session::new(runtime, repaint, http, extra_channels, &Legacy::default());
         // Background work asks to draw through `repaint`; catch up here,
         // on the UI thread.
@@ -304,6 +314,9 @@ impl ChatWindow {
         self.style.header_timestamps = s.get(&keys::SHOW_HEADER_TIMESTAMPS);
         self.style.badges = chatterino_session::BadgeOptions::from_settings(s);
         self.style.reply_context = !s.get(&keys::HIDE_REPLY_CONTEXT);
+        chatterino_session::link_info::set_options(
+            chatterino_session::link_info::TooltipOptions::from_settings(s),
+        );
         self.style.name_right_click = crate::message::NameRightClick {
             plain: s.get(&keys::USERNAME_RIGHT_CLICK_BEHAVIOR),
             modified: s.get(&keys::USERNAME_RIGHT_CLICK_MODIFIER_BEHAVIOR),
@@ -862,6 +875,8 @@ impl Render for ChatWindow {
         }
         div()
             .size_full()
+            // Tooltips that show their image only with Shift follow the key.
+            .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
             .flex()
             .flex_col()
             .bg(theme_color(self.theme.splits.background))
