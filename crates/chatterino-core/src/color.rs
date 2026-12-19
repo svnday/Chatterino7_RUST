@@ -60,6 +60,18 @@ pub fn set_light_theme(light: bool) {
     LIGHT_THEME.store(light, std::sync::atomic::Ordering::Relaxed);
 }
 
+static COLORIZE_NICKNAMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// `colorizeNicknames`: users without a color get one picked from their
+/// user ID, for messages built from now on.
+pub fn colorize_nicknames() -> bool {
+    COLORIZE_NICKNAMES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_colorize_nicknames(on: bool) {
+    COLORIZE_NICKNAMES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// `Theme::normalizeColor`: keeps names readable against the theme's
 /// background. On a dark theme, dark colors are raised to 50% lightness
 /// and blues and purples get lighter still; a light theme mirrors that.

@@ -18,6 +18,8 @@ fastrand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
+unicode-general-category = "1.1"
+unicode-segmentation = "1.14"
 
 [lints]
 workspace = true

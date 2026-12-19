@@ -631,6 +631,7 @@ pub fn automod_hold_message(
     msg.set_sender_login(Some(login));
     msg.moderation_action = true;
     msg.pubsub = true;
+    msg.traits.automod_blocked_term = str_of(event, "reason") == "blocked_term";
     msg.words.extend(text_words(&header));
     msg.words.push(Word::Button(Box::new(Button {
         text: "Allow".to_owned(),

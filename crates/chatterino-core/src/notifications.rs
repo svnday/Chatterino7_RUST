@@ -112,7 +112,8 @@ impl Notifications {
 
         // Message in /live.
         let name = formatted_name(&payload.channel_name, &payload.display_name);
-        let mut message = Message::system(&format!("{name} is live!"));
+        let text = crate::live::live_message_text(&name, &payload.title);
+        let mut message = Message::system(&text);
         message.id = Some(payload.channel_id.as_str().into());
         // makeLiveMessage: the /live line notifies.
         message.no_notification = false;

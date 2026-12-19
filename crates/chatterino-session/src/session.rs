@@ -408,6 +408,14 @@ impl Session {
         };
         self.state.moderation = moderation_options(s);
         self.state.similarity = similarity_options(s);
+        self.state.membership = chatterino_core::membership::MembershipOptions {
+            joins: s.get(&keys::SHOW_JOINS),
+            parts: s.get(&keys::SHOW_PARTS),
+        };
+        chatterino_core::color::set_colorize_nicknames(s.get(&keys::COLORIZE_NICKNAMES));
+        chatterino_core::live::set_show_title_in_live_message(
+            s.get(&keys::SHOW_TITLE_IN_LIVE_MESSAGE),
+        );
         self.emotes.set_providers(
             crate::emotes::EmoteProviders::from_settings(s),
             &mut self.state,
@@ -446,6 +454,9 @@ impl Session {
         }
         self.services
             .poll(&mut self.state, &moderation_options(&self.settings));
+        if let Some(wait) = self.state.flush_membership(Instant::now()) {
+            self.repaint.request_repaint_after(wait);
+        }
         pumped
     }
 

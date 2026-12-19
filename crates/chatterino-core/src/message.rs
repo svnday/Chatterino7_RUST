@@ -251,11 +251,16 @@ impl Message {
                 &m.display_name,
                 m.sender_id.as_deref(),
             ),
-            // MessageBuilder::parseUsernameColor, with colorizeNicknames on
-            // (its default); the theme adjusts it as text is drawn.
+            // MessageBuilder::parseUsernameColor; the theme adjusts it as
+            // text is drawn.
             name_color: color::normalize(
-                base.or_else(|| m.sender_id.as_deref().map(color::random_color))
-                    .unwrap_or(color::DEFAULT_NAME_COLOR),
+                base.or_else(|| {
+                    m.sender_id
+                        .as_deref()
+                        .filter(|_| color::colorize_nicknames())
+                        .map(color::random_color)
+                })
+                .unwrap_or(color::DEFAULT_NAME_COLOR),
                 color::light_theme(),
             ),
             badges: intern::badges(&m.badges),
