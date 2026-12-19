@@ -28,6 +28,7 @@ mod split_filters;
 mod split_menu;
 mod streamlink;
 mod tab_history;
+mod title_bar;
 mod typing;
 mod updates;
 mod uploads;
