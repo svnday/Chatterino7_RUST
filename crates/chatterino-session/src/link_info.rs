@@ -345,6 +345,20 @@ pub fn lookup(url: &str) -> Option<LinkInfo> {
     Some(info)
 }
 
+/// Asks the resolver about `url` if it never was, for a link that came
+/// into view. Unlike [`lookup`] it doesn't try failed ones again.
+pub fn prefetch(url: &str) {
+    if !options().link_info {
+        return;
+    }
+    let known = RESOLVER
+        .get()
+        .and_then(|resolver| Some(resolver.links.lock().ok()?.contains_key(url)));
+    if known == Some(false) {
+        let _ = lookup(url);
+    }
+}
+
 /// The URL clicking a link opens: the unshortened one when that is on and
 /// known.
 pub fn open_url(url: &str) -> String {

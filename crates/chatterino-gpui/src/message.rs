@@ -139,20 +139,52 @@ struct Tip {
     lines: Vec<(Option<Loaded>, SharedString)>,
     /// A link's preview (`ChannelView::setLinkInfoTooltip`): wrapped
     /// text under a thumbnail fitted to the "thumbnail size" setting.
-    link: bool,
+    /// Read from the resolver each time it draws, so an answer that
+    /// arrives while it shows replaces "Loading...".
+    link: Option<String>,
+}
+
+/// Where a link preview's thumbnail comes from: the window's image
+/// cache, asked only while the preview shows.
+pub type Thumbnails = Rc<dyn Fn(&str, &mut App) -> Option<Loaded>>;
+
+thread_local! {
+    static THUMBNAILS: std::cell::RefCell<Option<Thumbnails>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Sets where link previews get their thumbnails (UI thread only).
+pub fn set_thumbnails(source: Thumbnails) {
+    THUMBNAILS.with(|slot| *slot.borrow_mut() = Some(source));
 }
 
 /// The widest a link preview's text gets before it wraps.
 const LINK_TIP_WIDTH: f32 = 400.0;
 
 impl Render for Tip {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let options = link_info::options();
+        if let Some(url) = &self.link {
+            // An empty tooltip hides it.
+            let Some(info) = link_info::lookup(url).filter(|info| !info.tooltip.is_empty()) else {
+                return div().into_any_element();
+            };
+            // Streamer mode shows no thumbnails.
+            let thumbnail = info
+                .thumbnail
+                .filter(|_| options.thumbnail_size > 0 && !options.hide_thumbnails)
+                .and_then(|url| {
+                    let source = THUMBNAILS.with(|slot| slot.borrow().clone())?;
+                    source(&url, cx)
+                });
+            self.lines = vec![(thumbnail, info.tooltip.into())];
+        }
+        let link = self.link.is_some();
         // `emotesTooltipPreview`: emote and badge images can be off, or
         // shown only while Shift alone is held.
         let held = window.modifiers();
         let only_shift = held.shift && !held.control && !held.alt && !held.platform;
-        let images = self.link || options.show_thumbnail(only_shift);
+        let images = link || options.show_thumbnail(only_shift);
         let mut tip = div()
             .flex()
             .flex_col()
@@ -165,15 +197,15 @@ impl Render for Tip {
             .bg(gpui::rgb(0x00_0000))
             .text_color(gpui::rgb(0xff_ffff))
             .text_size(px(13.0));
-        if self.link {
+        if link {
             tip = tip.max_w(px(LINK_TIP_WIDTH));
         }
         for (i, (image, text)) in self.lines.iter().enumerate() {
             if let Some(loaded) = image.as_ref().filter(|_| images) {
-                let scale = if self.link {
-                    // Fitted into the thumbnail box, never enlarged.
+                let scale = if link {
+                    // Fitted into the thumbnail box, keeping its shape.
                     let side = options.thumbnail_size as f32;
-                    (side / loaded.size[0].max(loaded.size[1]).max(1.0)).min(1.0)
+                    side / loaded.size[0].max(loaded.size[1]).max(1.0)
                 } else {
                     // Up to three times its size in chat, as the 3x
                     // image, times `emoteTooltipScale`.
@@ -188,7 +220,7 @@ impl Render for Tip {
             }
             for line in text.lines() {
                 let line = SharedString::from(line.to_owned());
-                tip = if self.link {
+                tip = if link {
                     // Long previews wrap.
                     tip.child(div().max_w(px(LINK_TIP_WIDTH - 16.0)).child(line))
                 } else {
@@ -196,7 +228,7 @@ impl Render for Tip {
                 };
             }
         }
-        tip
+        tip.into_any_element()
     }
 }
 
@@ -207,7 +239,7 @@ pub fn tooltip(
     move |_, cx| {
         cx.new(|_| Tip {
             lines: lines.clone(),
-            link: false,
+            link: None,
         })
         .into()
     }
@@ -215,14 +247,11 @@ pub fn tooltip(
 
 /// A link's preview: its thumbnail, if any, over what the link resolver
 /// said about it.
-fn link_tooltip(
-    thumbnail: Option<Loaded>,
-    text: SharedString,
-) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+fn link_tooltip(url: String) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
     move |_, cx| {
         cx.new(|_| Tip {
-            lines: vec![(thumbnail.clone(), text.clone())],
-            link: true,
+            lines: Vec::new(),
+            link: Some(url.clone()),
         })
         .into()
     }
@@ -508,7 +537,7 @@ impl Row<'_, '_> {
         // (`ChannelView::mouseDoubleClickEvent`).
         let double = link_info::options().double_click_only;
         word.on_click(move |event, window, cx| {
-            if !double || event.click_count() >= 2 {
+            if !double || event.click_count() == 2 {
                 on(action.clone(), window, cx);
             }
         })
@@ -583,23 +612,16 @@ impl Row<'_, '_> {
         let word = self.word_div(text, color, bold);
         // Every link shown asks the resolver about itself
         // (`MessageBuilder::addLink`); the answer shows on hover.
-        let info = match &action {
-            ChatAction::OpenLink(url) => link_info::lookup(url),
+        let preview = match &action {
+            ChatAction::OpenLink(url) if link_info::options().link_info => {
+                link_info::prefetch(url);
+                Some(url.clone())
+            }
             _ => None,
         };
         let mut word = self.clickable(word, action, None);
-        // An empty tooltip hides it.
-        if let Some(info) = info.filter(|info| !info.tooltip.is_empty()) {
-            let options = link_info::options();
-            // Streamer mode shows no thumbnails.
-            let thumbnail = info
-                .thumbnail
-                .filter(|_| options.thumbnail_size > 0 && !options.hide_thumbnails)
-                .and_then(|url| match self.assets.images.get(&url) {
-                    Lookup::Ready(loaded) => Some(loaded),
-                    Lookup::Loading | Lookup::Failed => None,
-                });
-            word = word.tooltip(link_tooltip(thumbnail, info.tooltip.into()));
+        if let Some(url) = preview {
+            word = word.tooltip(link_tooltip(url));
         }
         self.push_any(word.into_any_element());
     }
