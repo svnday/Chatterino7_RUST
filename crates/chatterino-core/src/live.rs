@@ -259,7 +259,7 @@ pub(crate) mod tests {
         assert!(channel.live.status.rerun);
         assert_eq!(channel.live.status.stream_type, "rerun");
         assert_eq!(
-            format_title(&channel.live.status, HeaderSettings::default()),
+            format_title(&channel.live.status, HeaderSettings::default(), &[]),
             " (rerun)"
         );
     }

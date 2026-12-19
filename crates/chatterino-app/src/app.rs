@@ -2561,6 +2561,7 @@ impl ChatterinoApp {
                             &self.session.settings,
                             &keys::STREAMER_MODE_HIDE_VIEWER_COUNT_AND_DURATION,
                         ),
+                        name_mode: chatterino_session::pinned::name_mode(&self.session.settings),
                     },
                 )
             },

@@ -361,6 +361,9 @@ pub struct PaintOptions {
     pub last_read_line: Option<(Color32, bool)>,
     /// `hideScrollbarHighlights`.
     pub hide_scrollbar_highlights: bool,
+    /// `enableSmoothScrollingNewMessages` (with `enableSmoothScrolling`):
+    /// new messages slide in instead of jumping.
+    pub smooth_new_messages: bool,
 }
 
 impl Default for PaintOptions {
@@ -372,6 +375,7 @@ impl Default for PaintOptions {
             scroll_multiplier: 1.0,
             last_read_line: None,
             hide_scrollbar_highlights: false,
+            smooth_new_messages: false,
         }
     }
 }
@@ -398,6 +402,8 @@ impl PaintOptions {
                     (Color32::from_rgba_unmultiplied(r, g, b, a), dotted)
                 }),
             hide_scrollbar_highlights: settings.get(&keys::HIDE_SCROLLBAR_HIGHLIGHTS),
+            smooth_new_messages: settings.get(&keys::ENABLE_SMOOTH_SCROLLING)
+                && settings.get(&keys::ENABLE_SMOOTH_SCROLLING_NEW_MESSAGES),
         }
     }
 }
@@ -515,6 +521,30 @@ struct SplitView {
     /// `lastReadMessage_`: the newest message shown when the split was
     /// last left (its tab unselected or its window deactivated).
     last_read: Option<u64>,
+    /// Sliding down to new messages: where it started and when.
+    smooth: Option<(f32, f64)>,
+    /// Last frame, if it showed the bottom: the largest offset and the
+    /// newest message.
+    at_bottom: Option<(f32, Option<u64>)>,
+    /// Last frame's largest offset and offset.
+    last_max: f32,
+    last_offset: f32,
+    /// When "More messages below" was clicked.
+    go_bottom: Option<f64>,
+}
+
+/// `Scrollbar::currentValueAnimation_`: 150 ms.
+const SMOOTH_SCROLL_SECS: f64 = 0.15;
+
+/// `goToBottom_`'s click scrolls after 180 ms (`QTimer::singleShot`).
+const GO_BOTTOM_DELAY_SECS: f64 = 0.18;
+
+/// `goToBottom_`'s height, `scale() * 26`.
+const GO_BOTTOM_HEIGHT: f32 = 26.0;
+
+/// `QEasingCurve::OutCubic`.
+fn out_cubic(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
 }
 
 /// `highlightAnimation_`'s duration in seconds.
@@ -858,6 +888,8 @@ struct ChatFonts {
     timestamp: FontId,
     /// `FontStyle::Tiny`, for moderation buttons without an icon.
     tiny: FontId,
+    /// `FontStyle::UiMedium`, for "More messages below".
+    ui: FontId,
 }
 
 impl ChatFonts {
@@ -868,6 +900,7 @@ impl ChatFonts {
             bold: fonts.font(FontStyle::ChatMediumBold),
             timestamp: fonts.font(FontStyle::TimestampMedium),
             tiny: fonts.font(FontStyle::Tiny),
+            ui: fonts.font(FontStyle::UiMedium),
         }
     }
 }
@@ -908,6 +941,7 @@ impl Default for ChatView {
                 bold: FontId::proportional(13.0),
                 timestamp: FontId::proportional(13.0),
                 tiny: FontId::monospace(8.0),
+                ui: FontId::proportional(12.0),
             },
         }
     }
@@ -1220,6 +1254,7 @@ impl ChatView {
         let cosmetics = self.badge_options;
         let fonts = self.fonts.clone();
         let tiny = fonts.tiny.clone();
+        let ui_font = fonts.ui.clone();
         let cache = self.splits.entry(split).or_default();
         let select = self.selections.entry(split).or_default();
         let view = self.views.entry(split).or_default();
@@ -1229,7 +1264,46 @@ impl ChatView {
         let channel: &Channel = view.frozen.as_deref().unwrap_or(channel);
         let reply_target = self.reply_target.as_deref();
 
-        let output = egui::ScrollArea::vertical()
+        // "More messages below" was clicked: `scrollToBottom` once its
+        // delay is over, sliding with `enableSmoothScrollingNewMessages`.
+        let mut jump_to_bottom = false;
+        if let Some(clicked) = view.go_bottom {
+            let left = GO_BOTTOM_DELAY_SECS - (now - clicked);
+            if left > 0.0 {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(left));
+            } else {
+                view.go_bottom = None;
+                if self.paint.smooth_new_messages {
+                    view.smooth = Some((view.last_offset, now));
+                } else {
+                    jump_to_bottom = true;
+                }
+            }
+        }
+        // `scrollToBottom(animated)`: while sliding to the bottom the
+        // offset is set every frame, and egui's sticking waits.
+        let smooth_offset = view.smooth.and_then(|(from, start)| {
+            let target = view.last_max;
+            let t = ((now - start) / SMOOTH_SCROLL_SECS) as f32;
+            (t < 1.0).then(|| from + (target - from) * out_cubic(t.max(0.0)))
+        });
+        let mut scroll = egui::ScrollArea::vertical();
+        match smooth_offset {
+            Some(offset) => {
+                scroll = scroll.vertical_scroll_offset(offset);
+                ui.ctx().request_repaint();
+            }
+            None if view.smooth.take().is_some() => {
+                // Done: exactly at the bottom, so egui sticks there again.
+                scroll = scroll.vertical_scroll_offset(view.last_max);
+            }
+            // At the bottom, egui sticks there again.
+            None if jump_to_bottom => scroll = scroll.vertical_scroll_offset(view.last_max),
+            None => {}
+        }
+
+        let output = scroll
             .id_salt(("chat", split))
             .wheel_scroll_multiplier(vec2(1.0, self.paint.scroll_multiplier))
             .scroll_bar_visibility(if self.overlay || self.paint.hide_scrollbar {
@@ -1238,7 +1312,7 @@ impl ChatView {
                 egui::scroll_area::ScrollBarVisibility::default()
             })
             .auto_shrink(false)
-            .stick_to_bottom(true)
+            .stick_to_bottom(smooth_offset.is_none())
             // Keeping the view still while heights change moves the
             // scroll position at once.
             .animated(false)
@@ -1949,6 +2023,80 @@ impl ChatView {
                     cache.retain(|seq, _| keep.contains(seq));
                 }
             });
+        // A new message while showing the bottom slides in
+        // (`enableSmoothScrollingNewMessages`): this frame is drawn again
+        // from where the view was.
+        let max_offset = (output.content_size.y - output.inner_rect.height()).max(0.0);
+        let offset = output.state.clamped_offset().y;
+        let newest = view.index.len().checked_sub(1).map(|i| view.index.seq(i));
+        if let Some(expected) = smooth_offset
+            && (offset - expected).abs() > 1.0
+        {
+            // The user scrolled: stop sliding.
+            view.smooth = None;
+        }
+        let showing_bottom = smooth_offset.is_some() || offset >= max_offset - 1.0;
+        match view.at_bottom {
+            Some((last_max, last_newest))
+                if self.paint.smooth_new_messages
+                    && newest != last_newest
+                    && max_offset > last_max + 0.5
+                    && view.smooth.is_none()
+                    || smooth_offset.is_some()
+                        && view.smooth.is_some()
+                        && newest != last_newest =>
+            {
+                view.smooth = Some((smooth_offset.unwrap_or(last_max), now));
+                ui.ctx()
+                    .request_discard("smooth scrolling to a new message");
+            }
+            _ => {}
+        }
+        view.at_bottom = showing_bottom.then_some((max_offset, newest));
+        view.last_max = max_offset;
+        view.last_offset = offset;
+
+        // `goToBottom_`: "More messages below" over the bottom of the view
+        // while it's scrolled up; a click goes back to the newest messages.
+        let scrollable = output.content_size.y > output.inner_rect.height();
+        if !self.overlay && scrollable && !showing_bottom {
+            let inner = output.inner_rect;
+            let bar_width = if self.paint.hide_scrollbar {
+                0.0
+            } else {
+                scrollbar_hit_width(ui.spacing())
+            };
+            let height = GO_BOTTOM_HEIGHT.min(inner.height());
+            let rect = Rect::from_min_max(
+                pos2(inner.min.x, inner.max.y - height),
+                pos2(inner.max.x - bar_width, inner.max.y),
+            );
+            let response = ui
+                .interact(
+                    rect,
+                    ui.scope_id().with(("go-bottom", split)),
+                    Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let painter = ui.painter_at(rect);
+            // `background-color: rgba(0,0,0,0.66); color: #FFF;`
+            painter.rect_filled(rect, 0.0, Color32::from_black_alpha(168));
+            if response.hovered() {
+                painter.rect_filled(rect, 0.0, Color32::from_white_alpha(20));
+            }
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "More messages below",
+                ui_font,
+                Color32::WHITE,
+            );
+            if response.clicked() && view.go_bottom.is_none() {
+                view.go_bottom = Some(now);
+                ui.ctx().request_repaint();
+            }
+        }
+
         // `Scrollbar::paintEvent`: highlighted messages and the last read
         // message, over the bar.
         let bar_shown = !self.overlay
@@ -3904,6 +4052,12 @@ impl LayoutCtx<'_> {
 
     fn badges(&mut self, lines: &mut Lines, msg: &Message, dim: bool) {
         let opts = self.badge_options;
+        // `BadgeSharedChannel`: the shared chat source comes first.
+        for b in &msg.rare.external_badges {
+            if b.source == BadgeSource::SharedChat {
+                self.external_badge(lines, b, dim);
+            }
+        }
         for badge in msg.badges.iter() {
             if !opts.shows_twitch(&badge.name) {
                 continue;
