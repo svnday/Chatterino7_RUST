@@ -61,6 +61,8 @@ pub struct CardEnv<'a> {
     /// `/appearance/messages/hideSimilar` (`MessageLayout` hides them in
     /// every view).
     pub hide_similar: bool,
+    /// `scrollbackUsercardLimit`: how many of the user's messages it keeps.
+    pub scrollback_limit: usize,
     /// The popup window hotkeys (`execModeratorAction`, `pin`).
     pub hotkeys: &'a [chatterino_settings::hotkeys::Hotkey],
 }
@@ -603,7 +605,10 @@ fn card_ui(
 
     // Fourth line: the user's latest messages in the channel.
     let mut messages = Channel::new(&card.channel);
-    messages.messages = card.info.messages(channel, env.hide_similar).into();
+    let mut list = card.info.messages(channel, env.hide_similar);
+    // `ChannelView`'s message limit: the newest ones stay.
+    list.drain(..list.len().saturating_sub(env.scrollback_limit));
+    messages.messages = list.into();
     if messages.messages.is_empty() {
         ui.vertical_centered(|ui| ui.label("No recent messages"));
     } else {

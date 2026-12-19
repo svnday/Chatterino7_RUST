@@ -1784,7 +1784,10 @@ impl ChatView {
                     expanded_now = Some(seq);
                 } else if open_link {
                     match link {
-                        Some(ElementLink::Url(url)) => open_url(&link_info::open_url(&url)),
+                        Some(ElementLink::Url(url)) => {
+                            // `openLinksIncognito`.
+                            chatterino_session::incognito::open_link(&link_info::open_url(&url));
+                        }
                         Some(ElementLink::UserInfo(user) | ElementLink::UserWhisper(user)) => {
                             actions.push(ChatAction::OpenUserCard {
                                 user,
@@ -2097,6 +2100,11 @@ fn context_menu(
             open_url(url);
             ui.close();
         }
+        if chatterino_session::incognito::supported() && ui.button("Open link incognito").clicked()
+        {
+            chatterino_session::incognito::open_private(url);
+            ui.close();
+        }
         if ui.button("Copy link").clicked() {
             copy(ui, url);
         }
@@ -2122,13 +2130,19 @@ fn context_menu(
     if let Some(selection) = &copy_texts.selection
         && let Some((url, name)) = search_engine()
     {
-        let label = if name.is_empty() {
+        let mut label = if name.is_empty() {
             "Search".to_owned()
         } else {
             format!("Search with {name}")
         };
+        if chatterino_session::incognito::search_is_private() {
+            label.push_str(" in private mode");
+        }
         if ui.button(label).clicked() {
-            open_url(&format!("{url}{}", percent_encode(selection.trim())));
+            chatterino_session::incognito::open_search(&format!(
+                "{url}{}",
+                percent_encode(selection.trim())
+            ));
             ui.close();
         }
     }
@@ -2166,8 +2180,8 @@ fn context_menu(
         }
         ui.separator();
         if ui.button("Open player in browser").clicked() {
-            // FromTwitchLinkOpenChannelIn::BrowserPlayer
-            open_url(&format!(
+            // FromTwitchLinkOpenChannelIn::BrowserPlayer (`openStreamUrl`)
+            chatterino_session::incognito::open_stream(&format!(
                 "https://player.twitch.tv/?channel={name}&parent=twitch.tv"
             ));
             ui.close();

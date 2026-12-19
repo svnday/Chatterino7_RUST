@@ -114,6 +114,9 @@ pub struct Session {
     pub logger: chatterino_core::logging::SharedLogger,
     /// The settings generation the logger was last given.
     applied_logging_generation: Option<u64>,
+    /// `autorun` as last written to Windows, `None` before the first
+    /// frame reads it.
+    applied_autorun: Option<bool>,
     /// Tabs and splits of every window.
     pub layout: WindowLayout,
     pub ids: Ids,
@@ -224,6 +227,7 @@ impl Session {
             services,
             logger,
             applied_logging_generation: None,
+            applied_autorun: None,
             layout,
             ids,
             user_data: settings_dir()
@@ -425,6 +429,36 @@ impl Session {
         if self.applied_logging_generation != Some(generation) {
             self.applied_logging_generation = Some(generation);
             self.logger.set_settings(log_settings(s));
+        }
+        crate::incognito::set_options(
+            s.get(&keys::OPEN_LINKS_INCOGNITO),
+            s.get(&keys::OPEN_STREAMS_INCOGNITO),
+            s.get(&keys::SEARCH_INCOGNITO),
+        );
+        // `autorun`: the checkbox shows what Windows has, and changing it
+        // changes Windows (`isRegisteredForStartup`).
+        let autorun = s.get(&keys::AUTORUN);
+        match self.applied_autorun {
+            None => {
+                let registered = crate::autorun::is_registered();
+                self.applied_autorun = Some(registered);
+                if registered != autorun {
+                    self.settings.set(&keys::AUTORUN, registered);
+                }
+            }
+            Some(applied) if applied != autorun => {
+                // When Windows refuses, the checkbox goes back to what it has.
+                let now = if crate::autorun::set_registered(autorun) {
+                    autorun
+                } else {
+                    crate::autorun::is_registered()
+                };
+                self.applied_autorun = Some(now);
+                if now != autorun {
+                    self.settings.set(&keys::AUTORUN, now);
+                }
+            }
+            Some(_) => {}
         }
     }
 

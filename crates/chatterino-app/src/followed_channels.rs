@@ -190,6 +190,10 @@ fn context_menu(ui: &mut egui::Ui, channel: &str, env: &Env, actions: &mut Vec<F
         open_url(&url);
         ui.close();
     }
+    if chatterino_session::incognito::supported() && ui.button("Open link incognito").clicked() {
+        chatterino_session::incognito::open_private(&url);
+        ui.close();
+    }
     if ui.button("Copy link").clicked() {
         ui.ctx().copy_text(url);
         ui.close();
@@ -205,7 +209,8 @@ fn context_menu(ui: &mut egui::Ui, channel: &str, env: &Env, actions: &mut Vec<F
     }
     ui.separator();
     if ui.button("Open player in browser").clicked() {
-        open_url(&format!(
+        // `openStreamUrl`.
+        chatterino_session::incognito::open_stream(&format!(
             "https://player.twitch.tv/?channel={channel}&parent=twitch.tv"
         ));
         ui.close();

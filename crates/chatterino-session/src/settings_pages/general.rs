@@ -1596,10 +1596,10 @@ pub fn layout() -> Vec<Item> {
     l.items
 }
 
-/// `supportsIncognitoLinks`: the C++ app finds the default browser's
-/// private-window switch on Windows and macOS only.
+/// `supportsIncognitoLinks`: the default browser has a private mode we
+/// know how to ask for.
 pub fn supports_incognito_links() -> bool {
-    cfg!(any(windows, target_os = "macos"))
+    crate::incognito::supported()
 }
 
 /// `shortenString`: keeps the start and end of long paths.
