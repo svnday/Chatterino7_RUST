@@ -9,6 +9,7 @@ mod dialogs;
 mod emote_picker;
 mod followed;
 mod go_bottom;
+mod go_to_message;
 mod header;
 mod hotkeys;
 mod login;
