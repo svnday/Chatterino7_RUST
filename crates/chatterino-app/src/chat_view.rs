@@ -1556,7 +1556,16 @@ impl ChatView {
                                 message: layout.text(0, usize::MAX, CopyMode::OnlyTextAndEmotes),
                                 full: layout.text(0, usize::MAX, CopyMode::EverythingButReplies),
                             };
-                            context_menu(ui, target, msg, &copy, reply, &mut actions);
+                            // ChannelView::inferChannel: the message's own
+                            // channel in mentions, AutoMod and multi splits.
+                            let source = Some(msg.channel.trim_start_matches('#'))
+                                .filter(|c| !c.is_empty())
+                                .unwrap_or(&channel.name);
+                            let moderate =
+                                (msg.id.as_ref().is_some_and(|id| !id.text().is_empty())
+                                    && has_mod_rights_in(source))
+                                .then_some(source);
+                            context_menu(ui, target, msg, &copy, reply, moderate, &mut actions);
                         }
                     });
                     if !response.context_menu_opened() {
@@ -1590,6 +1599,7 @@ fn context_menu(
     msg: &Message,
     copy_texts: &CopyTexts,
     reply: Option<Option<&Message>>,
+    moderate: Option<&str>,
     actions: &mut Vec<ChatAction>,
 ) {
     // addImageContextMenuItems
@@ -1636,6 +1646,10 @@ fn context_menu(
     }
     if let Some(root) = reply {
         reply_menu_items(ui, msg, root, actions);
+    }
+    if let Some(channel) = moderate {
+        ui.separator();
+        moderate_menu(ui, msg, channel, actions);
     }
 
     // addTwitchLinkContextMenuItems
@@ -1979,6 +1993,79 @@ fn text_box_has_selection(ctx: &egui::Context) -> bool {
 
 /// The reply entries of `addMessageContextMenuItems`, by
 /// `Message::isReplyable`.
+/// The channels where we're a moderator or the broadcaster
+/// (`Channel::hasModRights`), kept by the app for every view: mentions,
+/// AutoMod and search show messages from other channels.
+static MOD_CHANNELS: std::sync::RwLock<Option<std::collections::HashSet<String>>> =
+    std::sync::RwLock::new(None);
+
+/// Replaces the channels (lowercase logins) with mod rights, if they
+/// changed.
+pub fn set_mod_channels(channels: std::collections::HashSet<String>) {
+    let changed = MOD_CHANNELS
+        .read()
+        .map_or(true, |c| c.as_ref() != Some(&channels));
+    if changed && let Ok(mut c) = MOD_CHANNELS.write() {
+        *c = Some(channels);
+    }
+}
+
+fn has_mod_rights_in(channel: &str) -> bool {
+    MOD_CHANNELS.read().is_ok_and(|c| {
+        c.as_ref()
+            .is_some_and(|c| c.contains(&channel.to_ascii_lowercase()))
+    })
+}
+
+/// The "Moderate" submenu's entries (`addMessageContextMenuItems`): a
+/// label and the command it runs with the message's `{msg.id}`; the
+/// "Pin" submenu's durations and "Unpin" follow.
+const MODERATE_ITEMS: &[(&str, &str)] = &[("Delete message", "/delete {msg.id}")];
+const PIN_ITEMS: &[(&str, &str)] = &[
+    (
+        "Until stream ends",
+        "/pin --id {msg.id} --duration until-end",
+    ),
+    ("1 minute", "/pin --id {msg.id} --duration 60"),
+    ("10 minutes", "/pin --id {msg.id} --duration 600"),
+    ("30 minutes", "/pin --id {msg.id} --duration 1800"),
+];
+const UNPIN_ITEM: (&str, &str) = ("Unpin", "/unpin {msg.id}");
+
+/// "Moderate": delete, pin for a while, unpin, as moderation actions
+/// run in the message's channel.
+fn moderate_menu(ui: &mut egui::Ui, msg: &Message, channel: &str, actions: &mut Vec<ChatAction>) {
+    let run = |command: &str, actions: &mut Vec<ChatAction>| {
+        actions.push(ChatAction::ModerationAction {
+            action: command.to_owned(),
+            channel: channel.to_owned(),
+            login: msg.sender_login().unwrap_or("").to_owned(),
+            message_id: msg.id.as_ref().map(ToString::to_string).unwrap_or_default(),
+            text: msg.text.to_string(),
+        });
+    };
+    ui.menu_button("Moderate", |ui| {
+        for (label, command) in MODERATE_ITEMS {
+            if ui.button(*label).clicked() {
+                run(command, actions);
+                ui.close();
+            }
+        }
+        ui.menu_button("Pin", |ui| {
+            for (label, command) in PIN_ITEMS {
+                if ui.button(*label).clicked() {
+                    run(command, actions);
+                    ui.close();
+                }
+            }
+        });
+        if ui.button(UNPIN_ITEM.0).clicked() {
+            run(UNPIN_ITEM.1, actions);
+            ui.close();
+        }
+    });
+}
+
 fn reply_menu_items(
     ui: &mut egui::Ui,
     msg: &Message,
@@ -3578,6 +3665,51 @@ pub fn theme_color([r, g, b, a]: ThemeRgba) -> Color32 {
 mod tests {
     use super::*;
     use chatterino_twitch::Badge;
+
+    #[test]
+    fn moderate_menu_runs_pin_and_delete_on_the_message() {
+        use chatterino_core::commands::{Command, CommandEnv, MessageVars, exec_custom_command};
+        use chatterino_session::commands::pin::{PinAction, parse_action};
+        let env = CommandEnv {
+            message: Some(MessageVars {
+                id: "abc-123".to_owned(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let run = |action: &str| {
+            exec_custom_command(
+                &[],
+                &Command::new("(modaction)", action),
+                &env,
+                &HashMap::new(),
+            )
+        };
+        assert_eq!(run(MODERATE_ITEMS[0].1), "/delete abc-123");
+        assert_eq!(run(UNPIN_ITEM.1), "/unpin abc-123");
+        let durations: Vec<_> = PIN_ITEMS
+            .iter()
+            .map(|(_, command)| {
+                let text = run(command);
+                let words: Vec<String> = text.split(' ').map(str::to_owned).collect();
+                match parse_action(&words) {
+                    Ok(PinAction::Id { id, duration }) => {
+                        assert_eq!(id, "abc-123");
+                        duration
+                    }
+                    other => panic!("{text}: {other:?}"),
+                }
+            })
+            .collect();
+        assert_eq!(durations, [None, Some(60), Some(600), Some(1800)]);
+    }
+
+    #[test]
+    fn mod_rights_are_looked_up_by_lowercase_login() {
+        set_mod_channels(["forsen".to_owned()].into());
+        assert!(has_mod_rights_in("Forsen"));
+        assert!(!has_mod_rights_in("pajlada"));
+    }
 
     #[test]
     fn finds_twitch_channels_in_links() {
