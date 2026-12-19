@@ -11,8 +11,9 @@
 //! Builds are compared by commit time, so a newer build on either channel
 //! is an update and an older one never is (7TV's "don't treat downgrades as
 //! updates"). Like C++, the app checks on start and when the beta setting
-//! changes; it also checks again every few hours, since people leave it
-//! open for days. An update shows the update button in the tab bar; its
+//! changes; it also checks again while it stays open (see
+//! [`recheck_every`]), since people leave it open for days and beta builds
+//! come out several times a day. An update shows the update button in the tab bar; its
 //! popup downloads the installer (or the portable zip) into `Misc`, hands
 //! it to a small PowerShell script that waits for the app to exit, installs
 //! it and starts the app again.
@@ -31,8 +32,26 @@ const STABLE_INFO_URL: &str =
     "https://github.com/svnday/rusterino/releases/latest/download/update.json";
 const BETA_INFO_URL: &str =
     "https://github.com/svnday/rusterino/releases/download/nightly/update.json";
-/// How often to look again while the app stays open.
-const RECHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// Until this time (2026-12-26 01:30 UTC, a week after 0.1.1), the app
+/// looks again every hour so testers get fixes quickly; after it,
+/// every 6 hours (Julian's call).
+const FAST_RECHECK_UNTIL: i64 = 1_798_248_600;
+
+/// How often to look again while the app stays open. One small JSON file
+/// from GitHub's CDN, so checking often costs nothing.
+fn recheck_every(now_unix: i64) -> Duration {
+    if now_unix < FAST_RECHECK_UNTIL {
+        Duration::from_secs(60 * 60)
+    } else {
+        Duration::from_secs(6 * 60 * 60)
+    }
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
 
 /// `Updates::Status`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -235,16 +254,23 @@ fn set_status(u: &Updater, status: Status) {
 }
 
 /// Called every frame: checks on start, when the beta setting changes and
-/// every few hours.
+/// every [`recheck_every`].
 pub fn tick(beta: bool) {
     let Some(u) = updater() else { return };
-    let due = {
+    let (due, background) = {
         let Ok(s) = u.state.lock() else { return };
         let busy = matches!(s.status, Status::Searching | Status::Downloading) || s.quit;
-        !busy && (s.beta != Some(beta) || s.last_check.is_none_or(|t| t.elapsed() >= RECHECK_EVERY))
+        let changed = s.beta != Some(beta);
+        let stale = s
+            .last_check
+            .is_none_or(|t| t.elapsed() >= recheck_every(now_unix()));
+        (
+            !busy && (changed || stale),
+            !changed && s.last_check.is_some(),
+        )
     };
     if due {
-        check(beta);
+        check_inner(beta, background);
     }
 }
 
@@ -259,6 +285,13 @@ fn info_url(beta: bool) -> String {
 
 /// `Updates::checkForUpdates`.
 pub fn check(beta: bool) {
+    check_inner(beta, false);
+}
+
+/// A `background` check is a timed re-check: if it fails or finds no
+/// update.json (for a few seconds while a new build is being uploaded),
+/// it leaves what the UI shows alone instead of flashing the error icon.
+fn check_inner(beta: bool, background: bool) {
     let Some(u) = updater() else { return };
     if current_build().commit_time <= 0 {
         // A build without git information can't tell what is newer.
@@ -270,7 +303,8 @@ pub fn check(beta: bool) {
     }
     // A recheck while an update is shown keeps the button (and a dismissal)
     // until the answer changes something.
-    if snapshot().status != Status::UpdateAvailable {
+    let previous = snapshot().status;
+    if previous != Status::UpdateAvailable && !background {
         set_status(u, Status::Searching);
     }
     let u = Arc::clone(u);
@@ -315,9 +349,15 @@ pub fn check(beta: bool) {
                     },
                 );
             }
+            Ok(None) if background => {
+                tracing::info!("no release at {url}; keeping {previous:?}");
+            }
             Ok(None) => {
                 tracing::info!("no release at {url}");
                 set_status(&u, Status::NoUpdateAvailable);
+            }
+            Err(err) if background => {
+                tracing::warn!("background update check failed: {err}");
             }
             Err(err) => {
                 tracing::warn!("update check failed: {err}");
@@ -559,6 +599,18 @@ mod tests {
             installer_url: String::new(),
             portable_url: String::new(),
         }
+    }
+
+    #[test]
+    fn rechecks_fast_for_the_first_week() {
+        assert_eq!(
+            recheck_every(FAST_RECHECK_UNTIL - 1),
+            Duration::from_secs(3600)
+        );
+        assert_eq!(
+            recheck_every(FAST_RECHECK_UNTIL),
+            Duration::from_secs(6 * 3600)
+        );
     }
 
     #[test]
