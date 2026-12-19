@@ -42,8 +42,9 @@ button appears at the top right of the window; click it, then **Install**.
 To get beta builds instead of stable releases, tick **Settings > General >
 Beta > Receive beta updates**.
 
-The installed app keeps its settings in `%APPDATA%\Chatterino2-Rust`,
-separate from C++ Chatterino. For maintainers: [making a release](docs/releasing.md).
+The installed app keeps its settings in `%APPDATA%\Rusterino`,
+separate from C++ Chatterino (versions up to 0.1.0 used
+`%APPDATA%\Chatterino2-Rust`; newer versions move it over by themselves). For maintainers: [making a release](docs/releasing.md).
 
 ## Uninstall
 
@@ -55,7 +56,8 @@ separate from C++ Chatterino. For maintainers: [making a release](docs/releasing
 
 Uninstalling keeps your settings, accounts and logs in case you install it
 again. To remove those too, press **Win + R**, type `%APPDATA%`, press Enter,
-and delete the `Chatterino2-Rust` folder.
+and delete the `Rusterino` folder (and `Chatterino2-Rust`, if it is still
+there from an old version).
 
 ## Features
 

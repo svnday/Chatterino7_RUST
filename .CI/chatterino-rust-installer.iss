@@ -1,11 +1,12 @@
 ; Installer for the Rust rebuild of Chatterino, ported from
 ; chatterino-installer.iss. It installs next to (not over) a C++ Chatterino:
-; its own AppId, install folder and app-data folder (Chatterino2-Rust).
+; its own AppId, install folder and app-data folder (Rusterino; builds up to
+; 0.1.0 used Chatterino2-Rust, which the app moves over on its first start).
 ; The executable links the C runtime statically, so no vc_redist is shipped.
 
 #define MyAppName "Rusterino"
 #ifndef MyAppVersion
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "0.1.1"
 #endif
 #define MyAppPublisher "svnday"
 #define MyAppURL "https://github.com/svnday/rusterino"
@@ -76,10 +77,12 @@ Type: files; Name: "{app}\chatterino.exe"
 Type: files; Name: "{autoprograms}\Chatterino Rust.lnk"
 Type: files; Name: "{autodesktop}\Chatterino Rust.lnk"
 ; Delete cache on install
+Type: filesandordirs; Name: "{userappdata}\Rusterino\Cache"
 Type: filesandordirs; Name: "{userappdata}\Chatterino2-Rust\Cache"
-; Delete %appdata%\Chatterino2-Rust on freshinstall
+; Delete %appdata%\Rusterino (and the pre-0.1.1 folder) on freshinstall
+Type: filesandordirs; Name: "{userappdata}\Rusterino"; Tasks: freshinstall
 Type: filesandordirs; Name: "{userappdata}\Chatterino2-Rust"; Tasks: freshinstall
 
 [UninstallDelete]
 ; Delete cache on uninstall
-Type: filesandordirs; Name: "{userappdata}\Chatterino2-Rust\Cache"
+Type: filesandordirs; Name: "{userappdata}\Rusterino\Cache"
