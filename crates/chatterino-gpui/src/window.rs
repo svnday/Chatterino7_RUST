@@ -14,6 +14,7 @@ mod reply_thread;
 mod search;
 mod selection;
 mod settings;
+mod tab_history;
 mod typing;
 mod user_card;
 
@@ -174,6 +175,7 @@ pub struct ChatWindow {
     /// The main window and the popup windows open next to it.
     windows: popups::Windows,
     focus_prompt: bool,
+    tab_visits: tab_history::TabVisits,
     /// The built-in and custom commands a typed line is looked up in.
     commands: Commands,
     /// The channel the running command was typed in: where a command that
@@ -255,6 +257,7 @@ impl ChatWindow {
             focus_split: None,
             windows: popups::Windows::default(),
             focus_prompt: false,
+            tab_visits: Default::default(),
             commands: commands::load(),
             command_channel: String::new(),
             copied: None,
@@ -383,6 +386,7 @@ impl ChatWindow {
     /// Brings the splits of every window's selected tab up to date with
     /// their channels.
     fn sync_views(&mut self, cx: &mut Context<Self>) {
+        self.record_tab_visit();
         let shown = self.session.layout.windows.iter().filter_map(|window| {
             let tabs = &window.tabs;
             tabs.iter().find(|t| t.selected).or(tabs.first())
