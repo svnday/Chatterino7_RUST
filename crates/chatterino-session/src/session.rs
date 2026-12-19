@@ -163,6 +163,7 @@ impl Session {
         update_helix(&helix, account.as_ref());
         let mut emotes = EmoteLoader::new(runtime.clone(), http.clone(), repaint.clone());
         emotes.set_auth(account.as_ref().and_then(helix_auth));
+        emotes.init_providers(crate::emotes::EmoteProviders::from_settings(&settings));
         emotes.load_globals();
 
         let mut services = TwitchServices::new(
@@ -407,6 +408,10 @@ impl Session {
         };
         self.state.moderation = moderation_options(s);
         self.state.similarity = similarity_options(s);
+        self.emotes.set_providers(
+            crate::emotes::EmoteProviders::from_settings(s),
+            &mut self.state,
+        );
         // `Logging` and `LoggingChannel` listen to the `/logging` settings.
         let generation = s.generation();
         if self.applied_logging_generation != Some(generation) {

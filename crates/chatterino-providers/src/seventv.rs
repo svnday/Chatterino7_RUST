@@ -23,6 +23,14 @@ pub fn set_allow_avif(allow: bool) {
     ALLOW_AVIF.store(allow, Ordering::Relaxed);
 }
 
+static SHOW_UNLISTED: AtomicBool = AtomicBool::new(false);
+
+/// `showUnlistedSevenTVEmotes`: keep unlisted emotes in sets parsed from
+/// now on (`checkEmoteVisibility`). Loaded sets need a reload to change.
+pub fn set_show_unlisted(show: bool) {
+    SHOW_UNLISTED.store(show, Ordering::Relaxed);
+}
+
 /// `SeventvEmoteSetFlag::Personal`.
 const EMOTE_SET_FLAG_PERSONAL: i64 = 1 << 2;
 
@@ -255,8 +263,10 @@ fn tooltip(name: &str, base_name: Option<&str>, author: &str, kind: SetKind) -> 
 /// hidden or has no images.
 fn make_emote(active: ActiveEmote, kind: SetKind) -> Option<Emote> {
     let data = active.data?;
-    // checkEmoteVisibility; showUnlistedSevenTVEmotes defaults to off.
-    if !data.listed || data.flags & EMOTE_FLAG_TWITCH_DISALLOWED != 0 {
+    // checkEmoteVisibility.
+    if (!data.listed && !SHOW_UNLISTED.load(Ordering::Relaxed))
+        || data.flags & EMOTE_FLAG_TWITCH_DISALLOWED != 0
+    {
         return None;
     }
     // Personal sets may only use emotes 7TV allows there.
