@@ -130,6 +130,12 @@ impl SearchPopups {
         }
     }
 
+    pub fn set_timestamp_options(&mut self, options: &crate::chat_view::TimestampOptions) {
+        for p in &mut self.popups {
+            p.view.set_timestamp_options(options);
+        }
+    }
+
     pub fn set_header_options(&mut self, options: crate::chat_view::HeaderOptions) {
         for p in &mut self.popups {
             p.view.set_header_options(options);
@@ -144,6 +150,18 @@ impl SearchPopups {
     pub fn set_hidden_messages(&mut self, hidden: crate::chat_view::HiddenMessages) {
         for p in &mut self.popups {
             p.view.set_hidden_messages(hidden);
+        }
+    }
+
+    pub fn set_element_options(&mut self, options: crate::chat_view::ElementOptions) {
+        for p in &mut self.popups {
+            p.view.set_element_options(options);
+        }
+    }
+
+    pub fn set_paint_options(&mut self, options: crate::chat_view::PaintOptions) {
+        for p in &mut self.popups {
+            p.view.paint = options;
         }
     }
 

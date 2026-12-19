@@ -2,15 +2,12 @@
 //! the entries from `chatterino_core::split_menu` and running what was
 //! picked, plus the "How to..." example windows.
 
-use chatterino_core::Channel;
 use chatterino_core::layout::{Split, SplitId};
-use chatterino_core::split_menu::{self, MenuAction, MenuContext, MenuEntry};
-use chatterino_settings::hotkeys::{Category, Hotkeys};
-use chatterino_settings::keys;
+use chatterino_core::split_menu::{MenuAction, MenuEntry};
+use chatterino_session::split_menu::SplitCommand;
 use eframe::egui;
 
 use super::{ChatterinoApp, split_channel_name};
-use crate::settings_dialog::notifications::TWITCH_CHANNELS;
 
 /// An open "How to..." window (`showTutorialVideo`). The GIF plays like
 /// a `QMovie`: one frame decoded at a time, since all of them at once
@@ -90,31 +87,6 @@ impl Tutorial {
     }
 }
 
-/// The shortcut text of a menu action (`getDisplaySequence`).
-fn shortcut(hotkeys: &Hotkeys, action: MenuAction) -> String {
-    let Some(hotkey) = split_menu::hotkey_for(action) else {
-        return String::new();
-    };
-    let category = if hotkey.window {
-        Category::Window
-    } else {
-        Category::Split
-    };
-    let (name, arguments) = (hotkey.action, hotkey.arguments);
-    if arguments.is_empty() {
-        return hotkeys.display_sequence(category, name, None).to_string();
-    }
-    arguments
-        .iter()
-        .map(|args| {
-            hotkeys
-                .display_sequence(category, name, Some(args))
-                .to_string()
-        })
-        .find(|s| !s.is_empty())
-        .unwrap_or_default()
-}
-
 /// Draws menu entries; returns the action picked.
 pub fn menu_ui(ui: &mut egui::Ui, entries: &[MenuEntry]) -> Option<MenuAction> {
     let mut picked = None;
@@ -170,47 +142,7 @@ pub fn menu_ui(ui: &mut egui::Ui, entries: &[MenuEntry]) -> Option<MenuAction> {
 impl ChatterinoApp {
     /// The entries of a split's main menu, built when it opens.
     pub(super) fn split_menu_entries(&self, split: &Split) -> Vec<MenuEntry> {
-        let selected = split_channel_name(split);
-        let twitch_name = match split.kind.as_str() {
-            "twitch" | "multi" => selected.clone(),
-            _ => None,
-        };
-        let channel = twitch_name
-            .as_deref()
-            .and_then(|c| self.session.state.channel(c));
-        let (children, active): (&[String], usize) = match &split.multi {
-            Some(m) if split.kind == "multi" => (&m.children, m.active),
-            _ => (&[], 0),
-        };
-        let ctx = MenuContext {
-            kind: &split.kind,
-            is_twitch: twitch_name.is_some(),
-            has_mod_rights: channel.is_some_and(|c| self.has_mod_rights(c)),
-            live: channel.is_some_and(|c| c.live.status.live),
-            has_custom_player: !self
-                .session
-                .settings
-                .get(&keys::CUSTOM_URI_SCHEME)
-                .is_empty(),
-            notified: twitch_name.as_deref().is_some_and(|name| {
-                split_menu::is_notified(
-                    &self
-                        .session
-                        .settings
-                        .get_serde::<Vec<String>>(TWITCH_CHANNELS),
-                    name,
-                )
-            }),
-            muted: twitch_name.as_deref().is_some_and(|name| {
-                super::is_muted_channel(&self.session.settings.get(&keys::MUTED_CHANNELS), name)
-            }),
-            mention_tab_highlights: self.session.settings.get(&keys::HIGHLIGHT_MENTIONS),
-            logged_in: self.session.account.is_some(),
-            can_reload_emotes: true,
-            multi_children: children,
-            multi_active: active,
-        };
-        split_menu::main_menu(&ctx, &|a| shortcut(&self.hotkeys, a))
+        self.session.split_menu_entries(split, &self.hotkeys)
     }
 
     /// Runs what was picked in a split's main menu.
@@ -218,129 +150,55 @@ impl ChatterinoApp {
         let Some(split) = self.find_split(id).cloned() else {
             return;
         };
-        let selected = split_channel_name(&split);
-        let twitch_name = match split.kind.as_str() {
-            "twitch" | "multi" => selected.clone(),
-            _ => None,
-        };
-        match action {
-            MenuAction::ChangeChannel => self.open_channel_dialog(id, "Change channel", false),
-            MenuAction::Close => self.close_split(id),
-            MenuAction::Popup => self.popup_split(id),
-            MenuAction::PopupOverlay => self.show_overlay(id),
-            MenuAction::Search => self.show_search(Some(id)),
-            MenuAction::SetFilters => {
+        if let Some(command) = self.session.split_menu_action(&split, action) {
+            self.split_command(&split, command);
+        }
+    }
+
+    /// What the session hands back from a menu entry or split hotkey.
+    fn split_command(&mut self, split: &Split, command: SplitCommand) {
+        let id = split.id;
+        match command {
+            SplitCommand::ChangeChannel => self.open_channel_dialog(id, "Change channel", false),
+            SplitCommand::Close => self.close_split(id),
+            SplitCommand::Popup => self.popup_split(id),
+            SplitCommand::PopupOverlay => self.show_overlay(id),
+            SplitCommand::ToggleOverlayInertia(arg) => {
+                self.toggle_overlay_inertia(id, arg.as_deref());
+            }
+            SplitCommand::Search => self.show_search(Some(id)),
+            SplitCommand::SetFilters => {
                 self.select_filters = Some((id, split.filters.clone()));
                 self.dialogs_window = self.window().uid.0;
             }
-            MenuAction::SetContext(index) => {
+            SplitCommand::SetContext(index) => {
                 self.change_multichannel_context(id, Some(&index.to_string()));
             }
-            MenuAction::OpenInBrowser => {
-                if let Some(name) = &twitch_name {
-                    open_url(&split_menu::channel_url(name));
-                }
-            }
-            MenuAction::OpenPlayerInBrowser => {
-                if let Some(name) = &twitch_name {
-                    open_url(&split_menu::player_url(name));
-                }
-            }
-            // `Split::openInStreamlink`.
-            MenuAction::OpenInStreamlink => {
-                if let Some(name) = &twitch_name {
-                    crate::streamlink::request(name);
-                }
-            }
-            MenuAction::OpenInCustomPlayer => {
-                let scheme = self.session.settings.get(&keys::CUSTOM_URI_SCHEME);
-                if let Some(url) = twitch_name
-                    .as_deref()
-                    .and_then(|name| split_menu::custom_player_url(&scheme, name))
-                {
-                    open_url(&url);
-                }
-            }
-            MenuAction::OpenModView => {
-                if let Some(name) = &twitch_name {
-                    open_url(&split_menu::mod_view_url(name));
-                }
-            }
-            // `twitchChannel->createClip({}, {})`: what a bare /clip does.
-            MenuAction::CreateClip => {
-                if let Some(name) = &twitch_name {
-                    self.run_command(id, name, "/clip");
-                }
-            }
-            MenuAction::ToggleModerationMode => {
-                self.set_moderation_mode(id, !split.moderation_mode);
-            }
-            MenuAction::OpenWhispersInBrowser => {
-                if let Some(account) = &self.session.account {
-                    open_url(&split_menu::whispers_url(&account.login));
-                }
-            }
-            MenuAction::Subscribe => {
-                if let Some(name) = &twitch_name {
-                    open_url(&split_menu::subscription_url(name));
-                }
-            }
-            MenuAction::FollowedChannels => self.followed_channels.open(),
-            MenuAction::Reconnect => self.reconnect(),
-            // SplitHeader::reloadChannelEmotes
-            MenuAction::ReloadChannelEmotes => {
-                if let Some(name) = &twitch_name {
-                    self.session
-                        .emotes
-                        .reload_channel_emotes(name, std::time::Instant::now());
-                }
-            }
-            MenuAction::ExplainMoving => {
+            SplitCommand::Run { channel, line } => self.run_command(id, &channel, &line),
+            SplitCommand::SetModerationMode(on) => self.set_moderation_mode(id, on),
+            SplitCommand::FollowedChannels => self.followed_channels.open(),
+            SplitCommand::ExplainMoving => {
                 self.tutorial = Some(Tutorial::new(
                     "Moving",
                     "Hold <Ctrl+Alt> to move splits.\n\nExample:",
                     include_bytes!("../../../../resources/examples/moving.gif"),
                 ));
             }
-            MenuAction::ExplainSplitting => {
+            SplitCommand::ExplainSplitting => {
                 self.tutorial = Some(Tutorial::new(
                     "Splitting",
                     "Hold <Ctrl+Alt> to add new splits.\n\nExample:",
                     include_bytes!("../../../../resources/examples/splitting.gif"),
                 ));
             }
-            MenuAction::ToggleMentionTabHighlights => {
-                let on = self.session.settings.get(&keys::HIGHLIGHT_MENTIONS);
-                self.session.settings.set(&keys::HIGHLIGHT_MENTIONS, !on);
-                self.session.settings.save();
-            }
-            MenuAction::ChatterList => self.open_chatter_list(id),
-            MenuAction::ToggleNotify => {
-                if let Some(name) = &twitch_name {
-                    let mut list = self
-                        .session
-                        .settings
-                        .get_serde::<Vec<String>>(TWITCH_CHANNELS);
-                    split_menu::toggle_notification(&mut list, name);
-                    self.session.settings.set_serde(TWITCH_CHANNELS, &list);
-                    self.session.settings.save();
-                }
-            }
-            MenuAction::ToggleMuted => {
-                if let Some(name) = &twitch_name {
-                    let mut muted = self.session.settings.get(&keys::MUTED_CHANNELS);
-                    super::toggle_muted_channel(&mut muted, &Channel::new(name).name);
-                    self.session.settings.set(&keys::MUTED_CHANNELS, muted);
-                    self.session.settings.save();
-                }
-            }
-            MenuAction::ClearMessages => {
+            SplitCommand::ChatterList => self.open_chatter_list(id),
+            SplitCommand::ClearMessages => {
                 let merged = (split.kind == "multi")
                     .then(|| self.multi.get(&id))
                     .flatten()
                     .map(|m| &m.channel);
                 let shown = merged.or_else(|| {
-                    selected
+                    split_channel_name(split)
                         .as_deref()
                         .and_then(|n| self.session.state.channel(n))
                 });
@@ -371,82 +229,14 @@ impl ChatterinoApp {
         (focused_widget.is_none() || focused_widget == input).then_some(id)
     }
 
-    /// A split hotkey (`Split::addShortcuts`) for the focused split. The
-    /// notification and mute hotkeys take `on`, `off` or `toggle`.
+    /// A split hotkey (`Split::addShortcuts`) for the focused split.
     pub(super) fn split_hotkey(&mut self, id: SplitId, name: &str, args: &[String]) {
-        let Some(split) = self.find_split(id) else {
+        let Some(split) = self.find_split(id).cloned() else {
             return;
         };
-        let is_whispers = split.kind == "whispers";
-        let moderation_mode = split.moderation_mode;
-        let twitch_name = match split.kind.as_str() {
-            "twitch" | "multi" => split_channel_name(split),
-            _ => None,
-        };
-        let mode = split_menu::Toggle::from_arg(args.first().map(String::as_str));
-        let action = match name {
-            "delete" => MenuAction::Close,
-            "changeChannel" => MenuAction::ChangeChannel,
-            "reconnect" => MenuAction::Reconnect,
-            "pickFilters" => MenuAction::SetFilters,
-            "openInBrowser" if is_whispers => MenuAction::OpenWhispersInBrowser,
-            "openInBrowser" => MenuAction::OpenInBrowser,
-            "openInCustomPlayer" => MenuAction::OpenInCustomPlayer,
-            "openPlayerInBrowser" => MenuAction::OpenPlayerInBrowser,
-            "openInStreamlink" => MenuAction::OpenInStreamlink,
-            "openViewerList" => MenuAction::ChatterList,
-            "popupOverlay" => MenuAction::PopupOverlay,
-            "toggleOverlayInertia" => {
-                self.toggle_overlay_inertia(id, args.first().map(String::as_str));
-                return;
-            }
-            "clearMessages" => MenuAction::ClearMessages,
-            "openModView" => MenuAction::OpenModView,
-            "createClip" => {
-                // "Cannot create clips in a non-Twitch channel."
-                if twitch_name.is_none() {
-                    return;
-                }
-                MenuAction::CreateClip
-            }
-            "setModerationMode" => {
-                // "Cannot set moderation mode in a non-Twitch channel."
-                if twitch_name.is_none() {
-                    return;
-                }
-                let on = match mode {
-                    split_menu::Toggle::On => true,
-                    split_menu::Toggle::Off => false,
-                    split_menu::Toggle::Toggle => !moderation_mode,
-                };
-                self.set_moderation_mode(id, on);
-                return;
-            }
-            "openSubscriptionPage" => MenuAction::Subscribe,
-            "setChannelNotification" => {
-                if let Some(name) = twitch_name {
-                    let mut list = self
-                        .session
-                        .settings
-                        .get_serde::<Vec<String>>(TWITCH_CHANNELS);
-                    split_menu::set_notification(&mut list, &name, mode);
-                    self.session.settings.set_serde(TWITCH_CHANNELS, &list);
-                    self.session.settings.save();
-                }
-                return;
-            }
-            "setHighlightSounds" => {
-                if let Some(name) = twitch_name {
-                    let mut muted = self.session.settings.get(&keys::MUTED_CHANNELS);
-                    split_menu::set_muted(&mut muted, &name, mode);
-                    self.session.settings.set(&keys::MUTED_CHANNELS, muted);
-                    self.session.settings.save();
-                }
-                return;
-            }
-            _ => return,
-        };
-        self.split_menu_action(id, action);
+        if let Some(command) = self.session.split_hotkey(&split, name, args) {
+            self.split_command(&split, command);
+        }
     }
 
     /// `Split::setModerationMode`: buttons appear in front of messages
@@ -455,12 +245,6 @@ impl ChatterinoApp {
         if let Some(split) = self.split_mut(id) {
             split.moderation_mode = on;
         }
-    }
-
-    /// `TwitchChannel::reconnect` → `TwitchIrcServer::connect`: a fresh
-    /// connection that joins every channel again.
-    fn reconnect(&mut self) {
-        self.session.reconnect();
     }
 
     /// The open "How to..." window.
@@ -487,11 +271,5 @@ impl ChatterinoApp {
         if !open {
             self.tutorial = None;
         }
-    }
-}
-
-fn open_url(url: &str) {
-    if let Err(err) = webbrowser::open(url) {
-        tracing::warn!("could not open {url}: {err}");
     }
 }

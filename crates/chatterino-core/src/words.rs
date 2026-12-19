@@ -186,6 +186,26 @@ pub enum WordAction {
     CopyToClipboard(String),
     /// `Link::Url` on plain text: drawn as a link; opens the URL.
     Url(String),
+    /// `Link::JumpToMessage`: drawn as regular text; scrolls to the
+    /// message with this id.
+    JumpToMessage(String),
+}
+
+/// `TextElement(text)->setLink({Link::JumpToMessage, id})`: one word per
+/// word of `text` (so it wraps), each scrolling to the message `id`.
+pub fn jump_to_message_words(text: &str, id: &str) -> Vec<Word> {
+    text.split(' ')
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            Word::Button(Box::new(Button {
+                text: w.to_owned(),
+                // Renderers draw it in the regular text color; gray
+                // for any that draw a button's own color.
+                color: crate::color::DEFAULT_NAME_COLOR,
+                action: WordAction::JumpToMessage(id.to_owned()),
+            }))
+        })
+        .collect()
 }
 
 /// FrankerFaceZ, BetterTTV and 7TV emotes of one scope (a channel, or

@@ -29,7 +29,6 @@ pub(super) struct QuickSwitcher {
 impl ChatWindow {
     /// Opens the quick switcher, or gives it the keys if it is open.
     // Reached from the hotkeys.
-    #[allow(dead_code)]
     pub fn open_quick_switcher(&mut self, cx: &mut Context<Self>) {
         if let Some(switcher) = &mut self.dialogs.switcher {
             switcher.focus = true;
@@ -101,15 +100,7 @@ impl ChatWindow {
     /// The rows for `text`.
     fn switcher_items(&self, text: &str) -> Vec<Item> {
         let tabs = self.switcher_tabs();
-        // There's no tab visit history here yet: with no text, the other
-        // tabs in their order.
-        let selected = self.selected_tab();
-        let history: Vec<u64> = tabs
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != selected)
-            .map(|(_, tab)| tab.uid)
-            .collect();
+        let history = self.visited_tabs();
         suggestions(&tabs, &history, text)
     }
 

@@ -121,11 +121,13 @@ impl ChatWindow {
         let contents = self.window_contents(window, cx);
         self.windows.current = self.windows.selected;
         let id = uid.0;
+        let follow = self.follow_mouse(id, cx);
         div()
             .size_full()
             .capture_any_mouse_down(cx.listener(move |this, _, _, _| this.select_window(id)))
             .capture_key_down(cx.listener(move |this, _, _, _| this.select_window(id)))
             .child(contents)
+            .children(follow)
     }
 
     /// A window became the active one (`Window::event` on
@@ -142,8 +144,20 @@ impl ChatWindow {
         cx.notify();
     }
 
+    /// Runs `f` with `uid` as the current window (the window a menu or
+    /// question belongs to, or the one under the mouse); nothing when
+    /// that window is gone.
+    pub(super) fn with_window<R>(&mut self, uid: u64, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        self.session.layout.index_of(WindowUid(uid))?;
+        self.windows.current = Some(uid);
+        let out = f(self);
+        // Outside drawing the current window is the selected one.
+        self.windows.current = self.windows.selected;
+        Some(out)
+    }
+
     /// The user clicked or typed in this window.
-    fn select_window(&mut self, uid: u64) {
+    pub(super) fn select_window(&mut self, uid: u64) {
         self.windows.selected = Some(uid);
         self.windows.current = Some(uid);
     }
@@ -166,7 +180,6 @@ impl ChatWindow {
 
     /// `SplitContainer::popup`: a copy of the current window's tab at
     /// `index` in a new popup window.
-    #[expect(dead_code, reason = "for the tab menu and the `popup window` hotkey")]
     pub(super) fn popup_tab_window(&mut self, index: usize) {
         if let Some(tab) = self.window().tabs.get(index).cloned() {
             let window = popup_window::from_tab(&tab, &mut self.session.ids);
@@ -278,6 +291,8 @@ impl ChatWindow {
             self.prompt = None;
             self.windows.prompt = None;
         }
+        // Its menu and question go with it.
+        self.forget_window_overlays(uid.0);
         self.layout_changed(cx);
     }
 

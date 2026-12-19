@@ -168,6 +168,12 @@ pub struct MessageIndex {
     /// again from every message.
     stale: bool,
     by_position: bool,
+    /// Added to [`Self::ordinal`] so that rebuilding keeps every message's
+    /// parity (alternate backgrounds don't flip).
+    parity: u64,
+    /// The newest entry's key and parity before [`Self::forget_heights`],
+    /// for the next rebuild.
+    parity_anchor: Option<(u64, u64)>,
 }
 
 /// Which messages to show: a test and a generation that changes whenever
@@ -181,6 +187,18 @@ impl MessageIndex {
 
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// Entry `i`'s number counted since the index was last built, which
+    /// stays the same while older entries leave the front.
+    pub fn ordinal(&self, i: usize) -> u64 {
+        self.head + i as u64 + self.parity
+    }
+
+    /// The newest entry's key and the parity of its ordinal.
+    fn newest_parity(&self) -> Option<(u64, u64)> {
+        let i = self.entries.len().checked_sub(1)?;
+        Some((self.entries[i].seq, self.ordinal(i) % 2))
     }
 
     /// The height of all shown messages together.
@@ -283,6 +301,7 @@ impl MessageIndex {
     /// Drops every known height, so the next sync estimates them again:
     /// for when messages laid out as nothing (hidden) may show again.
     pub fn forget_heights(&mut self) {
+        self.parity_anchor = self.newest_parity().or(self.parity_anchor);
         self.entries.clear();
         self.blocks.clear();
         self.head = 0;
@@ -411,6 +430,13 @@ impl MessageIndex {
                 && old.cold_first <= log.cold_first
                 && old.cold_end <= log.cold_end
         });
+        // Like C++ layouts, which keep their `AlternateBackground` flag
+        // until the filter changes or the channel is refilled.
+        let anchor = self
+            .parity_anchor
+            .take()
+            .or_else(|| self.newest_parity())
+            .filter(|_| same_view);
         let entries = std::mem::take(&mut self.entries);
         let kept_cold = if old.is_some() { self.cold } else { 0 };
         // Keep the heights of the other messages that are still shown.
@@ -466,6 +492,12 @@ impl MessageIndex {
         self.seen_len = channel.messages.len();
         self.filter = filter.map(|(_, g)| g);
         self.stale = false;
+        self.parity = 0;
+        if let Some((seq, parity)) = anchor
+            && let Some(j) = self.find(seq)
+        {
+            self.parity = (parity + 2 - self.ordinal(j) % 2) % 2;
+        }
     }
 
     fn block_of(&self, i: usize) -> usize {
@@ -780,6 +812,35 @@ mod tests {
         assert_eq!(idx.message(&c, 0).unwrap().text, "more 220".into());
         assert_eq!(idx.top(299), 2990.0);
         assert_eq!(idx.at(2995.0).unwrap().0, 299);
+    }
+
+    /// Alternate backgrounds go by ordinal parity, which old messages
+    /// leaving and rebuilds (history, hidden messages) don't flip.
+    #[test]
+    fn ordinal_parity_survives_rebuilds() {
+        let mut c = channel(5, 5);
+        let mut idx = index(&c, 10.0);
+        c.push(Message::system("more"));
+        idx.sync(&c, None, &mut |_| 10.0);
+        let parities = |idx: &MessageIndex, c: &Channel| -> Vec<(u64, u64)> {
+            (0..idx.len())
+                .filter_map(|i| Some((idx.message(c, i)?.seq, idx.ordinal(i) % 2)))
+                .collect()
+        };
+        let before = parities(&idx, &c);
+        c.add_messages_at_start(vec![Message::system("old")]);
+        idx.sync(&c, None, &mut |_| 10.0);
+        let after = parities(&idx, &c);
+        for p in &before {
+            assert!(
+                after.contains(p) || !after.iter().any(|a| a.0 == p.0),
+                "{before:?} {after:?}"
+            );
+        }
+        assert_eq!(after.last(), before.last());
+        idx.forget_heights();
+        idx.sync(&c, None, &mut |_| 10.0);
+        assert_eq!(parities(&idx, &c).last(), before.last());
     }
 
     #[test]

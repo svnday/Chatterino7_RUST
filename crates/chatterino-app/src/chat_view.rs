@@ -39,6 +39,7 @@ use chatterino_core::{
 use chatterino_providers::badges::{BadgeSource, ExternalBadge};
 use chatterino_providers::{Emote, ImageSet};
 use chatterino_settings::enums::{KeyboardModifier, UsernameRightClickBehavior};
+use chatterino_settings::{Settings, keys};
 use eframe::egui::{self, Color32, FontId, Galley, Pos2, Rect, Sense, Vec2, pos2, vec2};
 
 use crate::emotes::Badges;
@@ -47,9 +48,6 @@ use crate::images::{self, Animation, ImageStore};
 use crate::link_info;
 use crate::selection::{self, CopyMode, Part, Sel, Selection, SelectionItem, add_selection_text};
 
-/// The `timestampFormat` setting's default, Qt `h:mm`: 24-hour, no leading
-/// zero on the hour.
-const TIMESTAMP_FORMAT: &str = "%-H:%M";
 const MARGIN_X: f32 = 8.0;
 const MARGIN_Y: f32 = 4.0;
 const COMPACT_EMOTES_OFFSET: f32 = 4.0;
@@ -123,6 +121,8 @@ pub enum ElementLink {
     UserAction(String),
     /// `Link::JumpToOrCreateChannel` (Technorino's `#channel` links).
     JumpToChannel(String),
+    /// `Link::JumpToMessage` with the message id.
+    JumpToMessage(String),
 }
 
 /// An emote's or badge's images for "Open" and "Copy" in the context menu
@@ -175,6 +175,20 @@ pub enum ChatAction {
         id: String,
         channel: String,
     },
+    /// "Execute command" (`addCommandExecutionContextMenuItems`): run the
+    /// custom command `name` on a message in `channel`, with `words` as its
+    /// input (the command, then the selection or the message text).
+    ExecuteCommand {
+        name: String,
+        channel: String,
+        words: Vec<String>,
+        login: String,
+        message_id: String,
+        text: String,
+        element_text: String,
+        /// Shown in a split (not a popup): `{input.text}` is its input.
+        in_split: bool,
+    },
     /// Start replying to a message (`ChannelView::setInputReply`), by id;
     /// it may be a thread root that is only kept by its thread.
     Reply { message_id: String },
@@ -183,6 +197,9 @@ pub enum ChatAction {
     /// `Link::JumpToOrCreateChannel`: select the split showing the
     /// channel, or open it in a new tab.
     JumpToChannel(String),
+    /// "Go to message" (`WindowManager::scrollToMessage`, or the view's
+    /// own split): scroll a split showing the message's channel to it.
+    GoToMessage { channel: String, message_id: String },
     /// A moderation button was clicked (`Link::UserAction`): run its
     /// command with the message's `{user.name}`, `{msg.id}` and
     /// `{msg.text}`.
@@ -277,6 +294,126 @@ impl HeaderOptions {
     }
 }
 
+/// How message timestamps show (`showTimestamps`, `timestampFormat` and
+/// `hideMessageTimestampsWhenLive`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimestampOptions {
+    pub show: bool,
+    /// A Qt time format (`QLocale::toString`), like `h:mm`.
+    pub format: String,
+    pub hide_when_live: bool,
+}
+
+impl Default for TimestampOptions {
+    fn default() -> Self {
+        Self {
+            show: true,
+            format: "h:mm".to_owned(),
+            hide_when_live: false,
+        }
+    }
+}
+
+impl TimestampOptions {
+    pub fn from_settings(settings: &Settings) -> Self {
+        Self {
+            show: settings.get(&keys::SHOW_TIMESTAMPS),
+            format: settings.get(&keys::TIMESTAMP_FORMAT),
+            hide_when_live: settings.get(&keys::HIDE_MESSAGE_TIMESTAMPS_WHEN_LIVE),
+        }
+    }
+
+    /// Whether a channel's messages show timestamps:
+    /// `MessageElementFlag::Timestamp` is only set with `showTimestamps`
+    /// (`WindowManager::updateWordTypeMask`), and `ChannelView::getFlags`
+    /// unsets it in a live channel with `hideMessageTimestampsWhenLive`.
+    pub fn shown_in(&self, channel_live: bool) -> bool {
+        self.show && !(self.hide_when_live && channel_live)
+    }
+}
+
+/// `TimestampElement::formatTime`.
+fn format_timestamp(time: chrono::DateTime<chrono::Local>, format: &str) -> String {
+    chatterino_core::logging::format_qt_time(time, format)
+}
+
+/// Settings that change how a view is drawn and scrolled, without laying
+/// anything out again.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PaintOptions {
+    /// Every other message gets `messages.backgrounds.alternate`
+    /// (`MessageLayoutFlag::AlternateBackground`).
+    pub alternate: bool,
+    /// A 1 px `splits.messageSeperator` line above each message.
+    pub separate: bool,
+    /// `hideScrollbarThumb`.
+    pub hide_scrollbar: bool,
+    /// `mouseScrollMultiplier`.
+    pub scroll_multiplier: f32,
+}
+
+impl Default for PaintOptions {
+    fn default() -> Self {
+        Self {
+            alternate: false,
+            separate: false,
+            hide_scrollbar: false,
+            scroll_multiplier: 1.0,
+        }
+    }
+}
+
+impl PaintOptions {
+    pub fn from_settings(settings: &Settings) -> Self {
+        Self {
+            alternate: settings.get(&keys::ALTERNATE_MESSAGES),
+            separate: settings.get(&keys::SEPARATE_MESSAGES),
+            hide_scrollbar: settings.get(&keys::HIDE_SCROLLBAR_THUMB),
+            scroll_multiplier: settings.get(&keys::MOUSE_SCROLL_MULTIPLIER),
+        }
+    }
+}
+
+/// Settings that change how emotes and links are laid out
+/// (`emoteScale`, `enableEmoteImages`, `lowercaseDomains`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ElementOptions {
+    pub emote_scale: f32,
+    /// `MessageElementFlag::EmoteImages`: without it emotes are their names.
+    pub emote_images: bool,
+    /// `MessageElementFlag::LowercaseLinks`.
+    pub lowercase_links: bool,
+    /// `enableZeroWidthEmotes`: zero-width emotes stack on the emote
+    /// before them.
+    pub zero_width: bool,
+    /// `removeSpacesBetweenEmotes`.
+    pub remove_emote_spaces: bool,
+}
+
+impl Default for ElementOptions {
+    fn default() -> Self {
+        Self {
+            emote_scale: 1.0,
+            emote_images: true,
+            lowercase_links: true,
+            zero_width: true,
+            remove_emote_spaces: false,
+        }
+    }
+}
+
+impl ElementOptions {
+    pub fn from_settings(settings: &Settings) -> Self {
+        Self {
+            emote_scale: settings.get(&keys::EMOTE_SCALE),
+            emote_images: settings.get(&keys::ENABLE_EMOTE_IMAGES),
+            lowercase_links: settings.get(&keys::LOWERCASE_DOMAINS),
+            zero_width: settings.get(&keys::ENABLE_ZERO_WIDTH_EMOTES),
+            remove_emote_spaces: settings.get(&keys::REMOVE_SPACES_BETWEEN_EMOTES),
+        }
+    }
+}
+
 pub use chatterino_session::BadgeOptions;
 
 /// The element a context menu was opened on.
@@ -289,6 +426,8 @@ struct MenuTarget {
     shift: bool,
     /// "Copy selection"'s text, taken when the menu opened.
     selection: Option<String>,
+    /// The clicked element's text (`{element.copytext}` for commands).
+    element_text: String,
 }
 
 /// A split's shown messages and scroll anchor.
@@ -314,6 +453,26 @@ struct SplitView {
     /// Where this view's scroll position should be next frame; a
     /// different one means the user scrolled.
     expected_start: Option<f32>,
+    /// "Go to message" (`scrollToMessageLayout`): the message to scroll
+    /// to the top of the view, and frames left to try.
+    jump: Option<(String, u8)>,
+    /// The message flashing after "Go to message" (`highlightedMessage_`)
+    /// and when the flash began, set once it's drawn.
+    flash: Option<(String, Option<f64>)>,
+}
+
+/// `highlightAnimation_`'s duration in seconds.
+const FLASH_SECS: f64 = 1.5;
+
+/// `highlightEasingFunction`: progress from the start color (0) to the
+/// end color (1): from the end color to the start in the first tenth,
+/// then slowly back.
+fn flash_easing(progress: f64) -> f64 {
+    if progress <= 0.1 {
+        1.0 - (10.0 * progress).powi(3)
+    } else {
+        1.0 + ((20.0 / 9.0) * (0.5 * progress - 0.5)).powi(3)
+    }
 }
 
 /// Measures with the chat font for height estimates: an average character
@@ -522,10 +681,18 @@ struct Colors {
     /// Drawn over disabled (timed out) messages (`MessageLayout::paint`).
     disabled: Color32,
     background: Color32,
+    /// `messages.backgrounds.alternate`.
+    alternate: Color32,
+    /// `splits.messageSeperator`.
+    separator: Color32,
     /// `messages.selection`, drawn over selected text.
     selection: Color32,
     /// `theme.accent`, the outline of the reply target.
     accent: Color32,
+    /// `messages.highlightAnimationStart`/`End`: the "Go to message"
+    /// flash.
+    flash_start: ThemeRgba,
+    flash_end: ThemeRgba,
 }
 
 impl Colors {
@@ -538,9 +705,27 @@ impl Colors {
             link: rgba(m.text_colors.link),
             disabled: rgba(m.disabled),
             background: rgba(m.backgrounds.regular),
+            alternate: rgba(m.backgrounds.alternate),
+            separator: rgba(theme.splits.message_seperator),
             selection: rgba(m.selection),
             accent: rgba(theme.accent),
+            flash_start: m.highlight_animation_start,
+            flash_end: m.highlight_animation_end,
         }
+    }
+
+    /// The flash's color `t` seconds in (`QVariantAnimation` with the
+    /// easing curve as progress from start to end).
+    fn flash(&self, t: f64) -> Color32 {
+        let k = flash_easing((t / FLASH_SECS).clamp(0.0, 1.0)) as f32;
+        let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * k).round() as u8;
+        let (a, b) = (self.flash_start, self.flash_end);
+        Color32::from_rgba_unmultiplied(
+            mix(a[0], b[0]),
+            mix(a[1], b[1]),
+            mix(a[2], b[2]),
+            mix(a[3], b[3]),
+        )
     }
 }
 
@@ -560,6 +745,7 @@ pub struct ChatView {
     selections: HashMap<u64, SelectState>,
     /// `fadeMessageHistory`: draw history from recent-messages faded.
     pub fade_history: bool,
+    pub paint: PaintOptions,
     /// `colorUsernames` and `boldUsernames`.
     pub color_usernames: bool,
     pub bold_usernames: bool,
@@ -570,6 +756,9 @@ pub struct ChatView {
     /// A reply thread popup's view (`ChannelView::Context::ReplyThread`):
     /// no reply context lines, reply buttons or reply menu entries.
     pub thread_view: bool,
+    /// A user card's view (`ChannelView::Context::UserCard`), which offers
+    /// "Go to message".
+    pub card_view: bool,
     /// Set while drawing a multi-channel split: its channel indicator
     /// (`ChannelView::getMultiChannelInfo`).
     pub multi: Option<IndicatorMode>,
@@ -592,6 +781,8 @@ pub struct ChatView {
     pub pause_modifier: KeyboardModifier,
     replies: ReplyViewOptions,
     headers: HeaderOptions,
+    timestamps: TimestampOptions,
+    elements: ElementOptions,
     hidden: HiddenMessages,
     badge_options: BadgeOptions,
     colors: Colors,
@@ -629,6 +820,7 @@ impl Default for ChatView {
             views: HashMap::new(),
             search: None,
             thread_view: false,
+            card_view: false,
             multi: None,
             reply_target: None,
             moderation_mode: false,
@@ -640,11 +832,14 @@ impl Default for ChatView {
             pause_modifier: KeyboardModifier::None,
             replies: ReplyViewOptions::default(),
             headers: HeaderOptions::default(),
+            timestamps: TimestampOptions::default(),
+            elements: ElementOptions::default(),
             hidden: HiddenMessages::default(),
             badge_options: BadgeOptions::default(),
             menu: None,
             selections: HashMap::new(),
             fade_history: false,
+            paint: PaintOptions::default(),
             color_usernames: true,
             bold_usernames: true,
             colors: Colors::from_theme(&Theme::default()),
@@ -730,6 +925,24 @@ impl ChatView {
         }
     }
 
+    /// Uses new timestamp settings, laying messages out again if they
+    /// changed (`updateWordTypeMask`, `forceLayoutChannelViews`).
+    pub fn set_timestamp_options(&mut self, options: &TimestampOptions) {
+        if *options != self.timestamps {
+            self.timestamps = options.clone();
+            self.splits.clear();
+        }
+    }
+
+    /// Uses new emote and link settings, laying messages out again if they
+    /// changed.
+    pub fn set_element_options(&mut self, options: ElementOptions) {
+        if options != self.elements {
+            self.elements = options;
+            self.splits.clear();
+        }
+    }
+
     /// Uses new `hideModerated`/`hideModerationActions` settings, laying
     /// messages out again if they changed.
     pub fn set_hidden_messages(&mut self, hidden: HiddenMessages) {
@@ -759,6 +972,15 @@ impl ChatView {
         !self.thread_view
             && self.search.is_none()
             && (self.multi.is_some() || !channel.is_special())
+    }
+
+    /// `ChannelView::scrollToMessageId`: scrolls `split` to the message
+    /// and flashes it. Whether the split's channel has it is for the
+    /// caller to know (`Channel::find_message`).
+    pub fn scroll_to_message(&mut self, split: u64, id: &str) {
+        let view = self.views.entry(split).or_default();
+        view.jump = Some((id.to_owned(), 4));
+        view.flash = Some((id.to_owned(), None));
     }
 
     /// Uses new moderation buttons, laying messages out again if they
@@ -811,8 +1033,12 @@ impl ChatView {
             link: rgba(o.text_colors.link),
             disabled: rgba(o.disabled),
             background: rgba(o.backgrounds.regular),
+            alternate: rgba(o.backgrounds.alternate),
+            separator: rgba(theme.splits.message_seperator),
             selection: rgba(o.selection),
             accent: rgba(theme.accent),
+            flash_start: theme.messages.highlight_animation_start,
+            flash_end: theme.messages.highlight_animation_end,
         };
         if colors != self.colors {
             self.colors = colors;
@@ -830,10 +1056,13 @@ impl ChatView {
         }
         self.set_reply_options(main.replies);
         self.set_header_options(main.headers);
+        self.set_timestamp_options(&main.timestamps);
+        self.set_element_options(main.elements);
         self.set_hidden_messages(main.hidden);
         self.set_badge_options(main.badge_options);
         self.set_my_login(main.my_login.as_deref());
         self.fade_history = main.fade_history;
+        self.paint = main.paint;
         if (self.color_usernames, self.bold_usernames)
             != (main.color_usernames, main.bold_usernames)
         {
@@ -907,6 +1136,13 @@ impl ChatView {
         };
         let mut actions = Vec::new();
         let can_reply = self.can_reply(channel);
+        // `addMessageContextMenuItems`: search, mentions, AutoMod, reply
+        // thread and user card views can go to a message in its split.
+        let offers_go_to = self.search.is_some()
+            || self.thread_view
+            || self.card_view
+            || channel.name == MENTIONS_CHANNEL
+            || channel.name == AUTOMOD_CHANNEL;
         let is_multi = self.multi.is_some();
         let replies = self.replies;
         let menu = &mut self.menu;
@@ -925,7 +1161,8 @@ impl ChatView {
 
         egui::ScrollArea::vertical()
             .id_salt(("chat", split))
-            .scroll_bar_visibility(if self.overlay {
+            .wheel_scroll_multiplier(vec2(1.0, self.paint.scroll_multiplier))
+            .scroll_bar_visibility(if self.overlay || self.paint.hide_scrollbar {
                 egui::scroll_area::ScrollBarVisibility::AlwaysHidden
             } else {
                 egui::scroll_area::ScrollBarVisibility::default()
@@ -941,6 +1178,7 @@ impl ChatView {
                 // The indicator mode changes what's drawn.
                 let indicator = self.multi.map_or(0, |m| m as u64 + 1);
                 let moderation = self.moderation_mode && !self.moderation_actions.is_empty();
+                let show_timestamps = self.timestamps.shown_in(channel.live.status.live);
                 let key = (
                     (width * 4.0) as u32
                         ^ (((ppp * 100.0) as u32) << 20)
@@ -948,7 +1186,9 @@ impl ChatView {
                     images
                         .generation
                         .wrapping_add(badge_generation << 32)
-                        .wrapping_add(indicator << 60),
+                        .wrapping_add(indicator << 60)
+                        // Going live can hide the timestamps.
+                        ^ (u64::from(show_timestamps) << 63),
                 );
                 let mut ctx = LayoutCtx {
                     ui,
@@ -976,6 +1216,9 @@ impl ChatView {
                     reply_context: !self.thread_view && !self.replies.hide_reply_context,
                     reply_button: self.replies.show_reply_button && can_reply,
                     headers: self.headers,
+                    show_timestamps,
+                    timestamp_format: &self.timestamps.format,
+                    elements: self.elements,
                     hidden: self.hidden,
                     moderation_actions: if moderation {
                         &self.moderation_actions
@@ -1078,6 +1321,22 @@ impl ChatView {
                         view.revealing = None;
                     }
                 }
+                // "Go to message": the message at the top of the view, or
+                // as far down as the view goes.
+                if let Some((id, tries)) = &mut view.jump {
+                    let target = view
+                        .index
+                        .key_of_id(channel, id)
+                        .and_then(|key| view.index.find(key));
+                    if let Some(i) = target {
+                        let bottom = (view.index.total_height() - viewport.height()).max(0.0);
+                        reveal = view.index.top(i).min(bottom) - settled.start;
+                    }
+                    *tries = tries.saturating_sub(1);
+                    if target.is_none() || *tries == 0 {
+                        view.jump = None;
+                    }
+                }
                 let delta = settled.shift + reveal;
                 view.expected_start = Some(viewport.min.y + delta);
                 if delta != 0.0 {
@@ -1107,7 +1366,10 @@ impl ChatView {
                 // put `viewport.min`; the scroll position catches up next
                 // frame.
                 let rect = alloc.translate(vec2(0.0, viewport.min.y - settled.start));
-                let copy = handle_selection(ctx.ui, rect, &order, cache, select, split);
+                // egui only draws the bar when the messages don't fit.
+                let scrollbar =
+                    !self.overlay && !self.paint.hide_scrollbar && total > viewport.height();
+                let copy = handle_selection(ctx.ui, rect, &order, cache, select, split, scrollbar);
                 let double_clicked = std::mem::take(&mut select.double_clicked);
                 // `mousePressEvent`: with "Double click to open links" a
                 // press pauses the chat briefly.
@@ -1143,6 +1405,7 @@ impl ChatView {
                 let mut hovered: Option<(u64, Option<&Item>)> = None;
 
                 let fade_history = self.fade_history;
+                let backgrounds = self.paint;
                 let clients = client_view();
                 // Channel::shouldIgnoreHighlights, as in the layout.
                 let ignore_highlights =
@@ -1165,6 +1428,11 @@ impl ChatView {
                         hovered = Some((seq, item));
                     }
                     let msg_rect = Rect::from_min_size(origin, vec2(width, layout.height));
+                    // `updateBuffer`: the alternate background, which a
+                    // highlight is blended over.
+                    if backgrounds.alternate && index.ordinal(i) % 2 == 1 {
+                        painter.rect_filled(msg_rect, 0.0, colors.alternate);
+                    }
                     // blendColors: the highlight's alpha over the background;
                     // without one, Technorino's client detection color.
                     // A highlighted message never gets the client color, even
@@ -1176,6 +1444,12 @@ impl ChatView {
                     };
                     if let Some(color) = layout.highlight.or_else(client_color) {
                         painter.rect_filled(msg_rect, 0.0, color);
+                    }
+                    if let Some((id, start)) = &mut view.flash
+                        && msg.has_id(id)
+                    {
+                        let start = *start.get_or_insert(now);
+                        painter.rect_filled(msg_rect, 0.0, colors.flash(now - start));
                     }
                     if let Some(url) = clients.icon(msg.client)
                         && let Some(img) = ctx.images.get(url)
@@ -1307,6 +1581,14 @@ impl ChatView {
                             colors.disabled,
                         );
                     }
+                    // `MessageLayout::paint`: the separation line on top.
+                    if backgrounds.separate {
+                        painter.rect_filled(
+                            Rect::from_min_size(origin, vec2(width, 1.0)),
+                            0.0,
+                            colors.separator,
+                        );
+                    }
                     // Outline the reply target (`ChannelView::paintEvent`).
                     if reply_target.is_some_and(|id| msg.has_id(id)) {
                         painter.rect_stroke(
@@ -1315,6 +1597,19 @@ impl ChatView {
                             egui::Stroke::new(2.0, colors.accent),
                             egui::StrokeKind::Inside,
                         );
+                    }
+                }
+                // The flash ends after its time, or when the jump ended
+                // without drawing the message.
+                if let Some((_, start)) = view.flash {
+                    let going = match start {
+                        Some(start) => now - start < FLASH_SECS,
+                        None => view.jump.is_some(),
+                    };
+                    if going {
+                        ctx.ui.ctx().request_repaint();
+                    } else {
+                        view.flash = None;
                     }
                 }
                 // Drawn directly rather than with egui's tooltips, which
@@ -1413,6 +1708,14 @@ impl ChatView {
                         Some(ElementLink::JumpToChannel(name)) => {
                             actions.push(ChatAction::JumpToChannel(name));
                         }
+                        // `Link::JumpToMessage`: this view's split, or the
+                        // split a search or popup belongs to.
+                        Some(ElementLink::JumpToMessage(message_id)) => {
+                            actions.push(ChatAction::GoToMessage {
+                                channel: source_channel(),
+                                message_id,
+                            });
+                        }
                         Some(ElementLink::UserAction(action)) => {
                             // Hot or on disk: buttons work on old messages too.
                             let msg =
@@ -1465,6 +1768,15 @@ impl ChatView {
                             Some(Item::Image { menu, .. }) => menu.clone(),
                             _ => Vec::new(),
                         };
+                        // `addCopyTextToString`, trimmed.
+                        let element_text = match item {
+                            Some(Item::Text { galley, .. }) => galley.text().trim().to_owned(),
+                            Some(Item::Image { menu, .. }) => menu
+                                .first()
+                                .and_then(|m| m.name.clone())
+                                .unwrap_or_default(),
+                            _ => String::new(),
+                        };
                         let selection = (!select.selection.is_empty()).then(|| {
                             full_selection_text(
                                 &select.selection,
@@ -1480,6 +1792,7 @@ impl ChatView {
                             selection,
                             link,
                             images,
+                            element_text,
                             shift: ctx.ui.input(|i| i.modifiers.shift_only()),
                         });
                     }
@@ -1496,7 +1809,19 @@ impl ChatView {
                                 message: layout.text(0, usize::MAX, CopyMode::OnlyTextAndEmotes),
                                 full: layout.text(0, usize::MAX, CopyMode::EverythingButReplies),
                             };
-                            context_menu(ui, target, msg, &copy, reply, &mut actions);
+                            // ChannelView::inferChannel: the message's own
+                            // channel in mentions, AutoMod and multi splits.
+                            let source = Some(msg.channel.trim_start_matches('#'))
+                                .filter(|c| !c.is_empty())
+                                .unwrap_or(&channel.name);
+                            let place = MenuPlace {
+                                channel: source,
+                                moderate: msg.id.as_ref().is_some_and(|id| !id.text().is_empty())
+                                    && has_mod_rights_in(source),
+                                go_to: offers_go_to,
+                                in_split: pausable,
+                            };
+                            context_menu(ui, target, msg, &copy, reply, &place, &mut actions);
                         }
                     });
                     if !response.context_menu_opened() {
@@ -1530,6 +1855,7 @@ fn context_menu(
     msg: &Message,
     copy_texts: &CopyTexts,
     reply: Option<Option<&Message>>,
+    place: &MenuPlace<'_>,
     actions: &mut Vec<ChatAction>,
 ) {
     // addImageContextMenuItems
@@ -1576,6 +1902,34 @@ fn context_menu(
     }
     if let Some(root) = reply {
         reply_menu_items(ui, msg, root, actions);
+    }
+    // "Search with …" for selected text.
+    if let Some(selection) = &copy_texts.selection
+        && let Some((url, name)) = search_engine()
+    {
+        let label = if name.is_empty() {
+            "Search".to_owned()
+        } else {
+            format!("Search with {name}")
+        };
+        if ui.button(label).clicked() {
+            open_url(&format!("{url}{}", percent_encode(selection.trim())));
+            ui.close();
+        }
+    }
+    if place.moderate {
+        ui.separator();
+        moderate_menu(ui, msg, place.channel, actions);
+    }
+    if place.go_to
+        && let Some(id) = msg.id.as_ref().map(ToString::to_string)
+        && ui.button("Go to message").clicked()
+    {
+        actions.push(ChatAction::GoToMessage {
+            channel: place.channel.to_owned(),
+            message_id: id,
+        });
+        ui.close();
     }
 
     // addTwitchLinkContextMenuItems
@@ -1625,6 +1979,90 @@ fn context_menu(
             copy(ui, &msg.to_json_string());
         }
     }
+
+    // addCommandExecutionContextMenuItems
+    let commands = menu_commands();
+    if !commands.is_empty() {
+        ui.separator();
+        ui.menu_button("Execute command", |ui| {
+            for name in commands.iter() {
+                if ui.button(name).clicked() {
+                    // The command, then the selection or the message text.
+                    let input = copy_texts.selection.as_deref().unwrap_or(&msg.text);
+                    let words = format!("{name} {input}")
+                        .split(' ')
+                        .map(str::to_owned)
+                        .collect();
+                    actions.push(ChatAction::ExecuteCommand {
+                        name: name.clone(),
+                        channel: place.channel.to_owned(),
+                        words,
+                        login: msg.sender_login().unwrap_or("").to_owned(),
+                        message_id: msg.id.as_ref().map(ToString::to_string).unwrap_or_default(),
+                        text: msg.text.to_string(),
+                        element_text: target.element_text.clone(),
+                        in_split: place.in_split,
+                    });
+                    ui.close();
+                }
+            }
+        });
+    }
+}
+
+/// Where a message's context menu is: the message's channel
+/// (`inferChannel`) and the entries it gets there.
+struct MenuPlace<'a> {
+    channel: &'a str,
+    /// "Moderate": the message has an id and we have mod rights.
+    moderate: bool,
+    /// "Go to message".
+    go_to: bool,
+    /// A split's view, not a popup's.
+    in_split: bool,
+}
+
+/// The custom commands with "Show in message menu" ticked
+/// (`showInMsgContextMenu`), by name, kept by the app for every view.
+static MENU_COMMANDS: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+pub fn set_menu_commands(names: Vec<String>) {
+    let changed = MENU_COMMANDS.read().map_or(true, |c| *c != names);
+    if changed && let Ok(mut c) = MENU_COMMANDS.write() {
+        *c = names;
+    }
+}
+
+fn menu_commands() -> Vec<String> {
+    MENU_COMMANDS.read().map(|c| c.clone()).unwrap_or_default()
+}
+
+/// `searchEngineUrl` and `searchEngineName` while `searchEnabled` is on
+/// and the URL isn't empty.
+static SEARCH_ENGINE: std::sync::RwLock<Option<(String, String)>> = std::sync::RwLock::new(None);
+
+pub fn set_search_engine(engine: Option<(String, String)>) {
+    let changed = SEARCH_ENGINE.read().map_or(true, |e| *e != engine);
+    if changed && let Ok(mut e) = SEARCH_ENGINE.write() {
+        *e = engine;
+    }
+}
+
+fn search_engine() -> Option<(String, String)> {
+    SEARCH_ENGINE.read().ok().and_then(|e| e.clone())
+}
+
+/// `QUrl::toPercentEncoding`: everything but `A-Z a-z 0-9 - . _ ~`.
+fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// What the copy entries of the context menu copy.
@@ -1718,6 +2156,7 @@ fn handle_selection(
     cache: &HashMap<u64, Layout>,
     state: &mut SelectState,
     split: u64,
+    scrollbar: bool,
 ) -> bool {
     let ctx = ui.ctx().clone();
     let (buttons, down, pointer, time) = ui.input(|i| {
@@ -1742,7 +2181,13 @@ fn handle_selection(
         )
     });
     let double_delay = ctx.options(|o| o.input_options.max_double_click_delay);
-    let clip = ui.clip_rect();
+    let mut clip = ui.clip_rect();
+    // The scrollbar floats over the messages' right edge; pressing it
+    // drags the bar and must not start a selection (in C++ it is its own
+    // widget, so `ChannelView` never sees those presses).
+    if scrollbar {
+        clip.max.x -= scrollbar_hit_width(ui.spacing());
+    }
     // Over this view, and not under a menu or popup.
     let over_view = |p: Pos2| clip.contains(p) && ctx.layer_id_at(p) == Some(ui.layer_id());
 
@@ -1783,6 +2228,18 @@ fn handle_selection(
     copy && !state.selection.is_empty()
         && ctx.data(|d| d.get_temp::<u64>(selection_owner_id())) == Some(split)
         && !text_box_has_selection(&ctx)
+}
+
+/// How far from a scroll area's right edge its (hovered, widest) scrollbar
+/// takes presses.
+fn scrollbar_hit_width(spacing: &egui::style::Spacing) -> f32 {
+    // A floating bar senses `bar_width` from the edge (`max_bar_rect`).
+    let scroll = &spacing.scroll;
+    if scroll.floating {
+        scroll.bar_width + scroll.bar_outer_margin
+    } else {
+        scroll.bar_width + scroll.bar_inner_margin + scroll.bar_outer_margin
+    }
 }
 
 /// A left press: `mousePressEvent`, or `mouseDoubleClickEvent` for the
@@ -1900,6 +2357,79 @@ fn text_box_has_selection(ctx: &egui::Context) -> bool {
 
 /// The reply entries of `addMessageContextMenuItems`, by
 /// `Message::isReplyable`.
+/// The channels where we're a moderator or the broadcaster
+/// (`Channel::hasModRights`), kept by the app for every view: mentions,
+/// AutoMod and search show messages from other channels.
+static MOD_CHANNELS: std::sync::RwLock<Option<std::collections::HashSet<String>>> =
+    std::sync::RwLock::new(None);
+
+/// Replaces the channels (lowercase logins) with mod rights, if they
+/// changed.
+pub fn set_mod_channels(channels: std::collections::HashSet<String>) {
+    let changed = MOD_CHANNELS
+        .read()
+        .map_or(true, |c| c.as_ref() != Some(&channels));
+    if changed && let Ok(mut c) = MOD_CHANNELS.write() {
+        *c = Some(channels);
+    }
+}
+
+fn has_mod_rights_in(channel: &str) -> bool {
+    MOD_CHANNELS.read().is_ok_and(|c| {
+        c.as_ref()
+            .is_some_and(|c| c.contains(&channel.to_ascii_lowercase()))
+    })
+}
+
+/// The "Moderate" submenu's entries (`addMessageContextMenuItems`): a
+/// label and the command it runs with the message's `{msg.id}`; the
+/// "Pin" submenu's durations and "Unpin" follow.
+const MODERATE_ITEMS: &[(&str, &str)] = &[("Delete message", "/delete {msg.id}")];
+const PIN_ITEMS: &[(&str, &str)] = &[
+    (
+        "Until stream ends",
+        "/pin --id {msg.id} --duration until-end",
+    ),
+    ("1 minute", "/pin --id {msg.id} --duration 60"),
+    ("10 minutes", "/pin --id {msg.id} --duration 600"),
+    ("30 minutes", "/pin --id {msg.id} --duration 1800"),
+];
+const UNPIN_ITEM: (&str, &str) = ("Unpin", "/unpin {msg.id}");
+
+/// "Moderate": delete, pin for a while, unpin, as moderation actions
+/// run in the message's channel.
+fn moderate_menu(ui: &mut egui::Ui, msg: &Message, channel: &str, actions: &mut Vec<ChatAction>) {
+    let run = |command: &str, actions: &mut Vec<ChatAction>| {
+        actions.push(ChatAction::ModerationAction {
+            action: command.to_owned(),
+            channel: channel.to_owned(),
+            login: msg.sender_login().unwrap_or("").to_owned(),
+            message_id: msg.id.as_ref().map(ToString::to_string).unwrap_or_default(),
+            text: msg.text.to_string(),
+        });
+    };
+    ui.menu_button("Moderate", |ui| {
+        for (label, command) in MODERATE_ITEMS {
+            if ui.button(*label).clicked() {
+                run(command, actions);
+                ui.close();
+            }
+        }
+        ui.menu_button("Pin", |ui| {
+            for (label, command) in PIN_ITEMS {
+                if ui.button(*label).clicked() {
+                    run(command, actions);
+                    ui.close();
+                }
+            }
+        });
+        if ui.button(UNPIN_ITEM.0).clicked() {
+            run(UNPIN_ITEM.1, actions);
+            ui.close();
+        }
+    });
+}
+
 fn reply_menu_items(
     ui: &mut egui::Ui,
     msg: &Message,
@@ -2145,6 +2675,11 @@ struct LayoutCtx<'a> {
     reply_context: bool,
     reply_button: bool,
     headers: HeaderOptions,
+    /// `MessageElementFlag::Timestamp` (`showTimestamps`, unless hidden
+    /// while live) and the `timestampFormat` every timestamp uses.
+    show_timestamps: bool,
+    timestamp_format: &'a str,
+    elements: ElementOptions,
     hidden: HiddenMessages,
     /// The buttons to put in front of messages; empty outside moderation
     /// mode.
@@ -2186,6 +2721,9 @@ struct Lines {
     word: u32,
     /// Keep `word` for the next element: the pieces of a split word.
     same_word: bool,
+    /// The line's last element is an emote image followed by a space
+    /// (`shouldRemoveSpaceBetweenEmotes`).
+    emote_spaced: bool,
 }
 
 impl Lines {
@@ -2199,6 +2737,7 @@ impl Lines {
         item: Item,
         (copy, image): (String, bool),
     ) {
+        self.emote_spaced = false;
         if self.x > 0.0 && self.x + size.x > self.max_width {
             self.break_line();
         }
@@ -2226,6 +2765,7 @@ impl Lines {
 
     /// `MessageLayoutContainer::breakLine`: bottom-align the line.
     fn break_line(&mut self) {
+        self.emote_spaced = false;
         let height = self
             .line
             .iter()
@@ -2337,6 +2877,13 @@ impl LayoutCtx<'_> {
                         self.text_with_link(lines, &b.text, self.colors.link, true, link, &font);
                         return;
                     }
+                    // `MessageColor::Text`, like the words around it.
+                    WordAction::JumpToMessage(id) => {
+                        let link = Some(ElementLink::JumpToMessage(id.clone()));
+                        let font = self.fonts.medium.clone();
+                        self.text_with_link(lines, &b.text, self.colors.text, true, link, &font);
+                        return;
+                    }
                 };
                 let bold = self.fonts.bold.clone();
                 self.text_with_link(lines, &b.text, rgb(b.color), true, Some(link), &bold);
@@ -2349,9 +2896,11 @@ impl LayoutCtx<'_> {
                 }
             }
             Word::Timestamp(time) => {
-                let font = self.fonts.timestamp.clone();
-                let text = time.format(TIMESTAMP_FORMAT).to_string();
-                self.text_with_link(lines, &text, self.colors.system, true, None, &font);
+                if self.show_timestamps {
+                    let font = self.fonts.timestamp.clone();
+                    let text = format_timestamp(*time, self.timestamp_format);
+                    self.text_with_link(lines, &text, self.colors.system, true, None, &font);
+                }
                 // AutoMod and suspicious user lines: the buttons act on
                 // the user named next (`eventsub/MessageBuilder.cpp`).
                 let part = std::mem::replace(&mut lines.part, Part::Meta);
@@ -2563,6 +3112,105 @@ impl LayoutCtx<'_> {
         Some((image.url.clone(), size))
     }
 
+    /// An emote and the zero-width emotes on top of it
+    /// (`EmoteElement`, `LayeredEmoteElement`).
+    fn emote_word(
+        &mut self,
+        lines: &mut Lines,
+        emote: &Arc<Emote>,
+        layers: &[Arc<Emote>],
+        trailing_space: bool,
+        color: Color32,
+        dim: bool,
+    ) {
+        let mut drawn = Vec::new();
+        let mut size = Vec2::ZERO;
+        // The emote gets a large image and its full description;
+        // zero-width layers a small image and their name.
+        let large = emote.images.best_for(3.0).map(|i| i.url.clone());
+        let mut tooltip = vec![(large, emote.tooltip.clone())];
+        if let Some((url, s)) = self.emote_image(&emote.images) {
+            size = size.max(s);
+            drawn.push((url, s));
+        }
+        for layer in layers {
+            if let Some((url, s)) = self.emote_image(&layer.images) {
+                size = size.max(s);
+                drawn.push((url, s));
+            }
+            let small = layer.images.best_for(1.0).map(|i| i.url.clone());
+            tooltip.push((small, layer.name.clone()));
+        }
+        if drawn.is_empty() {
+            // `EmoteText`: the names.
+            let last = layers.len();
+            self.text(lines, &emote.name, color, last > 0 || trailing_space);
+            for (n, layer) in layers.iter().enumerate() {
+                self.text(lines, &layer.name, color, n + 1 < last || trailing_space);
+            }
+            return;
+        }
+        // A layered emote gets a submenu per distinct emote.
+        let menu = if layers.is_empty() {
+            vec![ImageMenu::emote(None, emote)]
+        } else {
+            let mut menu: Vec<ImageMenu> = Vec::new();
+            for e in std::iter::once(emote).chain(layers) {
+                let item = ImageMenu::emote(Some(e.name.clone()), e);
+                if !menu.contains(&item) {
+                    menu.push(item);
+                }
+            }
+            menu
+        };
+        let item = Item::Image {
+            rect: Rect::NOTHING,
+            layers: drawn,
+            tooltip,
+            dim,
+            background: None,
+            menu,
+        };
+        // LayeredEmoteElement::getCleanCopyString: the names.
+        let mut copy = emote.name.clone();
+        for layer in layers {
+            copy.push(' ');
+            copy.push_str(&layer.name);
+        }
+        // `removeSpacesBetweenEmotes`: hug the emote image before, if this
+        // one fits on the line with the space (`EmoteImage` only, not
+        // emoji).
+        let emoji = emote.provider == chatterino_providers::Provider::Emoji;
+        if self.elements.remove_emote_spaces
+            && !emoji
+            && lines.emote_spaced
+            && lines.x > 0.0
+            && lines.x + size.x <= lines.max_width
+        {
+            lines.x -= lines.space;
+        }
+        lines.add(size, true, trailing_space, item, (copy, true));
+        lines.emote_spaced = trailing_space && !emoji;
+    }
+
+    /// `EmoteElement::addToContainer`: an emote's image for the scale
+    /// times `emoteScale`, sized by it; `None` without emote images.
+    fn emote_image(&mut self, set: &ImageSet) -> Option<(String, Vec2)> {
+        if !self.elements.emote_images {
+            return None;
+        }
+        let scale = self.elements.emote_scale;
+        let image = set.best_for(self.ppp * scale)?;
+        let size = match self.images.get(&image.url) {
+            Some(loaded) => vec2(
+                loaded.size[0] as f32 * image.scale,
+                loaded.size[1] as f32 * image.scale,
+            ),
+            None => vec2(set.size[0], set.size[1]),
+        };
+        Some((image.url.clone(), size * scale))
+    }
+
     fn layout(&mut self, msg: &Message, key: (u32, u64)) -> Layout {
         let colors = self.colors;
         let space = self.galley(" ".into(), colors.text).size().x;
@@ -2579,6 +3227,7 @@ impl LayoutCtx<'_> {
             part: Part::Body,
             word: 0,
             same_word: false,
+            emote_spaced: false,
         };
         // Every element skipped: the message takes no space.
         if self.hidden.hides(msg) {
@@ -2631,11 +3280,11 @@ impl LayoutCtx<'_> {
         {
             self.reply_context_line(&mut lines, reply);
         }
-        let time = msg.time.format(TIMESTAMP_FORMAT).to_string();
         // TimestampElement draws in the system color.
         let timestamp = self.fonts.timestamp.clone();
         lines.part = Part::Meta;
-        if !msg.is_redemption_line() {
+        if !msg.is_redemption_line() && self.show_timestamps {
+            let time = format_timestamp(msg.time, self.timestamp_format);
             self.text_with_link(&mut lines, &time, colors.system, true, None, &timestamp);
         }
         lines.part = Part::Body;
@@ -2778,8 +3427,13 @@ impl LayoutCtx<'_> {
         lines.part = Part::Meta;
         let abnormal = header.kind == HeaderKind::AbnormalNonce;
         let reward = header.kind == HeaderKind::ChannelPointReward;
-        if self.headers.timestamps || abnormal || reward {
-            let time = msg.time.format(TIMESTAMP_FORMAT).to_string();
+        // Every header timestamp needs the plain `Timestamp` flag; sub,
+        // announcement and watch streak ones also need `HeaderTimestamp`
+        // (`TimestampElement` adds `Timestamp`, and `exhaustiveFlags`
+        // requires all of them).
+        let shown = self.show_timestamps && (abnormal || reward || self.headers.timestamps);
+        if shown {
+            let time = format_timestamp(msg.time, self.timestamp_format);
             let timestamp = self.fonts.timestamp.clone();
             self.text_with_link(lines, &time, colors.system, true, None, &timestamp);
         }
@@ -2994,9 +3648,14 @@ impl LayoutCtx<'_> {
         // MessageBuilder resolves links as it builds the message.
         let _ = link_info::lookup(&link.url);
         let url = Some(ElementLink::Url(link.url.clone()));
+        let text = if self.elements.lowercase_links {
+            &link.lowercase
+        } else {
+            &link.original
+        };
         self.text_with_link(
             lines,
-            &link.lowercase,
+            text,
             self.colors.link,
             link.suffix.is_empty(),
             url,
@@ -3046,7 +3705,10 @@ impl LayoutCtx<'_> {
                     };
                     let large = emote.images.best_for(3.0).map(|i| i.url.clone());
                     let amount = cheer.amount.to_string();
-                    if let Some((url, size)) = self.image(&emote.images) {
+                    // An `EmoteElement`: scaled, or text without images.
+                    if !self.elements.emote_images {
+                        self.text(lines, &cheer.tier.prefix, color, false);
+                    } else if let Some((url, size)) = self.emote_image(&emote.images) {
                         let item = Item::Image {
                             rect: Rect::NOTHING,
                             layers: vec![(url, size)],
@@ -3069,56 +3731,19 @@ impl LayoutCtx<'_> {
                     layers,
                     trailing_space,
                 } => {
-                    let mut drawn = Vec::new();
-                    let mut size = Vec2::ZERO;
-                    // The emote gets a large image and its full description;
-                    // zero-width layers a small image and their name.
-                    let large = emote.images.best_for(3.0).map(|i| i.url.clone());
-                    let mut tooltip = vec![(large, emote.tooltip.clone())];
-                    if let Some((url, s)) = self.image(&emote.images) {
-                        size = size.max(s);
-                        drawn.push((url, s));
-                    }
-                    for layer in layers {
-                        if let Some((url, s)) = self.image(&layer.images) {
-                            size = size.max(s);
-                            drawn.push((url, s));
-                        }
-                        let small = layer.images.best_for(1.0).map(|i| i.url.clone());
-                        tooltip.push((small, layer.name.clone()));
-                    }
-                    if drawn.is_empty() {
-                        self.text(lines, &emote.name, color, *trailing_space);
-                        continue;
-                    }
-                    // A layered emote gets a submenu per distinct emote.
-                    let menu = if layers.is_empty() {
-                        vec![ImageMenu::emote(None, emote)]
+                    if self.elements.zero_width || layers.is_empty() {
+                        let layers = layers.iter().as_slice();
+                        self.emote_word(lines, emote, layers, *trailing_space, color, dim);
                     } else {
-                        let mut menu: Vec<ImageMenu> = Vec::new();
-                        for e in std::iter::once(emote).chain(layers) {
-                            let item = ImageMenu::emote(Some(e.name.clone()), e);
-                            if !menu.contains(&item) {
-                                menu.push(item);
-                            }
+                        // `MessageBuilder`: without `enableZeroWidthEmotes`
+                        // zero-width emotes are ordinary emotes.
+                        let all: Vec<&Arc<Emote>> = std::iter::once(emote).chain(layers).collect();
+                        let last = all.len() - 1;
+                        for (n, e) in all.into_iter().enumerate() {
+                            let space = n < last || *trailing_space;
+                            self.emote_word(lines, e, &[], space, color, dim);
                         }
-                        menu
-                    };
-                    let item = Item::Image {
-                        rect: Rect::NOTHING,
-                        layers: drawn,
-                        tooltip,
-                        dim,
-                        background: None,
-                        menu,
-                    };
-                    // LayeredEmoteElement::getCleanCopyString: the names.
-                    let mut copy = emote.name.clone();
-                    for layer in layers {
-                        copy.push(' ');
-                        copy.push_str(&layer.name);
                     }
-                    lines.add(size, true, *trailing_space, item, (copy, true));
                 }
             }
         }
@@ -3490,6 +4115,67 @@ pub fn theme_color([r, g, b, a]: ThemeRgba) -> Color32 {
 mod tests {
     use super::*;
     use chatterino_twitch::Badge;
+
+    #[test]
+    fn moderate_menu_runs_pin_and_delete_on_the_message() {
+        use chatterino_core::commands::{Command, CommandEnv, MessageVars, exec_custom_command};
+        use chatterino_session::commands::pin::{PinAction, parse_action};
+        let env = CommandEnv {
+            message: Some(MessageVars {
+                id: "abc-123".to_owned(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let run = |action: &str| {
+            exec_custom_command(
+                &[],
+                &Command::new("(modaction)", action),
+                &env,
+                &HashMap::new(),
+            )
+        };
+        assert_eq!(run(MODERATE_ITEMS[0].1), "/delete abc-123");
+        assert_eq!(run(UNPIN_ITEM.1), "/unpin abc-123");
+        let durations: Vec<_> = PIN_ITEMS
+            .iter()
+            .map(|(_, command)| {
+                let text = run(command);
+                let words: Vec<String> = text.split(' ').map(str::to_owned).collect();
+                match parse_action(&words) {
+                    Ok(PinAction::Id { id, duration }) => {
+                        assert_eq!(id, "abc-123");
+                        duration
+                    }
+                    other => panic!("{text}: {other:?}"),
+                }
+            })
+            .collect();
+        assert_eq!(durations, [None, Some(60), Some(600), Some(1800)]);
+    }
+
+    #[test]
+    fn go_to_message_flash_fades_out() {
+        let colors = Colors::from_theme(&Theme::default());
+        // In from the end color, brightest at a tenth, then back out.
+        assert_eq!(flash_easing(0.0), 1.0);
+        assert!(flash_easing(0.1).abs() < 1e-9);
+        assert_eq!(flash_easing(1.0), 1.0);
+        assert_eq!(colors.flash(0.1 * FLASH_SECS).a(), colors.flash_start[3]);
+        assert_eq!(colors.flash(FLASH_SECS).a(), colors.flash_end[3]);
+    }
+
+    #[test]
+    fn search_queries_are_percent_encoded_like_qurl() {
+        assert_eq!(percent_encode("a b&c/ü~"), "a%20b%26c%2F%C3%BC~");
+    }
+
+    #[test]
+    fn mod_rights_are_looked_up_by_lowercase_login() {
+        set_mod_channels(["forsen".to_owned()].into());
+        assert!(has_mod_rights_in("Forsen"));
+        assert!(!has_mod_rights_in("pajlada"));
+    }
 
     #[test]
     fn finds_twitch_channels_in_links() {
@@ -4288,6 +4974,247 @@ mod cost {
             .collect();
         assert!(
             matches!(lines[..], [Some(a), Some(b), None, None] if a < b),
+            "{copied:?}"
+        );
+    }
+
+    /// Copies the whole view's text, with the given timestamp settings
+    /// and the channel live or not.
+    fn copy_all_with(timestamps: &TimestampOptions, live: bool) -> String {
+        let mut channel = Channel::with_limit("forsen", 10);
+        channel.live.status.live = live;
+        let mut msg = Message::system("hello");
+        msg.time = chrono::TimeZone::with_ymd_and_hms(&chrono::Local, 2024, 5, 6, 15, 4, 9)
+            .single()
+            .unwrap();
+        channel.push(msg);
+        let mut view = ChatView::default();
+        view.set_timestamp_options(timestamps);
+        copy_all(&mut view, &channel)
+    }
+
+    /// Selects a one-message view's whole message and copies it.
+    fn copy_all(view: &mut ChatView, channel: &Channel) -> String {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ctx = egui::Context::default();
+        let mut images = test_images(&ctx, &rt, "cv-test");
+        let badges = Badges::default();
+        let mut frame = |view: &mut ChatView, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                view.show(ui, 1, channel, &mut images, &badges, 0, None);
+            });
+            out.textures_delta.clear();
+            out.platform_output.commands
+        };
+        for _ in 0..3 {
+            frame(view, vec![]);
+        }
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let end = view.views[&1].index.top(1);
+        let (from, to) = (pos2(1.0, 2.0), pos2(399.0, end - 2.0));
+        frame(
+            view,
+            vec![egui::Event::PointerMoved(from), button(from, true)],
+        );
+        frame(view, vec![egui::Event::PointerMoved(to)]);
+        frame(view, vec![button(to, false)]);
+        frame(view, vec![egui::Event::Copy])
+            .into_iter()
+            .find_map(|c| match c {
+                egui::OutputCommand::CopyText(text) => Some(text),
+                _ => None,
+            })
+            .expect("copied the message")
+    }
+
+    fn chat_message(text: &str) -> Message {
+        let line = irc_line("forsen", 1, text);
+        let chatterino_twitch::TwitchEvent::Message(m) = chatterino_twitch::TwitchEvent::from_irc(
+            chatterino_twitch::irc::IrcMessage::parse(&line).unwrap(),
+        ) else {
+            panic!()
+        };
+        Message::from_chat(&m, &Default::default(), &Default::default())
+    }
+
+    /// The image items' rects and the text of a one-message view laid out
+    /// with the given element options.
+    fn lay_out_with(options: ElementOptions, text: &str) -> (Vec<Rect>, String) {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ctx = egui::Context::default();
+        let mut images = test_images(&ctx, &rt, "cv-test");
+        let badges = Badges::default();
+        let mut channel = Channel::with_limit("forsen", 10);
+        channel.push(chat_message(text));
+        let mut view = ChatView::default();
+        view.set_element_options(options);
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                view.show(ui, 1, &channel, &mut images, &badges, 0, None);
+            });
+            out.textures_delta.clear();
+        }
+        let layout = view.splits[&1].values().next().expect("laid out");
+        let sizes = layout
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Image { rect, .. } => Some(*rect),
+                _ => None,
+            })
+            .collect();
+        let copied = copy_all(&mut view, &channel);
+        (sizes, copied)
+    }
+
+    /// `emoteScale`, `enableEmoteImages`, `removeSpacesBetweenEmotes` and
+    /// `lowercaseDomains` change the layout.
+    #[test]
+    fn element_settings_apply() {
+        let text = "Kappa see https://Example.COM/Path";
+        let (rects, copied) = lay_out_with(ElementOptions::default(), text);
+        let [one] = rects[..] else {
+            panic!("{rects:?}")
+        };
+        assert!(copied.contains("example.com/Path"), "{copied:?}");
+
+        let scaled = ElementOptions {
+            emote_scale: 2.0,
+            ..ElementOptions::default()
+        };
+        let (rects, _) = lay_out_with(scaled, text);
+        assert_eq!(
+            rects.iter().map(|r| r.size()).collect::<Vec<_>>(),
+            [one.size() * 2.0]
+        );
+
+        let (rects, _) = lay_out_with(ElementOptions::default(), "Kappa Kappa");
+        assert!(rects[1].min.x > rects[0].max.x + 1.0, "{rects:?}");
+        let hug = ElementOptions {
+            remove_emote_spaces: true,
+            ..ElementOptions::default()
+        };
+        let (rects, _) = lay_out_with(hug, "Kappa Kappa");
+        assert!((rects[1].min.x - rects[0].max.x).abs() < 0.01, "{rects:?}");
+
+        let names = ElementOptions {
+            emote_images: false,
+            lowercase_links: false,
+            ..ElementOptions::default()
+        };
+        let (rects, copied) = lay_out_with(names, text);
+        assert!(rects.is_empty(), "{rects:?}");
+        assert!(
+            copied.contains("Kappa") && copied.contains("Example.COM/Path"),
+            "{copied:?}"
+        );
+    }
+
+    /// Unchecking "Show timestamps" or picking a format applies to the
+    /// shown messages at once (it used to be saved but never used).
+    #[test]
+    fn timestamp_settings_apply() {
+        let shown = TimestampOptions::default();
+        let copied = copy_all_with(&shown, false);
+        assert!(
+            copied.contains("15:04") && copied.contains("hello"),
+            "{copied:?}"
+        );
+
+        let format = TimestampOptions {
+            format: "hh:mm:ss a".to_owned(),
+            ..TimestampOptions::default()
+        };
+        let copied = copy_all_with(&format, false);
+        assert!(copied.contains("03:04:09 pm"), "{copied:?}");
+
+        let hidden = TimestampOptions {
+            show: false,
+            ..TimestampOptions::default()
+        };
+        let copied = copy_all_with(&hidden, false);
+        assert!(
+            !copied.contains("15:04") && copied.contains("hello"),
+            "{copied:?}"
+        );
+
+        // `hideMessageTimestampsWhenLive` only hides them while live.
+        let when_live = TimestampOptions {
+            hide_when_live: true,
+            ..TimestampOptions::default()
+        };
+        assert!(copy_all_with(&when_live, false).contains("15:04"));
+        let copied = copy_all_with(&when_live, true);
+        assert!(
+            !copied.contains("15:04") && copied.contains("hello"),
+            "{copied:?}"
+        );
+    }
+
+    /// Dragging the scrollbar scrolls without selecting messages.
+    #[test]
+    fn scrollbar_drag_selects_nothing() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let ctx = egui::Context::default();
+        let mut images = ImageStore::new(
+            rt.handle().clone(),
+            chatterino_providers::http_client(),
+            ctx.clone(),
+            chatterino_providers::cache::DiskCache::new(std::env::temp_dir().join("cv-test"), None),
+        );
+        let badges = Badges::default();
+        let mut channel = Channel::with_limit("forsen", 200);
+        for i in 0..100 {
+            channel.push(Message::system(&format!("line {i} with some words in it")));
+        }
+        let mut view = ChatView::default();
+        let mut frame = |view: &mut ChatView, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                view.show(ui, 1, &channel, &mut images, &badges, 0, None);
+            });
+            out.textures_delta.clear();
+            out.platform_output.commands
+        };
+        for _ in 0..3 {
+            frame(&mut view, vec![]);
+        }
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // Grab the bar at the right edge and drag it up, past messages.
+        let (from, to) = (pos2(396.0, 290.0), pos2(150.0, 100.0));
+        frame(&mut view, vec![egui::Event::PointerMoved(from)]);
+        frame(&mut view, vec![button(from, true)]);
+        frame(&mut view, vec![egui::Event::PointerMoved(to)]);
+        frame(&mut view, vec![button(to, false)]);
+        assert!(view.selections[&1].selection.is_empty());
+        let copied = frame(&mut view, vec![egui::Event::Copy]);
+        assert!(
+            !copied
+                .iter()
+                .any(|c| matches!(c, egui::OutputCommand::CopyText(_))),
             "{copied:?}"
         );
     }

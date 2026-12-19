@@ -308,6 +308,7 @@ impl ChatterinoApp {
                 .with_app_id("chatterino")
                 .with_icon(self.window_icon.clone())
                 .with_maximized(state.maximized)
+                .with_decorations(!super::custom_frame())
                 .with_window_level(if top_most {
                     egui::WindowLevel::AlwaysOnTop
                 } else {
@@ -326,6 +327,7 @@ impl ChatterinoApp {
                     ui.ctx()
                         .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                 }
+                self.title_bar_panel(ui, false);
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| self.notebook_ui(ui));
@@ -412,7 +414,7 @@ impl ChatterinoApp {
     }
 
     /// The viewport a window is drawn in.
-    fn viewport_of(&self, uid: u64) -> egui::ViewportId {
+    pub(super) fn viewport_of(&self, uid: u64) -> egui::ViewportId {
         match self.session.layout.windows.iter().find(|w| w.uid.0 == uid) {
             Some(w) if !w.main => viewport_id(w.uid),
             _ => egui::ViewportId::ROOT,

@@ -27,6 +27,8 @@ pub struct NotebookUi {
     confirm: Option<Confirm>,
     /// The tab or group being dragged to a new place, and its size.
     dragging: Option<(Dragged, egui::Vec2)>,
+    /// Stops a drag from bouncing when a move rewraps the tab rows.
+    drag_guard: tab_groups::DragGuard<u64>,
     /// The tab groups shown open in the strip, until the app restarts.
     expanded: std::collections::HashSet<String>,
     /// The tab whose X the last press was on (`mouseDownX_`).
@@ -36,7 +38,7 @@ pub struct NotebookUi {
     /// "Hide all tabs" (`showTabs_`), until the app restarts.
     tabs_hidden: bool,
     /// The update button's popup is open (`UpdateDialog`).
-    update_popup: bool,
+    pub(super) update_popup: bool,
     /// The "You've just hidden your tabs." message is open.
     hidden_info: bool,
 }
@@ -372,8 +374,9 @@ impl ChatterinoApp {
             })
             .collect();
         // The notebook's own buttons: settings, then the account. Only the
-        // main window has them (`Window::addCustomTitlebarButtons`).
-        let main = self.window().main;
+        // main window has them, and only without the custom frame, whose
+        // title bar has them instead (`Window::addCustomTitlebarButtons`).
+        let main = self.window().main && !super::custom_frame();
         let show_settings = main && !self.session.settings.get(&keys::HIDE_PREFERENCES_BUTTON);
         let show_user = main && !self.session.settings.get(&keys::HIDE_USER_BUTTON);
         let mut buttons = Vec::new();
@@ -397,7 +400,8 @@ impl ChatterinoApp {
         let show_update = main && update.status.shows_button() && !update.dismissed;
         if show_update {
             buttons.push(TAB_HEIGHT);
-        } else {
+        } else if !super::custom_frame() {
+            // With the custom frame the title bar owns the popup.
             self.notebook.update_popup = false;
         }
         // SplitNotebook's streamer mode icon, shown while streamer mode is
@@ -569,9 +573,19 @@ impl ChatterinoApp {
             ui.painter()
                 .rect_filled(to_egui(*line), 0.0, rgba(self.theme.tabs.divider_line));
         }
+        // A move can rewrap the rows and put the same tab under the
+        // pointer again: only the first frame over a tab moves anything.
+        let hovered = events.iter().find_map(|e| match e {
+            Event::DragOver(_, target) => tabs.get(*target).map(|t| t.uid),
+            _ => None,
+        });
+        if self.notebook.drag_guard.hover(hovered).is_none() {
+            events.retain(|e| !matches!(e, Event::DragOver(..)));
+        }
         if !ui.input(|i| i.pointer.primary_down()) {
             self.notebook.dragging = None;
             self.notebook.pressed_x = None;
+            self.notebook.drag_guard = Default::default();
         }
 
         // Notebook::scrollTabs: one tab per wheel notch.

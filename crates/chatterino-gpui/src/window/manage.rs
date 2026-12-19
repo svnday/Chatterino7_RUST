@@ -4,6 +4,7 @@
 //! one-line prompt in place of the dialogs.
 
 use chatterino_core::layout::{self, Direction, Split, SplitId, SplitTree, Tab};
+use chatterino_session::room_modes::RoomMode;
 use gpui::{Context, Div, Focusable, SharedString, Window, div, prelude::*, px, rgba};
 
 use super::ChatWindow;
@@ -21,6 +22,14 @@ pub(super) enum PromptKind {
     ChangeChannel(SplitId),
     /// The tab at this index gets the text as its title.
     RenameTab(usize),
+    /// The tab group whose strip item has this uid gets the text as its
+    /// name.
+    RenameGroup(u64),
+    /// The tab (by uid) moves to a new group named by the text.
+    NewGroup(u64),
+    /// Slow or followers only mode for the split's channel, with the
+    /// seconds or time typed (`createChatModeMenu`'s `QInputDialog`).
+    RoomMode(SplitId, RoomMode),
 }
 
 impl PromptKind {
@@ -30,6 +39,10 @@ impl PromptKind {
             Self::AddSplit(_) => "Add split: channel name",
             Self::ChangeChannel(_) => "Change channel: channel name",
             Self::RenameTab(_) => "Tab title (empty for the default)",
+            Self::RenameGroup(_) => "Group name",
+            Self::NewGroup(_) => "New group: name",
+            Self::RoomMode(_, RoomMode::Slow) => "Seconds:",
+            Self::RoomMode(..) => "Time:",
         }
     }
 }
@@ -98,7 +111,11 @@ impl ChatWindow {
             PromptKind::ChangeChannel(id) => {
                 return self.open_channel_picker(Target::Change(id), cx);
             }
-            PromptKind::NewTab | PromptKind::RenameTab(_) => {}
+            PromptKind::NewTab
+            | PromptKind::RenameTab(_)
+            | PromptKind::RenameGroup(_)
+            | PromptKind::NewGroup(_)
+            | PromptKind::RoomMode(..) => {}
         }
         self.menu = None;
         let colors = self.input_colors();
@@ -115,6 +132,12 @@ impl ChatWindow {
                 .find_split(id)
                 .map(|split| split.channel.clone())
                 .unwrap_or_default(),
+            PromptKind::RenameGroup(group) => self.group_name(group).unwrap_or_default(),
+            PromptKind::NewGroup(_) => {
+                chatterino_core::tab_groups::new_group_name(&self.window().tabs)
+            }
+            PromptKind::RoomMode(_, RoomMode::Slow) => "10".to_owned(),
+            PromptKind::RoomMode(..) => "15m".to_owned(),
             PromptKind::NewTab | PromptKind::AddSplit(_) => String::new(),
         };
         let input = cx.new(|cx| {
@@ -162,7 +185,10 @@ impl ChatWindow {
             return;
         };
         // Afterwards typing goes to the split the prompt was about.
-        if let PromptKind::AddSplit(Some(id)) | PromptKind::ChangeChannel(id) = prompt.kind {
+        if let PromptKind::AddSplit(Some(id))
+        | PromptKind::ChangeChannel(id)
+        | PromptKind::RoomMode(id, _) = prompt.kind
+        {
             self.focus_split = Some(id);
         }
         if let Some(text) = text {
@@ -173,6 +199,9 @@ impl ChatWindow {
                         tab.custom_title = (!title.is_empty()).then(|| title.to_owned());
                     }
                 }
+                PromptKind::RenameGroup(group) => self.rename_group(group, text),
+                PromptKind::NewGroup(tab) => self.move_to_new_group(tab, text, cx),
+                PromptKind::RoomMode(id, mode) => self.room_mode_prompt_done(id, mode, text, cx),
                 kind => {
                     let channel = normalize_channel(text);
                     if !channel.is_empty() {
@@ -249,7 +278,10 @@ impl ChatWindow {
                     self.splits.remove(&id);
                 }
             }
-            PromptKind::RenameTab(_) => {}
+            PromptKind::RenameTab(_)
+            | PromptKind::RenameGroup(_)
+            | PromptKind::NewGroup(_)
+            | PromptKind::RoomMode(..) => {}
         }
     }
 
@@ -270,6 +302,7 @@ impl ChatWindow {
     /// After any change to tabs or splits: joins and leaves channels,
     /// drops what belonged to splits that are gone, and saves.
     pub(super) fn layout_changed(&mut self, cx: &mut Context<Self>) {
+        self.stop_moving();
         let alive: std::collections::HashSet<SplitId> = self
             .session
             .layout

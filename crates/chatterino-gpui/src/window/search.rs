@@ -50,7 +50,6 @@ impl ChatWindow {
     /// `Split::showSearch`: `Some(split)` searches that split, `None`
     /// every split of the main window except AutoMod ones.
     // Reached from the hotkeys and the split menu.
-    #[allow(dead_code)]
     pub fn open_search(&mut self, split: Option<SplitId>, cx: &mut Context<Self>) {
         let channels: Vec<String> = self
             .session

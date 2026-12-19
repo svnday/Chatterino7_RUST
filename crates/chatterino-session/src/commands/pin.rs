@@ -98,11 +98,10 @@ pub fn pin_success_message(text: &str, id: &str) -> Message {
         shorten(text)
     };
     let mut msg = Message::system(&format!("Pinned {text}"));
-    // Plain words: the text isn't searched for links.
-    msg.words = format!("Pinned {text}")
-        .split(' ')
-        .filter(|w| !w.is_empty())
-        .map(Word::text)
+    // Plain words: the text isn't searched for links. The pinned text
+    // scrolls to the message (`Link::JumpToMessage`).
+    msg.words = std::iter::once(Word::text("Pinned"))
+        .chain(chatterino_core::words::jump_to_message_words(&text, id))
         .collect();
     msg.moderation_action = true;
     msg
@@ -164,7 +163,10 @@ pub fn current_pinned_message(
         false,
     ));
     system(&mut words, ":");
-    system(&mut words, &text);
+    words.extend(chatterino_core::words::jump_to_message_words(
+        &text,
+        &pin.message_id,
+    ));
     msg.words = words;
     msg
 }
@@ -444,6 +446,7 @@ pub fn unpin(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chatterino_core::WordAction;
 
     fn words(text: &str) -> Vec<String> {
         text.split(' ').map(str::to_owned).collect()
@@ -538,6 +541,11 @@ mod tests {
             .iter()
             .map(|w| match w {
                 Word::Mention(m) => m.text.clone(),
+                // The pinned text scrolls to the message.
+                Word::Button(b) => {
+                    assert_eq!(b.action, WordAction::JumpToMessage("m".into()));
+                    b.text.clone()
+                }
                 other => other.plain_words(&msg.text).collect::<Vec<_>>().join(" "),
             })
             .collect();

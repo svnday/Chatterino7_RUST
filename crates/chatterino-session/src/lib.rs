@@ -11,13 +11,22 @@ pub mod commands;
 pub mod crash;
 pub mod emotes;
 pub mod followed_channels;
+pub mod hotkeys;
 pub mod link_info;
+pub mod notifications;
+pub mod pinned;
 mod repaint;
+pub mod room_modes;
 mod session;
 pub mod settings_pages;
 pub mod sound;
+pub mod split_menu;
 pub mod streamer_mode;
+pub mod streamlink;
+pub mod toasts;
 pub mod twitch_services;
+pub mod updates;
+pub mod uploads;
 pub mod user_card;
 
 pub use chat_options::{

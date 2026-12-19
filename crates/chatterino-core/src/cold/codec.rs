@@ -244,6 +244,7 @@ impl Writer<'_> {
                     WordAction::AutoModDeny(v) => (1, v),
                     WordAction::CopyToClipboard(v) => (2, v),
                     WordAction::Url(v) => (3, v),
+                    WordAction::JumpToMessage(v) => (4, v),
                 };
                 self.out.push(tag);
                 self.s(value);
@@ -802,6 +803,7 @@ impl<'a> Reader<'a> {
                         1 => WordAction::AutoModDeny(value),
                         2 => WordAction::CopyToClipboard(value),
                         3 => WordAction::Url(value),
+                        4 => WordAction::JumpToMessage(value),
                         _ => return None,
                     },
                 }))

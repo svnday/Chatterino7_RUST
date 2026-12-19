@@ -195,6 +195,47 @@ impl CardInfo {
         }
     }
 
+    /// The `execModeratorAction` popup hotkey (`UserInfoPopup`'s
+    /// hotkeys): `ban`, `unban`, or the number of a timeout button from 1.
+    /// `Err` says why the argument is no good.
+    pub fn moderator_action(
+        &self,
+        arguments: &[String],
+        buttons: &[TimeoutButton],
+    ) -> Result<CardAction, String> {
+        let Some(target) = arguments.first() else {
+            return Err(
+                "execModeratorAction action needs an argument, which moderation \
+                action to execute, see description in the editor"
+                    .to_owned(),
+            );
+        };
+        // These can't have timeout buttons because they are not timeouts.
+        match target.as_str() {
+            "ban" => return Ok(self.command("/ban")),
+            "unban" => return Ok(self.command("/unban")),
+            _ => {}
+        }
+        let Ok(number) = target.parse::<i64>() else {
+            return Err(format!(
+                "Invalid argument for execModeratorAction: {target}. Use \"ban\", \"unban\" \
+                 or the number of the timeout button to execute"
+            ));
+        };
+        match usize::try_from(number)
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|i| buttons.get(i))
+        {
+            Some(button) => Ok(self.timeout_command(button)),
+            None => Err(format!(
+                "Invalid argument for execModeratorAction: {number}. Integer out of usable \
+                 range: [1, {}]",
+                buttons.len()
+            )),
+        }
+    }
+
     /// The command a timeout button runs.
     pub fn timeout_command(&self, button: &TimeoutButton) -> CardAction {
         CardAction::Command {
@@ -726,6 +767,35 @@ mod tests {
         assert_eq!(timeout_seconds(&b("h", 1)), 3600);
         assert_eq!(timeout_seconds(&b("d", 1)), 86400);
         assert_eq!(timeout_seconds(&b("w", 2)), 1_209_600);
+    }
+
+    #[test]
+    fn moderator_action_hotkey_runs_ban_unban_or_a_timeout_button() {
+        let card = CardInfo::new(1, "bob", "forsen", 4, false);
+        let buttons = [
+            TimeoutButton {
+                unit: "s".into(),
+                amount: 1,
+            },
+            TimeoutButton {
+                unit: "m".into(),
+                amount: 10,
+            },
+        ];
+        let run = |arg: &str| {
+            card.moderator_action(&[arg.to_owned()], &buttons)
+                .map(|a| match a {
+                    CardAction::Command { channel, text } => format!("{channel}: {text}"),
+                    other => format!("{other:?}"),
+                })
+        };
+        assert_eq!(run("ban").unwrap(), "forsen: /ban bob");
+        assert_eq!(run("unban").unwrap(), "forsen: /unban bob");
+        assert_eq!(run("2").unwrap(), "forsen: /timeout bob 600");
+        assert!(run("0").is_err());
+        assert!(run("3").is_err());
+        assert!(run("x").is_err());
+        assert!(card.moderator_action(&[], &buttons).is_err());
     }
 
     #[test]

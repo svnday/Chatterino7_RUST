@@ -61,6 +61,8 @@ pub struct CardEnv<'a> {
     /// `/appearance/messages/hideSimilar` (`MessageLayout` hides them in
     /// every view).
     pub hide_similar: bool,
+    /// The popup window hotkeys (`execModeratorAction`, `pin`).
+    pub hotkeys: &'a [chatterino_settings::hotkeys::Hotkey],
 }
 
 pub use chatterino_session::commands::logs_url;
@@ -107,17 +109,31 @@ impl UserCards {
         repaint: Repaint,
         ctx: egui::Context,
     ) -> Self {
+        let mut view = ChatView::default();
+        view.card_view = true;
         Self {
             ctx,
             loader: CardLoader::new(runtime, http, helix, repaint),
             cards: Vec::new(),
             next_id: 0,
-            view: ChatView::default(),
+            view,
         }
     }
 
     pub fn set_badge_options(&mut self, options: crate::chat_view::BadgeOptions) {
         self.view.set_badge_options(options);
+    }
+
+    pub fn set_element_options(&mut self, options: crate::chat_view::ElementOptions) {
+        self.view.set_element_options(options);
+    }
+
+    pub fn set_paint_options(&mut self, options: crate::chat_view::PaintOptions) {
+        self.view.paint = options;
+    }
+
+    pub fn set_timestamp_options(&mut self, options: &crate::chat_view::TimestampOptions) {
+        self.view.set_timestamp_options(options);
     }
 
     pub fn set_header_options(&mut self, options: crate::chat_view::HeaderOptions) {
@@ -248,6 +264,46 @@ impl UserCards {
     }
 }
 
+/// `UserInfoPopup`'s hotkeys: `execModeratorAction` (ban, unban or the
+/// Nth timeout button) and `pin`. Escape (`delete`) closes the card in
+/// [`UserCards::show`].
+fn popup_hotkeys(ui: &egui::Ui, card: &mut Card, env: &CardEnv, actions: &mut Vec<CardAction>) {
+    let keys: Vec<_> = ui.input(|i| {
+        i.events
+            .iter()
+            .filter_map(|e| match e {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                    ..
+                } => Some((*key, *modifiers)),
+                _ => None,
+            })
+            .collect()
+    });
+    for (key, m) in keys {
+        let Some(name) = crate::settings_dialog::hotkeys::qt_key_name(key) else {
+            continue;
+        };
+        for (action, arguments) in
+            chatterino_session::hotkeys::popup_pressed(env.hotkeys, name, m.ctrl, m.alt, m.shift)
+        {
+            match action {
+                "execModeratorAction" => {
+                    match card.moderator_action(arguments, env.timeout_buttons) {
+                        Ok(action) => actions.push(action),
+                        Err(err) => tracing::warn!("{err}"),
+                    }
+                }
+                "pin" => card.pinned = !card.pinned,
+                _ => {}
+            }
+        }
+    }
+}
+
 /// `addCopyableLabel`: a label with a copy button after it.
 fn copyable(ui: &mut egui::Ui, text: RichText, copy: &str, tooltip: &str) {
     ui.label(text);
@@ -277,6 +333,11 @@ fn card_ui(
     let is_myself = card.is_myself(env.my_login);
     let is_broadcaster = card.is_broadcaster(env.my_login);
     let has_mod_rights = is_broadcaster || channel.is_some_and(|c| c.is_mod);
+    // Not under the block confirmation or a menu (Qt's modal boxes and
+    // menus take the keys).
+    if !card.confirm_block && !ui.ctx().any_popup_open() {
+        popup_hotkeys(ui, card, env, actions);
+    }
 
     // First line: avatar, names, ID, follower count and dates.
     ui.horizontal(|ui| {
