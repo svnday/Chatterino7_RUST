@@ -11,6 +11,7 @@ use chatterino_core::ignores::{IgnoreSettings, ShowBlockedUsersMessages};
 use chatterino_core::layout::{Direction, Ids, Split, SplitTree, Tab, Window, WindowLayout};
 use chatterino_core::paths::Paths;
 use chatterino_core::send::{SendLimiter, SendRefused, prepare_message};
+use chatterino_core::user_data::UserDataStore;
 use chatterino_core::{Channel, ChatState, Message, WHISPERS_CHANNEL};
 use chatterino_providers::twitch::HelixAuth;
 use chatterino_settings::{Settings, keys};
@@ -84,6 +85,8 @@ pub struct Session {
     /// Tabs and splits of every window.
     pub layout: WindowLayout,
     pub ids: Ids,
+    /// Notes (and colors) by user ID, saved in `user-data.json`.
+    pub user_data: UserDataStore,
     /// Where `layout` is saved, and what was last written there.
     layout_path: Option<PathBuf>,
     saved_layout: String,
@@ -190,6 +193,9 @@ impl Session {
             applied_logging_generation: None,
             layout,
             ids,
+            user_data: settings_dir()
+                .map(|d| UserDataStore::load(d.join("user-data.json")))
+                .unwrap_or_default(),
             layout_path,
             saved_layout: String::new(),
         }

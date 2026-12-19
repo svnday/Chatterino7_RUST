@@ -367,9 +367,8 @@ impl ChatWindow {
                     self.focus_input = true;
                 }
             }
-            "showSearch" | "showGlobalSearch" => {
-                self.split_notice(id, "Search isn't in the GPUI renderer yet: switch to egui.");
-            }
+            "showSearch" => self.open_search(Some(id), cx),
+            "showGlobalSearch" => self.open_search(None, cx),
             _ => {}
         }
     }

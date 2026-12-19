@@ -2,16 +2,20 @@
 
 mod alerts;
 mod chat;
+mod chatter_list;
+mod dialogs;
 mod emote_picker;
 mod header;
 mod hotkeys;
 mod manage;
 mod pinned;
+mod search;
 mod split_menu;
 mod streamlink;
 mod typing;
 mod updates;
 mod uploads;
+mod user_card;
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -173,6 +177,10 @@ pub struct ChatWindow {
     update_popup: bool,
     /// Pasted and dropped files going to the image host.
     uploads: uploads::Uploads,
+    /// Dialogs in their own windows (user cards), and the user cards'
+    /// requests.
+    dialogs: dialogs::Dialogs,
+    card_loader: Option<chatterino_session::user_card::CardLoader>,
     _wakes: Task<()>,
 }
 
@@ -205,7 +213,8 @@ impl ChatWindow {
             }
         });
         // When the window closes: save, and end the logs.
-        cx.on_release(|this, _| {
+        cx.on_release(|this, cx| {
+            this.close_dialogs(cx);
             this.session.save_layout();
             this.session.settings.save();
             this.session.shutdown();
@@ -238,6 +247,8 @@ impl ChatWindow {
             pinned_banners: HashMap::new(),
             update_popup: false,
             uploads,
+            dialogs: dialogs::Dialogs::default(),
+            card_loader: None,
             _wakes: wakes,
         };
         window.session.sync_channels(std::iter::empty());
@@ -278,6 +289,7 @@ impl ChatWindow {
         self.update_pinned_banners();
         self.updater_tick(cx);
         self.poll_uploads(cx);
+        self.tick_dialogs(cx);
         self.sync_views(cx);
         cx.notify();
     }
@@ -459,6 +471,7 @@ impl ChatWindow {
             if let Some(text) = self.copied.take() {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
+            self.open_requested_dialogs(cx);
             self.sync_views(cx);
             cx.notify();
             Some(text)
@@ -863,8 +876,12 @@ impl CommandHost for ChatWindow {
             .or_else(|| splits.first().map(|s| s.id))
     }
 
-    fn open_user_card(&mut self, _split: SplitId, _user: &str, _channel: &str) {
-        self.command_unavailable();
+    fn open_user_card(&mut self, split: SplitId, user: &str, channel: &str) {
+        self.dialogs.requested.push(dialogs::Request::UserCard(
+            split,
+            user.to_owned(),
+            channel.to_owned(),
+        ));
     }
 
     fn open_in_popup(&mut self, _channel: &str) {

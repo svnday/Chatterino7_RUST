@@ -16,9 +16,7 @@ use chatterino_core::layout::{
 use chatterino_core::multi_channel::{IndicatorMode, MultiChannel};
 use chatterino_core::paths::Paths;
 use chatterino_core::theme::{self, AutoReload, Theme, ThemeDescriptor, available_themes};
-use chatterino_core::{
-    AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, Message, WHISPERS_CHANNEL,
-};
+use chatterino_core::{AUTOMOD_CHANNEL, Channel, LIVE_CHANNEL, MENTIONS_CHANNEL, WHISPERS_CHANNEL};
 use chatterino_settings::{Settings, keys};
 use eframe::egui::{self, Align2, FontId, Sense, vec2};
 use tokio::runtime::Handle;
@@ -359,7 +357,6 @@ pub struct ChatterinoApp {
     /// Open user cards (`UserInfoPopup`).
     user_cards: UserCards,
     /// `user-data.json`: notes and colors by user ID.
-    user_data: chatterino_core::user_data::UserDataStore,
     /// Open `SearchPopup`s.
     search_popups: SearchPopups,
     /// Open chatter lists.
@@ -465,6 +462,7 @@ impl ChatterinoApp {
             runtime.clone(),
             http.clone(),
             helix.clone(),
+            session.repaint.clone(),
             cc.egui_ctx.clone(),
         );
         let uploader = crate::image_uploader::ImageUploader::new(
@@ -482,9 +480,6 @@ impl ChatterinoApp {
             inputs: HashMap::new(),
             multi: HashMap::new(),
             commands: commands::load(),
-            user_data: settings_dir()
-                .map(|d| chatterino_core::user_data::UserDataStore::load(d.join("user-data.json")))
-                .unwrap_or_default(),
             command_items: Vec::new(),
             favourite_emotes: session.settings.get(&keys::FAVOURITE_EMOTES),
             focused: None,
@@ -1611,24 +1606,8 @@ impl ChatterinoApp {
         else {
             return;
         };
-        let Some(channel) = self.session.state.channel(&name) else {
+        let Some(request) = crate::chatter_list::Request::new(&self.session, &name, split) else {
             return;
-        };
-        let Some(room_id) = channel.room_state.room_id.clone() else {
-            return;
-        };
-        let request = crate::chatter_list::Request {
-            channel: name,
-            room_id,
-            my_user_id: self
-                .session
-                .account
-                .as_ref()
-                .map(|a| a.user_id.clone())
-                .unwrap_or_default(),
-            is_broadcaster: channel.is_broadcaster(),
-            has_mod_rights: channel.has_mod_rights(),
-            split,
         };
         self.chatter_lists.open(
             &self.session.runtime,
@@ -1721,7 +1700,7 @@ impl ChatterinoApp {
             auto_close: self.session.settings.get(&keys::AUTO_CLOSE_USER_POPUP),
             blacklist: &blacklist,
             blocked_user_ids: &self.session.state.ignores().blocked_user_ids,
-            user_data: &self.user_data,
+            user_data: &self.session.user_data,
             hide_notes: self.hide_user_notes(),
             hide_avatar: crate::streamer_mode::hides(
                 &self.session.settings,
@@ -1736,7 +1715,7 @@ impl ChatterinoApp {
             logs_url: &logs_url,
             hide_similar: self.session.settings.get(&keys::HIDE_SIMILAR),
         };
-        let actions = self.user_cards.show(
+        let (actions, chat_actions) = self.user_cards.show(
             ctx,
             &env,
             &mut self.images,
@@ -1744,7 +1723,12 @@ impl ChatterinoApp {
             self.session.emotes.badge_generation,
         );
         for action in actions {
-            self.card_action(action);
+            if let Some(action) = self.session.card_action(action) {
+                self.card_action(action);
+            }
+        }
+        for (split, action) in chat_actions {
+            self.chat_action(split, action);
         }
     }
 
@@ -1759,7 +1743,7 @@ impl ChatterinoApp {
             }
             CardAction::Whisper { split, user } => {
                 let input = &mut self.inputs.entry(split).or_default().text;
-                *input = crate::user_card::set_whisper_target(input, &user);
+                *input = chatterino_session::user_card::set_whisper_target(input, &user);
                 self.focused = Some(split);
             }
             CardAction::OpenChannelInPopup(name) => self.open_in_popup(&name),
@@ -1774,38 +1758,10 @@ impl ChatterinoApp {
                     );
                 }
             }
-            CardAction::IgnoreHighlights { user, ignore } => {
-                let mut settings = self.session.state.highlight_settings().clone();
-                if ignore {
-                    settings
-                        .blacklist
-                        .push(chatterino_core::highlights::BlacklistUser {
-                            pattern: user,
-                            regex: false,
-                        });
-                } else {
-                    settings.blacklist.retain(|b| b.pattern != user);
-                }
-                self.session.state.set_highlight_settings(settings);
+            // The rest needs no UI.
+            other => {
+                self.session.card_action(other);
             }
-            CardAction::Blocked { id, login, blocked } => {
-                let mut ignores = self.session.state.ignores().clone();
-                if blocked {
-                    ignores.blocked_user_ids.insert(id);
-                    ignores.blocked_user_logins.insert(login);
-                } else {
-                    ignores.blocked_user_ids.remove(&id);
-                    ignores.blocked_user_logins.remove(&login);
-                }
-                self.session.state.set_ignores(ignores);
-            }
-            CardAction::SystemMessage { channel, text } => {
-                if let Some(channel) = self.session.state.channel_mut(&channel) {
-                    channel.push(Message::system(&text));
-                }
-            }
-            CardAction::Chat { split, action } => self.chat_action(split, action),
-            CardAction::SetNotes { user_id, notes } => self.user_data.set_notes(&user_id, &notes),
         }
     }
 
@@ -2037,7 +1993,7 @@ impl ChatterinoApp {
             auto_close: false,
             blacklist: &blacklist,
             blocked_user_ids: &self.session.state.ignores().blocked_user_ids,
-            user_data: &self.user_data,
+            user_data: &self.session.user_data,
             hide_notes: false,
             hide_avatar: false,
             show_pronouns: self.session.settings.get(&keys::SHOW_PRONOUNS),

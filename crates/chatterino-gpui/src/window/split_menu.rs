@@ -326,13 +326,13 @@ impl ChatWindow {
                     "Moving and adding splits by dragging needs egui for now.",
                 );
             }
+            SplitCommand::Search => self.open_search(Some(id), cx),
+            SplitCommand::ChatterList => self.open_chatter_list(id, cx),
             SplitCommand::Popup
             | SplitCommand::PopupOverlay
             | SplitCommand::ToggleOverlayInertia(_)
-            | SplitCommand::Search
             | SplitCommand::SetFilters
-            | SplitCommand::FollowedChannels
-            | SplitCommand::ChatterList => {
+            | SplitCommand::FollowedChannels => {
                 self.split_notice(id, "This isn't in the GPUI renderer yet: switch to egui.");
             }
         }

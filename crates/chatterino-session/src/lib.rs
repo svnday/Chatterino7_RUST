@@ -6,6 +6,7 @@
 
 pub mod accounts;
 mod chat_options;
+pub mod chatter_list;
 pub mod commands;
 pub mod emotes;
 pub mod hotkeys;
@@ -22,6 +23,7 @@ pub mod toasts;
 pub mod twitch_services;
 pub mod updates;
 pub mod uploads;
+pub mod user_card;
 
 pub use chat_options::{BadgeOptions, badge_tooltip, completion_settings, disk_cache};
 pub use repaint::Repaint;
