@@ -9,11 +9,15 @@
 //! (`ChannelView::handleLinkClick`, `addContextMenuItems`).
 
 use std::rc::Rc;
+use std::sync::{Arc, LazyLock};
 
+use chatterino_core::moderation_actions::{self, ActionImage, ModerationAction};
 use chatterino_core::theme::Theme;
 use chatterino_core::threads::Reply;
+use chatterino_core::words::WordAction;
 use chatterino_core::{HeaderKind, Message, MessageKind, Word};
 use chatterino_providers::badges::{BadgeSource, ExternalBadge};
+use chatterino_providers::paints::Paint;
 use chatterino_providers::{Emote, ImageSet};
 use chatterino_session::emotes::Badges;
 use chatterino_session::{BadgeOptions, link_info};
@@ -53,10 +57,36 @@ pub struct Style {
     pub name_right_click: NameRightClick,
     /// Replies show who they answer (not `hideReplyContext`).
     pub reply_context: bool,
+    /// The split is in moderation mode: its messages get these buttons.
+    pub moderation: Option<Moderation>,
     /// "Visible badges".
     pub badges: BadgeOptions,
     /// The window's scale, which picks 1x, 2x or 4x images.
     pub pixels_per_point: f32,
+}
+
+/// The moderation buttons of a split in moderation mode
+/// (`TwitchModerationElement`).
+#[derive(Clone)]
+pub struct Moderation {
+    pub actions: Arc<[ModerationAction]>,
+    /// Our login: only the broadcaster gets buttons on moderators.
+    pub me: Option<Arc<str>>,
+}
+
+/// The built-in ban and delete icons.
+fn builtin_button(image: ActionImage<'_>) -> Option<Loaded> {
+    static BAN: LazyLock<Option<Loaded>> = LazyLock::new(|| {
+        crate::images::load(include_bytes!("../../../resources/buttons/ban.png").to_vec())
+    });
+    static TRASH_CAN: LazyLock<Option<Loaded>> = LazyLock::new(|| {
+        crate::images::load(include_bytes!("../../../resources/buttons/trashCan.png").to_vec())
+    });
+    match image {
+        ActionImage::Ban => BAN.clone(),
+        ActionImage::TrashCan => TRASH_CAN.clone(),
+        ActionImage::Url(_) => None,
+    }
 }
 
 /// What a click in a message asks for.
@@ -64,6 +94,18 @@ pub struct Style {
 pub enum ChatAction {
     /// `Link::Url`.
     OpenLink(String),
+    /// A moderation button (`Link::UserAction`): run its command with
+    /// this message's sender, id and text filled in.
+    Moderate {
+        action: String,
+        login: String,
+        message_id: String,
+        text: String,
+    },
+    /// AutoMod's Allow or Deny on a held message.
+    AutoMod { allow: bool, id: String },
+    /// `Link::CopyToClipboard`.
+    CopyText(String),
     /// A `#channel` word: show that channel's split, or open it in a
     /// new tab (`Link::JumpToChannel`).
     JumpToChannel(String),
@@ -290,6 +332,7 @@ impl Style {
             hide_moderation_actions: false,
             hide_restricted: false,
             reply_context: true,
+            moderation: None,
             name_right_click: NameRightClick::default(),
             badges: BadgeOptions::default(),
             pixels_per_point: 1.0,
@@ -325,6 +368,83 @@ fn rgb([r, g, b]: chatterino_core::Rgb) -> Rgba {
     theme_color([r, g, b, 255])
 }
 
+/// A name filled with a 7TV paint (`Paint::getPixmap`). GPUI colors
+/// text per run, not with a brush, so every letter takes the paint's
+/// color at its place in the name; a drop shadow is a copy of the name
+/// in the shadow's color behind it, with fainter ones around it for
+/// its blur. Image paints stay plain, and a gradient that runs straight
+/// up or down shows as its middle color.
+fn painted_name(text: &str, color: Rgba, paint: &Paint, style: &Style) -> Div {
+    let user = [color.r, color.g, color.b].map(|c| (c * 255.0).round() as u8);
+    // The colon after a name keeps the name's color.
+    let name = text.strip_suffix(':').unwrap_or(text);
+    let letters = name.chars().count().max(1) as f32;
+    let size = f32::from(style.font_size);
+    // Bold letters are about 0.6 em wide; only the proportions matter.
+    let (w, h) = (letters * size * 0.6, size * 1.3);
+    let highlights: Vec<_> = name
+        .char_indices()
+        .enumerate()
+        .filter_map(|(i, (at, c))| {
+            let x = (i as f32 + 0.5) / letters * w;
+            let [r, g, b] = paint.color_at(x, h / 2.0, w, h, user)?;
+            let highlight = gpui::HighlightStyle {
+                color: Some(gpui::rgb(u32::from_be_bytes([0, r, g, b])).into()),
+                ..Default::default()
+            };
+            Some((at..at + c.len_utf8(), highlight))
+        })
+        .collect();
+    let label = SharedString::from(text.to_owned());
+    let mut word = div()
+        .flex_none()
+        .max_w_full()
+        .relative()
+        .text_color(color)
+        .font_weight(FontWeight::BOLD);
+    // An image paint stays plain, shadows included, as in egui until
+    // its image is read.
+    if style.badges.paint_shadows && !highlights.is_empty() {
+        // How many copies around the offset stand in for the blur.
+        const BLUR_STEPS: usize = 8;
+        let copy = |x: f32, y: f32, [r, g, b, a]: chatterino_core::theme::Rgba| {
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .text_color(theme_color([r, g, b, a]))
+                .child(label.clone())
+        };
+        // Each shadow lies under the name and the shadows before it.
+        for shadow in paint.shadows.iter().rev().filter(|s| s.is_valid()) {
+            let radius = if style.badges.large_paint_shadows {
+                shadow.radius * 3.0
+            } else {
+                shadow.radius
+            };
+            // A soft blur: a dim copy at the offset and fainter ones
+            // around it.
+            let spread = (radius / 2.0).min(4.0);
+            let [r, g, b, a] = shadow.color;
+            let ring = (u32::from(a) / (BLUR_STEPS as u32 / 2)) as u8;
+            for i in 0..BLUR_STEPS {
+                let angle = i as f32 / BLUR_STEPS as f32 * std::f32::consts::TAU;
+                word = word.child(copy(
+                    shadow.x_offset + angle.cos() * spread,
+                    shadow.y_offset + angle.sin() * spread,
+                    [r, g, b, ring],
+                ));
+            }
+            word = word.child(copy(shadow.x_offset, shadow.y_offset, [r, g, b, a / 2]));
+        }
+    }
+    word.child(
+        div()
+            .relative()
+            .child(gpui::StyledText::new(label).with_highlights(highlights)),
+    )
+}
+
 /// The words of a message, in the order they are laid out.
 struct Row<'a, 'b> {
     row: Div,
@@ -343,6 +463,8 @@ struct Row<'a, 'b> {
     next_text: Option<String>,
     /// Each item's copy text, kept only when asked for.
     texts: Option<Vec<Option<String>>>,
+    /// The message, for its moderation buttons.
+    msg: Option<&'a Message>,
     style: &'a Style,
     assets: &'a mut Assets<'b>,
 }
@@ -580,12 +702,25 @@ impl Row<'_, '_> {
 
     /// A name: a click opens its user card, a right click mentions it.
     fn name(&mut self, text: &str, color: Rgba, login: &str, right: Option<RightClick>) {
-        let word = self.word_div(text, color, true);
+        let mut word = self.word_div(text, color, true);
+        if let Some(paint) = self.paint(login, color) {
+            word = painted_name(text, color, &paint, self.style);
+        }
         let card = ChatAction::UserCard {
             login: login.to_owned(),
         };
         let word = self.clickable(word, card, right);
         self.push_any(word.into_any_element());
+    }
+
+    /// The 7TV paint that colors `login`'s name, when paints are on.
+    /// System-colored names stay plain (`paintable` in egui).
+    fn paint(&self, login: &str, color: Rgba) -> Option<Arc<Paint>> {
+        if !self.style.badges.paints || color == self.style.system {
+            return None;
+        }
+        let paints = self.assets.badges.paints.read().ok()?;
+        paints.get(&login.to_lowercase()).cloned()
     }
 
     fn word_div(&mut self, text: &str, color: Rgba, bold: bool) -> Div {
@@ -602,6 +737,51 @@ impl Row<'_, '_> {
             word = word.font_weight(FontWeight::BOLD);
         }
         word
+    }
+
+    /// `TwitchModerationElement::addToContainer`: a 16×16 button per
+    /// moderation action of a split in moderation mode.
+    fn moderation_buttons(&mut self, msg: &Message) {
+        let Some(moderation) = &self.style.moderation else {
+            return;
+        };
+        let style = self.style;
+        for (i, action) in moderation.actions.iter().enumerate() {
+            let image = action.image().and_then(|image| match image {
+                ActionImage::Url(url) => match self.assets.images.get(url) {
+                    Lookup::Ready(loaded) => Some(loaded),
+                    Lookup::Loading | Lookup::Failed => None,
+                },
+                builtin => builtin_button(builtin),
+            });
+            let mut button = div()
+                .flex_none()
+                .size(px(16.0))
+                // Centered on the text line.
+                .mb((style.font_size * 1.3 - px(16.0)).max(px(0.0)) / 2.0);
+            button = match image {
+                Some(loaded) => button.child(img(loaded.image).id(("moderation", i)).size_full()),
+                // No icon: two short lines, such as "10" over "m".
+                None => button
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(8.0))
+                    .line_height(px(8.0))
+                    .text_color(style.system)
+                    .child(SharedString::from(action.line1.clone()))
+                    .child(SharedString::from(action.line2.clone())),
+            };
+            let click = ChatAction::Moderate {
+                action: action.action.clone(),
+                login: msg.sender_login().unwrap_or("").to_owned(),
+                message_id: msg.id.as_ref().map(ToString::to_string).unwrap_or_default(),
+                text: msg.text.to_string(),
+            };
+            let button = self.clickable(button, click, None);
+            self.push_any(button.into_any_element());
+        }
     }
 
     /// Text that runs `action` when clicked.
@@ -821,12 +1001,43 @@ impl Row<'_, '_> {
                 )));
                 self.name(&mention.text, color, &mention.login, right);
             }
-            Word::Button(button) => self.bold(&button.text, rgb(button.color)),
+            Word::Button(button) => match &button.action {
+                WordAction::AutoModAllow(id) | WordAction::AutoModDeny(id) => {
+                    let allow = matches!(button.action, WordAction::AutoModAllow(_));
+                    let action = ChatAction::AutoMod {
+                        allow,
+                        id: id.clone(),
+                    };
+                    self.link(&button.text, rgb(button.color), true, action);
+                }
+                // Link-colored text (`MessageColor::Link`), not bold.
+                WordAction::CopyToClipboard(text) => {
+                    self.link(
+                        &button.text,
+                        link_color,
+                        false,
+                        ChatAction::CopyText(text.clone()),
+                    );
+                }
+                WordAction::Url(url) => {
+                    self.link(
+                        &button.text,
+                        link_color,
+                        false,
+                        ChatAction::OpenLink(url.clone()),
+                    );
+                }
+            },
             Word::LineBreak => self.line_break(),
             // Only shown where several channels meet, such as /mentions.
             Word::ChannelName(_) => {}
             Word::Timestamp(time) => {
                 self.text(&time.format(TIMESTAMP_FORMAT).to_string(), style.system);
+                // AutoMod and suspicious user lines: the buttons act on
+                // the user named next (`eventsub/MessageBuilder.cpp`).
+                if let Some(msg) = self.msg {
+                    self.moderation_buttons(msg);
+                }
             }
         }
     }
@@ -873,7 +1084,7 @@ pub fn message_row(seq: u64, msg: &Message, style: &Style, assets: &mut Assets<'
 
 /// The row's items, in order.
 fn build<'a, 'b>(
-    msg: &Message,
+    msg: &'a Message,
     style: &'a Style,
     assets: &'a mut Assets<'b>,
     texts: bool,
@@ -898,6 +1109,7 @@ fn build<'a, 'b>(
         structural: false,
         next_text: None,
         texts: texts.then(Vec::new),
+        msg: Some(msg),
         style,
         assets,
     };
@@ -949,6 +1161,14 @@ fn build<'a, 'b>(
             }
         }
     } else {
+        // Held messages get theirs on their second line instead.
+        let inner_timestamp = msg.words.iter().any(|w| matches!(w, Word::Timestamp(_)));
+        if let Some(moderation) = &style.moderation
+            && !inner_timestamp
+            && moderation_actions::has_buttons(msg, moderation.me.as_deref())
+        {
+            out.moderation_buttons(msg);
+        }
         out.badges(msg);
         let name_color = rgb(msg.name_color);
         // appendUsername: the link holds the display name, or the login

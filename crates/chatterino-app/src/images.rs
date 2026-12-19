@@ -521,22 +521,9 @@ impl ImageStore {
 
 /// The file a `file://` URL names.
 async fn read_local(url: &str) -> Result<(Vec<u8>, Source), chatterino_providers::FetchError> {
-    // Only local paths: a `file://host/...` URL would be a network share.
-    let path = reqwest::Url::parse(url)
-        .ok()
-        .filter(|u| u.host_str().is_none_or(str::is_empty))
-        .and_then(|u| u.to_file_path().ok())
-        .ok_or(chatterino_providers::FetchError::NotFound)?;
-    let read = {
-        let path = path.clone();
-        tokio::task::spawn_blocking(move || std::fs::read(path))
-            .await
-            .unwrap_or_else(|e| Err(std::io::Error::other(e)))
-    };
-    read.map(|bytes| (bytes, Source::Disk)).map_err(|err| {
-        tracing::warn!(path = %path.display(), %err, "could not read image");
-        chatterino_providers::FetchError::NotFound
-    })
+    chatterino_session::read_local_image(url)
+        .await
+        .map(|bytes| (bytes, Source::Disk))
 }
 
 /// Decodes PNG, JPEG, GIF and WebP, keeping every frame of animations.

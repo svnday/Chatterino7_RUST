@@ -4,6 +4,7 @@
 //! can draw. It does no networking and no drawing, so it is easy to test.
 
 pub mod channel_action;
+pub mod channel_pick;
 pub mod channel_points;
 pub mod chatter_list;
 pub mod cheers;
@@ -725,6 +726,29 @@ impl Channel {
         {
             self.threads.remove(id);
         }
+    }
+
+    /// What a reply thread popup shows (`addMessagesFromThread`): the
+    /// root, then the replies still in the channel, shared with it. They
+    /// keep their channel numbers, which views tell rows apart by; a root
+    /// numbered like one of the replies (from elsewhere) gets a copy
+    /// numbered 0.
+    pub fn thread_messages(&self, root: &Arc<Message>, root_id: &str) -> Vec<Arc<Message>> {
+        let replies: Vec<Arc<Message>> = self.thread_replies(root_id).cloned().collect();
+        let root = if replies
+            .iter()
+            .any(|r| r.seq == root.seq && !Arc::ptr_eq(r, root))
+        {
+            let mut copy = Message::clone(root);
+            copy.seq = 0;
+            Arc::new(copy)
+        } else {
+            Arc::clone(root)
+        };
+        let mut messages = Vec::with_capacity(replies.len() + 1);
+        messages.push(root);
+        messages.extend(replies);
+        messages
     }
 
     /// A thread's replies still in the channel (`MessageThread::replies`).

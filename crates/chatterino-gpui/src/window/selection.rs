@@ -250,10 +250,26 @@ impl ChatWindow {
         }
     }
 
-    /// Rows that are no longer drawn are forgotten; called before the
-    /// visible ones report again.
+    /// Before a window is drawn: its splits' rows are laid out anew (the
+    /// other windows' stay), and the rows of splits that are gone go too.
     pub(super) fn forget_layouts(&self) {
-        self.layouts.borrow_mut().clear();
+        let ids = |tabs: &[chatterino_core::layout::Tab]| -> Vec<SplitId> {
+            tabs.iter()
+                .flat_map(|tab| tab.splits.splits())
+                .map(|split| split.id)
+                .collect()
+        };
+        let drawn = ids(&self.window().tabs);
+        let all: std::collections::HashSet<SplitId> = self
+            .session
+            .layout
+            .windows
+            .iter()
+            .flat_map(|window| ids(&window.tabs))
+            .collect();
+        self.layouts
+            .borrow_mut()
+            .retain(|(id, _), _| all.contains(id) && !drawn.contains(id));
     }
 
     /// Whether chat text is selected: a click that ends a drag over a
@@ -279,6 +295,12 @@ impl ChatWindow {
             .find(|s| s.id == split)
             .and_then(split_channel_name)?;
         let on_action = Self::on_action(split, cx);
+        // The same items the split draws, moderation buttons included.
+        let moderation = self.split_moderation(split);
+        let style = match &self.moderation_style {
+            Some(style) if moderation => style,
+            _ => &self.style,
+        };
         let view = self.splits.get(&split)?;
         let channel = self.session.state.channel(&channel_name)?;
         let mut lines = Vec::new();
@@ -298,7 +320,7 @@ impl ChatWindow {
                 badges: &self.session.emotes.badges,
                 channel: &channel_name,
             };
-            let texts = row_texts(&message, &self.style, &mut assets);
+            let texts = row_texts(&message, style, &mut assets);
             let end = range.end.min(texts.len());
             let start = range.start.min(end);
             let line: Vec<String> = texts[start..end].iter().flatten().cloned().collect();
