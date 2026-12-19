@@ -23,6 +23,9 @@ webbrowser.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 gpui_platform_windows.workspace = true
+# The overlay's click-through mode.
+raw-window-handle = "0.6"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform_linux.workspace = true

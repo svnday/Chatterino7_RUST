@@ -11,6 +11,7 @@ mod login;
 mod manage;
 mod menu;
 mod notebook;
+mod overlay;
 mod popups;
 mod quick_switcher;
 mod reply_thread;
@@ -181,6 +182,8 @@ pub struct ChatWindow {
     context_menu: Option<menu::ContextMenu>,
     /// The open yes/no question.
     confirm: Option<confirm::Confirm>,
+    /// The splits' overlay windows.
+    overlays: overlay::Overlays,
     focus_prompt: bool,
     /// The built-in and custom commands a typed line is looked up in.
     commands: Commands,
@@ -265,6 +268,7 @@ impl ChatWindow {
             notebook: notebook::Notebook::default(),
             context_menu: None,
             confirm: None,
+            overlays: overlay::Overlays::default(),
             focus_prompt: false,
             commands: commands::load(),
             command_channel: String::new(),
