@@ -2550,7 +2550,9 @@ impl LayoutCtx<'_> {
     /// The URL to draw and the size it takes up: the loaded image's size
     /// times its scale, or the expected size until it loads.
     fn image(&mut self, set: &ImageSet) -> Option<(String, Vec2)> {
-        let image = set.best_for(self.ppp)?;
+        // An image that can't be shown (say, an animation too big to
+        // keep in memory at this size) gives way to a smaller one.
+        let image = set.best_usable(self.ppp, |url| self.images.failed(url))?;
         let size = match self.images.get(&image.url) {
             Some(loaded) => vec2(
                 loaded.size[0] as f32 * image.scale,

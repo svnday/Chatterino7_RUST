@@ -16,6 +16,7 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -54,6 +55,23 @@ pub struct LoadedImage {
     pub samples: Option<Samples>,
     frames: Vec<(TextureHandle, Duration)>,
     total: Duration,
+}
+
+/// What the store holds and has downloaded, for the performance log.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImageStats {
+    pub ready: usize,
+    pub loading: usize,
+    pub failed: usize,
+    /// Ready images with more than one frame.
+    pub animated: usize,
+    /// One texture per frame.
+    pub textures: usize,
+    /// The textures' pixels, at four bytes each.
+    pub texture_bytes: usize,
+    /// Images fetched from the network instead of the disk cache.
+    pub downloads: usize,
+    pub downloaded_bytes: usize,
 }
 
 impl LoadedImage {
@@ -270,6 +288,8 @@ pub struct ImageStore {
     playing: bool,
     last_tick: Instant,
     started: Instant,
+    /// How many images came from the network, and their size in bytes.
+    downloaded: Arc<(AtomicUsize, AtomicUsize)>,
 }
 
 impl ImageStore {
@@ -297,6 +317,7 @@ impl ImageStore {
             playing: true,
             last_tick: Instant::now(),
             started: Instant::now(),
+            downloaded: Arc::default(),
         }
     }
 
@@ -351,6 +372,12 @@ impl ImageStore {
         }
     }
 
+    /// Whether the image at `url` could not be loaded (a failed download,
+    /// a file that can't be decoded, or one too large to keep in memory).
+    pub fn failed(&self, url: &str) -> bool {
+        matches!(self.entries.get(url), Some(Entry::Failed))
+    }
+
     /// [`Self::get`], keeping a few colors of the image ([`Samples`]).
     pub fn get_sampled(&mut self, url: &str) -> Option<&LoadedImage> {
         if !self.sampled.contains(url) {
@@ -361,6 +388,28 @@ impl ImageStore {
             }
         }
         self.get(url)
+    }
+
+    pub fn stats(&self) -> ImageStats {
+        let mut stats = ImageStats {
+            downloads: self.downloaded.0.load(Ordering::Relaxed),
+            downloaded_bytes: self.downloaded.1.load(Ordering::Relaxed),
+            ..ImageStats::default()
+        };
+        for entry in self.entries.values() {
+            match entry {
+                Entry::Loading => stats.loading += 1,
+                Entry::Failed => stats.failed += 1,
+                Entry::Ready(image, _) => {
+                    stats.ready += 1;
+                    stats.animated += usize::from(image.is_animated());
+                    stats.textures += image.frames.len();
+                    stats.texture_bytes +=
+                        image.frames.len() * image.size[0] as usize * image.size[1] as usize * 4;
+                }
+            }
+        }
+        stats
     }
 
     /// `ImageExpirationPool::freeOld`: forgets images that haven't been
@@ -462,6 +511,7 @@ impl ImageStore {
         let decoders = self.decoders.clone();
         let done = self.done_tx.clone();
         let ctx = self.ctx.clone();
+        let downloaded = self.downloaded.clone();
         self.runtime.spawn(async move {
             let started = Instant::now();
             let fetched = match builtin(&url) {
@@ -476,6 +526,10 @@ impl ImageStore {
                     let len = bytes.len();
                     let download_ms = started.elapsed().as_millis();
                     let from_disk = source == Source::Disk;
+                    if !from_disk {
+                        downloaded.0.fetch_add(1, Ordering::Relaxed);
+                        downloaded.1.fetch_add(len, Ordering::Relaxed);
+                    }
                     let _permit = decoders.acquire_owned().await;
                     let queued_ms = started.elapsed().as_millis() - download_ms;
                     let started = Instant::now();

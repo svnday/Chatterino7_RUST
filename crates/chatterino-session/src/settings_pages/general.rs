@@ -1259,10 +1259,10 @@ pub fn layout() -> Vec<Item> {
             .keywords(&["seventv"]),
     );
     l.add(
-        Widget::checkbox("Load AVIF images", &keys::ALLOW_AVIF_IMAGES)
+        Widget::checkbox("Load AVIF images (experimental)", &keys::ALLOW_AVIF_IMAGES)
             .keywords(&["seventv", "avif"])
             .tooltip(
-                "When enabled and an AVIF decoder is found, AVIF images will be preferred over WEBP on 7TV. This saves bandwidth.",
+                "Prefer AVIF over WEBP images on 7TV. This saves bandwidth, but many animated emotes freeze on their first frame or don't show at all.",
             ),
     );
     l.add(

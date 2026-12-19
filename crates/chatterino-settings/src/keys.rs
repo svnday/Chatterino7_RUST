@@ -519,8 +519,11 @@ settings! {
     SHOW_PRONOUNS: bool = "/misc/showPronouns", false;
     /// C++ `displaySevenTVAnimatedProfile`.
     DISPLAY_SEVEN_TV_ANIMATED_PROFILE: bool = "/misc/displaySevenTVAnimatedProfile", true;
-    /// C++ `allowAvifImages`.
-    ALLOW_AVIF_IMAGES: bool = "/emotes/allowAvif", true;
+    /// C++ `allowAvifImages`, off by default and under its own name: our
+    /// AVIF decoder stops after a few frames of most animated 7TV emotes
+    /// and can't read their 4x files, so a value saved while this was on
+    /// by default (as `/emotes/allowAvif`) must not carry over.
+    ALLOW_AVIF_IMAGES: bool = "/emotes/allowAvifExperimental", false;
     /// C++ `showTitleInLiveMessage`.
     SHOW_TITLE_IN_LIVE_MESSAGE: bool = "/extraChannels/live/showTitle", false;
     /// C++ `showSendButton`.
