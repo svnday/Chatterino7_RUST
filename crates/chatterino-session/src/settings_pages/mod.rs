@@ -11,6 +11,7 @@ pub mod ignores;
 pub mod moderation;
 pub mod nicknames;
 pub mod notifications;
+pub mod plugins;
 pub mod table;
 pub mod tabs;
 pub mod view;
