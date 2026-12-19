@@ -44,10 +44,12 @@ impl ChatState {
             self.membership.parts
         };
         // Our own join or part (the anonymous user's when logged out).
-        let own = match &self.login {
-            Some(me) => login.eq_ignore_ascii_case(me),
-            None => login.starts_with("justinfan"),
-        };
+        // Reading anonymously while logged in joins as a justinfan too.
+        let own = login.starts_with("justinfan")
+            || self
+                .login
+                .as_deref()
+                .is_some_and(|me| login.eq_ignore_ascii_case(me));
         if !wanted || own {
             return;
         }

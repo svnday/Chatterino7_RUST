@@ -1158,7 +1158,9 @@ impl ChatView {
     pub fn mark_read(&mut self, split: u64) {
         if let Some(view) = self.views.get_mut(&split) {
             let len = view.index.len();
-            view.last_read = (len > 0).then(|| view.index.seq(len - 1));
+            if len > 0 {
+                view.last_read = Some(view.index.seq(len - 1));
+            }
         }
     }
 
@@ -1462,6 +1464,7 @@ impl ChatView {
                         cache,
                         &mut ctx,
                         key,
+                        expanded,
                     );
                     ctx.ui.ctx().copy_text(text);
                 }
@@ -1881,6 +1884,7 @@ impl ChatView {
                                 cache,
                                 &mut ctx,
                                 key,
+                                expanded,
                             )
                         });
                         *menu = Some(MenuTarget {
@@ -1952,7 +1956,9 @@ impl ChatView {
         if bar_shown && (highlights || marker.is_some()) {
             let ignore_highlights =
                 self.search.is_none() && self.multi.is_none() && channel.is_special();
-            view.bar.scan(&view.index, channel, ignore_highlights);
+            if highlights {
+                view.bar.scan(&view.index, channel, ignore_highlights);
+            }
             let width = scrollbar_hit_width(ui.spacing());
             let inner = output.inner_rect;
             let rect = Rect::from_min_max(pos2(inner.max.x - width, inner.min.y), inner.max);
@@ -1974,65 +1980,39 @@ impl ChatView {
 /// The highlighted messages a split's scrollbar marks.
 #[derive(Default)]
 struct BarMarks {
-    /// Their seqs and colors, oldest first.
-    marks: Vec<(u64, Color32)>,
-    /// The newest seq looked at.
-    scanned: u64,
-    /// `marks` as positions in the index, for the index's length and first
-    /// and last seq they were found for.
-    positions: ((usize, u64, u64), Vec<(usize, Color32)>),
+    /// What the marks were found for: the index's length and a sum of its
+    /// seqs, which changes when messages come, go or are replaced.
+    key: (usize, u64, bool),
+    /// Positions in the index and colors.
+    positions: Vec<(usize, Color32)>,
 }
 
 impl BarMarks {
-    /// `ChannelView::messageAppended`'s `addHighlight`: looks at messages
-    /// new since the last call for highlights, and forgets those gone.
+    /// `ChannelView`'s `addHighlight` / `addHighlightsAtStart`: finds the
+    /// highlighted messages again when the shown messages changed. Only
+    /// messages in memory are looked at; ones kept on disk get no mark.
     fn scan(&mut self, index: &MessageIndex, channel: &Channel, ignore_highlights: bool) {
         let len = index.len();
-        if len == 0 {
-            self.marks.clear();
+        let sum = index
+            .seqs()
+            .fold(0u64, |sum, seq| sum.wrapping_mul(31).wrapping_add(seq));
+        let key = (len, sum, ignore_highlights);
+        if self.key == key {
             return;
         }
-        let first = index.seq(0);
-        let last = index.seq(len - 1);
-        if last < self.scanned {
-            // A different view of the channel (a new filter, say).
-            self.marks.clear();
-            self.scanned = 0;
+        self.key = key;
+        self.positions.clear();
+        if ignore_highlights {
+            return;
         }
-        self.marks.retain(|(seq, _)| *seq >= first);
-        let mut new = Vec::new();
-        for i in (0..len).rev() {
-            let seq = index.seq(i);
-            if seq <= self.scanned {
-                break;
-            }
+        for i in index.cold_len()..len {
             if let Some(msg) = index.message(channel, i)
                 && msg.highlighted
-                && !ignore_highlights
                 && let Some(color) = msg.rare.highlight_color
             {
-                new.push((seq, Color32::from_rgb(color.r, color.g, color.b)));
+                self.positions
+                    .push((i, Color32::from_rgb(color.r, color.g, color.b)));
             }
-        }
-        self.scanned = last;
-        self.marks.extend(new.into_iter().rev());
-        let key = (len, first, last);
-        if self.positions.0 != key || self.positions.1.len() != self.marks.len() {
-            let mut positions = Vec::with_capacity(self.marks.len());
-            let mut marks = self.marks.iter().peekable();
-            for i in 0..len {
-                let seq = index.seq(i);
-                while let Some(&&(mark, color)) = marks.peek() {
-                    if mark > seq {
-                        break;
-                    }
-                    marks.next();
-                    if mark == seq {
-                        positions.push((i, color));
-                    }
-                }
-            }
-            self.positions = (key, positions);
         }
     }
 }
@@ -2057,7 +2037,7 @@ fn paint_bar_marks(
     if highlights {
         let height = step.max(2.0).ceil();
         let (x, w) = (bar.min.x + bar.width() * 3.0 / 8.0, bar.width() / 4.0);
-        for &(i, color) in &marks.positions.1 {
+        for &(i, color) in &marks.positions {
             let y = bar.min.y + step * i as f32;
             painter.rect_filled(
                 Rect::from_min_size(pos2(x, y), vec2(w, height)),
@@ -2339,6 +2319,7 @@ fn full_selection_text(
     cache: &mut HashMap<u64, Layout>,
     ctx: &mut LayoutCtx<'_>,
     key: (u32, u64),
+    expanded: &HashSet<u64>,
 ) -> String {
     let (min, max) = (selection.min().seq, selection.max().seq);
     let mut order = Vec::new();
@@ -2349,6 +2330,7 @@ fn full_selection_text(
             && cache.get(&seq).is_none_or(|l| l.key != key)
             && let Some(msg) = index.message(channel, i)
         {
+            ctx.expand = expanded.contains(&seq);
             cache.insert(seq, ctx.layout(&msg, key));
         }
     }
@@ -2973,6 +2955,8 @@ struct Lines {
     truncated: bool,
     /// Where the last finished line's elements end.
     last_end_x: f32,
+    /// The last line's room for the "..." is taken.
+    reserved: bool,
 }
 
 impl Lines {
@@ -3124,7 +3108,8 @@ impl Lines {
         // last line of a collapsed message, and nothing after it.
         if let Some((max_lines, dots)) = &self.collapse {
             let done = self.line_spans.len();
-            if done + 1 == *max_lines {
+            if done + 1 == *max_lines && !self.reserved {
+                self.reserved = true;
                 self.max_width -= dots.size().x;
             }
             if done >= *max_lines {
@@ -3577,6 +3562,7 @@ impl LayoutCtx<'_> {
             full: false,
             truncated: false,
             last_end_x: 0.0,
+            reserved: false,
         };
         // `MessageFlag::AsciiArt`: art wraps where it does on Twitch.
         if self.elements.wrap_ascii_art
@@ -3590,7 +3576,14 @@ impl LayoutCtx<'_> {
         // `MessageFlag::Collapsed` (chat messages) unless expanded or in
         // moderation mode, where only disabled messages collapse.
         if self.elements.collapse_lines > 0
-            && (msg.kind == MessageKind::Chat || msg.traits.collapsed)
+            // `MessageFlag::Collapsed`: PRIVMSGs and join/part lists, not
+            // AutoMod lines or whispers.
+            && ((msg.kind == MessageKind::Chat
+                && !msg.pubsub
+                && !msg.moderation_action
+                && !msg.traits.automod
+                && !msg.traits.received_whisper)
+                || msg.traits.collapsed)
             && !self.expand
             && (self.moderation_actions.is_empty() || msg.disabled)
         {
@@ -3602,6 +3595,7 @@ impl LayoutCtx<'_> {
             );
             if max_lines == 1 {
                 lines.max_width -= dots.size().x;
+                lines.reserved = true;
             }
             lines.collapse = Some((max_lines, dots));
         }
@@ -5586,17 +5580,17 @@ mod cost {
         let split = view.views.get_mut(&1).unwrap();
         split.bar.scan(&split.index, &channel, false);
         let red = Color32::from_rgb(255, 0, 0);
-        assert_eq!(split.bar.positions.1, [(1, red)]);
+        assert_eq!(split.bar.positions, [(1, red)]);
 
         channel.push(highlighted("four"));
         frame(&mut view, &channel);
         let split = view.views.get_mut(&1).unwrap();
         split.bar.scan(&split.index, &channel, false);
-        assert_eq!(split.bar.positions.1, [(1, red), (3, red)]);
+        assert_eq!(split.bar.positions, [(1, red), (3, red)]);
         // Not in channels that ignore highlights.
         let mut fresh = BarMarks::default();
         fresh.scan(&split.index, &channel, true);
-        assert!(fresh.positions.1.is_empty());
+        assert!(fresh.positions.is_empty());
     }
 
     /// `emoteScale`, `enableEmoteImages`, `removeSpacesBetweenEmotes` and
