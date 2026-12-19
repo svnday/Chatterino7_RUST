@@ -205,7 +205,8 @@ fn context_menu(ui: &mut egui::Ui, channel: &str, env: &Env, actions: &mut Vec<F
     }
     ui.separator();
     if ui.button("Open player in browser").clicked() {
-        open_url(&format!(
+        // `openStreamUrl`.
+        chatterino_session::incognito::open_stream(&format!(
             "https://player.twitch.tv/?channel={channel}&parent=twitch.tv"
         ));
         ui.close();

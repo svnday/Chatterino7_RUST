@@ -213,11 +213,11 @@ impl Session {
                 line: "/clip".to_owned(),
             },
             MenuAction::OpenInBrowser => {
-                open_url(&split_menu::channel_url(&twitch_name?));
+                crate::incognito::open_stream(&split_menu::channel_url(&twitch_name?));
                 return None;
             }
             MenuAction::OpenPlayerInBrowser => {
-                open_url(&split_menu::player_url(&twitch_name?));
+                crate::incognito::open_stream(&split_menu::player_url(&twitch_name?));
                 return None;
             }
             // `Split::openInStreamlink`.

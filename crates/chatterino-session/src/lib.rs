@@ -5,6 +5,7 @@
 //! toolkit. Background work wakes the UI through [`Repaint`].
 
 pub mod accounts;
+pub mod autorun;
 mod chat_options;
 pub mod chatter_list;
 pub mod commands;
@@ -12,6 +13,7 @@ pub mod crash;
 pub mod emotes;
 pub mod followed_channels;
 pub mod hotkeys;
+pub mod incognito;
 pub mod link_info;
 pub mod notifications;
 pub mod pinned;

@@ -281,9 +281,8 @@ fn from_user_input(text: &str) -> String {
     }
 }
 
-/// `/openurl`. Opening in a private window needs the incognito browser
-/// detection from `util/IncognitoBrowser.cpp`, which isn't ported yet, so
-/// links open normally for now (as C++ does where that isn't supported).
+/// `/openurl`: private with `--incognito` or `openLinksIncognito`, when
+/// the browser has a private mode.
 pub fn open_url(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
     match parse_open_url(&ctx.words) {
         OpenUrl::Usage => app.add_system_message(
@@ -294,8 +293,11 @@ pub fn open_url(app: &mut dyn CommandHost, ctx: &CommandContext) -> String {
             &ctx.channel,
             "Error: /openurl may only be called with --incognito or --no-incognito, not both at the same time.",
         ),
-        OpenUrl::Open { url, private: _ } => {
-            open_link(app, &ctx.channel, &url);
+        OpenUrl::Open { url, private } => {
+            let private = private.unwrap_or_else(crate::incognito::links_are_private);
+            if !crate::incognito::open(&url, private) {
+                app.add_system_message(&ctx.channel, "Could not open URL.");
+            }
         }
     }
     String::new()

@@ -1711,6 +1711,11 @@ impl ChatterinoApp {
             seventv_button: self.session.settings.get(&keys::STV_USERCARD_BUTTON),
             logs_url: &logs_url,
             hide_similar: self.session.settings.get(&keys::HIDE_SIMILAR),
+            scrollback_limit: self
+                .session
+                .settings
+                .get(&keys::SCROLLBACK_USERCARD_LIMIT)
+                .max(1) as usize,
             hotkeys: &self.popup_hotkeys,
         };
         let (actions, chat_actions) = self.user_cards.show(
@@ -2002,6 +2007,11 @@ impl ChatterinoApp {
             seventv_button: self.session.settings.get(&keys::STV_USERCARD_BUTTON),
             logs_url: &logs_url,
             hide_similar: self.session.settings.get(&keys::HIDE_SIMILAR),
+            scrollback_limit: self
+                .session
+                .settings
+                .get(&keys::SCROLLBACK_USERCARD_LIMIT)
+                .max(1) as usize,
             hotkeys: &[],
         };
         self.user_cards.open(user, channel, split, &env);
@@ -2614,8 +2624,50 @@ impl ChatterinoApp {
         if title_response.double_clicked() {
             action = Some(SplitAction::ChangeChannel(id));
         }
+        // `thumbnailSizeStream`: a live channel's tooltip shows the stream.
+        let thumbnail = channel
+            .filter(|c| c.live.status.live && !c.is_special())
+            .and_then(|c| {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                stream_thumbnail_url(
+                    &c.name,
+                    self.session.settings.get(&keys::THUMBNAIL_SIZE_STREAM),
+                    now,
+                )
+                .map(|url| (url, !c.live.status.title.is_empty()))
+            });
         let title_response = if tooltip.is_empty() {
             title_response
+        } else if let Some((url, has_title)) = thumbnail {
+            let images = &mut self.images;
+            title_response.on_hover_ui(|ui| {
+                // `formatTooltip`: title, thumbnail, then the rest.
+                let (head, rest) = match tooltip.split_once("\n\n") {
+                    Some((head, rest)) if has_title => (Some(head), rest),
+                    _ => (None, tooltip.as_str()),
+                };
+                ui.vertical_centered(|ui| {
+                    if let Some(head) = head {
+                        ui.label(head);
+                    }
+                    let mut movie = images.movie();
+                    if let Some(img) = images.get(&url) {
+                        let size = vec2(img.size[0] as f32, img.size[1] as f32);
+                        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                        let frame = movie.frame(img);
+                        ui.painter()
+                            .image(frame.texture, rect, frame.uv, egui::Color32::WHITE);
+                    } else if images.failed(&url) {
+                        ui.label("Couldn't fetch thumbnail");
+                    } else {
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(200));
+                    }
+                    ui.label(rest);
+                });
+            })
         } else {
             title_response.on_hover_text(&tooltip)
         };
@@ -3702,6 +3754,24 @@ fn multi_channel_page(ui: &mut egui::Ui, pick: &mut ChannelPick) {
     });
 }
 
+/// `SplitHeader::updateChannelText`: the live preview for
+/// `thumbnailSizeStream` (1 small, 2 medium, 3 large, otherwise none). The
+/// URL changes every 5 minutes so the picture stays fresh
+/// (`THUMBNAIL_MAX_AGE_MS`).
+fn stream_thumbnail_url(login: &str, size: i32, now_secs: u64) -> Option<String> {
+    let dims = match size {
+        1 => "80x45",
+        2 => "160x90",
+        3 => "360x203",
+        _ => return None,
+    };
+    Some(format!(
+        "https://static-cdn.jtvnw.net/previews-ttv/live_user_{}-{dims}.jpg?t={}",
+        login.to_lowercase(),
+        now_secs / 300
+    ))
+}
+
 /// The input box settings (`showMessageLength`, `showSendButton`,
 /// `messageOverflow`) and the reply prefix color.
 fn input_style(settings: &Settings, theme: &Theme) -> crate::split_input::InputStyle {
@@ -3780,6 +3850,16 @@ fn passes_split_filters(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn stream_thumbnails_follow_the_size_setting() {
+        assert_eq!(super::stream_thumbnail_url("Forsen", 0, 0), None);
+        assert_eq!(
+            super::stream_thumbnail_url("Forsen", 2, 600).as_deref(),
+            Some("https://static-cdn.jtvnw.net/previews-ttv/live_user_forsen-160x90.jpg?t=2")
+        );
+        assert!(super::stream_thumbnail_url("a", 3, 0).is_some_and(|u| u.contains("-360x203.jpg")));
+    }
 
     #[test]
     fn automod_errors_match_twitch_account() {
