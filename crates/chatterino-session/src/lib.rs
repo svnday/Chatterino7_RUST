@@ -10,6 +10,7 @@ pub mod chatter_list;
 pub mod commands;
 pub mod crash;
 pub mod emotes;
+pub mod link_info;
 mod repaint;
 mod session;
 pub mod settings_pages;
