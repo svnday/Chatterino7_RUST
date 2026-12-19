@@ -168,7 +168,6 @@ impl ChatWindow {
 
     /// `SplitContainer::popup`: a copy of the current window's tab at
     /// `index` in a new popup window.
-    #[expect(dead_code, reason = "for the tab menu and the `popup window` hotkey")]
     pub(super) fn popup_tab_window(&mut self, index: usize) {
         if let Some(tab) = self.window().tabs.get(index).cloned() {
             let window = popup_window::from_tab(&tab, &mut self.session.ids);

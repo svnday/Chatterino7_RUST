@@ -3,11 +3,13 @@
 mod channel_picker;
 mod chat;
 mod chatter_list;
+mod confirm;
 mod dialogs;
 mod emote_picker;
 mod followed;
 mod login;
 mod manage;
+mod menu;
 mod notebook;
 mod popups;
 mod quick_switcher;
@@ -175,6 +177,10 @@ pub struct ChatWindow {
     drag_ended: bool,
     /// The tab bars' state.
     notebook: notebook::Notebook,
+    /// The open tab or tab bar menu.
+    context_menu: Option<menu::ContextMenu>,
+    /// The open yes/no question.
+    confirm: Option<confirm::Confirm>,
     focus_prompt: bool,
     /// The built-in and custom commands a typed line is looked up in.
     commands: Commands,
@@ -257,6 +263,8 @@ impl ChatWindow {
             moving: split_drag::Moving::default(),
             drag_ended: false,
             notebook: notebook::Notebook::default(),
+            context_menu: None,
+            confirm: None,
             focus_prompt: false,
             commands: commands::load(),
             command_channel: String::new(),
@@ -843,6 +851,8 @@ impl ChatWindow {
                     .flatten(),
             )
             .children(self.window().main.then(|| self.login_overlay(cx)).flatten())
+            .children(self.context_menu_overlay(window, cx))
+            .children(self.confirm_overlay(cx))
     }
 }
 

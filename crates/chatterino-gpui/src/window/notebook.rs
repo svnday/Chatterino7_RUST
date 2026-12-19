@@ -18,9 +18,11 @@ use chatterino_core::theme::TabColors;
 use chatterino_settings::enums::{NotebookTabLocation, NotebookTabVisibility, TabStyle};
 use chatterino_settings::keys;
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, MouseButton, MouseMoveEvent, Pixels, Point, ScrollEvent,
+    AnyElement, ClickEvent, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent,
     SharedString, Window, div, point, prelude::*, px,
 };
+
+mod menus;
 
 use super::ChatWindow;
 use super::manage::PromptKind;
@@ -337,7 +339,13 @@ impl ChatWindow {
                 .id("tab-strip")
                 .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
                     this.tab_wheel(event, window, cx);
-                })),
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        this.open_notebook_menu(event.position, cx);
+                    }),
+                ),
         );
         for (i, (rect, element)) in view
             .layout
@@ -519,9 +527,7 @@ impl ChatWindow {
                         if event.click_count() > 1 {
                             return;
                         }
-                        if let Some(index) = this.tab_index(uid) {
-                            this.close_tab(index, cx);
-                        }
+                        this.ask_close_tab(uid, cx);
                     }))
                     .child("×"),
             );
@@ -541,6 +547,9 @@ impl ChatWindow {
             }
         };
         let own_group = info.group.clone();
+        let is_group = info.is_group;
+        let menu_item = item.clone();
+        let click_item = item.clone();
         let item = item.clone();
         tab.on_mouse_down(
             MouseButton::Left,
@@ -560,13 +569,28 @@ impl ChatWindow {
         .on_mouse_down(
             MouseButton::Middle,
             cx.listener(move |this, _, _, cx| {
-                if let Some(index) = this.tab_index(uid) {
-                    this.close_tab(index, cx);
+                if !is_group {
+                    this.ask_close_tab(uid, cx);
+                }
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                match &menu_item {
+                    StripItem::Tab(_) => this.open_tab_menu(uid, event.position, cx),
+                    StripItem::Group { name, .. } => {
+                        this.open_group_menu(name, false, event.position, cx);
+                    }
+                    StripItem::GroupHeader { name, .. } => {
+                        this.open_group_menu(name, true, event.position, cx);
+                    }
                 }
             }),
         )
         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-            this.tab_clicked(uid, event, cx);
+            this.tab_clicked(&click_item, uid, rect, event, cx);
         }))
         .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
             if let Some(target) = target {
@@ -582,16 +606,35 @@ impl ChatWindow {
     }
 
     /// A click on a strip item: a double click renames a tab; a group
-    /// opens in the strip; an open group's header closes it again.
-    fn tab_clicked(&mut self, uid: u64, event: &ClickEvent, cx: &mut Context<Self>) {
-        let window = self.window().uid.0;
-        if let Some(name) = group_name_of(uid, &self.window().tabs) {
-            let expanded = self.notebook.expanded.entry(window).or_default();
-            if !expanded.remove(&name) {
-                expanded.insert(name);
+    /// lists its tabs; an open group's header closes it again.
+    fn tab_clicked(
+        &mut self,
+        item: &StripItem,
+        uid: u64,
+        rect: Rect,
+        event: &ClickEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match item {
+            StripItem::Tab(_) => {}
+            StripItem::Group { name, .. } => {
+                // Not after a drag that let go over the group.
+                let moved = match event {
+                    ClickEvent::Mouse(click) => {
+                        let d = click.up.position - click.down.position;
+                        d.x.abs() > px(4.0) || d.y.abs() > px(4.0)
+                    }
+                    _ => false,
+                };
+                if !moved {
+                    self.open_group_list(name, point(px(rect.x), px(rect.y + rect.h)), cx);
+                }
+                return;
             }
-            cx.notify();
-            return;
+            StripItem::GroupHeader { name, .. } => {
+                self.expand_group(name, false, cx);
+                return;
+            }
         }
         let renaming = !self
             .session

@@ -21,6 +21,11 @@ pub(super) enum PromptKind {
     ChangeChannel(SplitId),
     /// The tab at this index gets the text as its title.
     RenameTab(usize),
+    /// The tab group whose strip item has this uid gets the text as its
+    /// name.
+    RenameGroup(u64),
+    /// The tab (by uid) moves to a new group named by the text.
+    NewGroup(u64),
 }
 
 impl PromptKind {
@@ -30,6 +35,8 @@ impl PromptKind {
             Self::AddSplit(_) => "Add split: channel name",
             Self::ChangeChannel(_) => "Change channel: channel name",
             Self::RenameTab(_) => "Tab title (empty for the default)",
+            Self::RenameGroup(_) => "Group name",
+            Self::NewGroup(_) => "New group: name",
         }
     }
 }
@@ -115,6 +122,10 @@ impl ChatWindow {
                 .find_split(id)
                 .map(|split| split.channel.clone())
                 .unwrap_or_default(),
+            PromptKind::RenameGroup(group) => self.group_name(group).unwrap_or_default(),
+            PromptKind::NewGroup(_) => {
+                chatterino_core::tab_groups::new_group_name(&self.window().tabs)
+            }
             PromptKind::NewTab | PromptKind::AddSplit(_) => String::new(),
         };
         let input = cx.new(|cx| {
@@ -173,6 +184,8 @@ impl ChatWindow {
                         tab.custom_title = (!title.is_empty()).then(|| title.to_owned());
                     }
                 }
+                PromptKind::RenameGroup(group) => self.rename_group(group, text),
+                PromptKind::NewGroup(tab) => self.move_to_new_group(tab, text, cx),
                 kind => {
                     let channel = normalize_channel(text);
                     if !channel.is_empty() {
@@ -249,7 +262,7 @@ impl ChatWindow {
                     self.splits.remove(&id);
                 }
             }
-            PromptKind::RenameTab(_) => {}
+            PromptKind::RenameTab(_) | PromptKind::RenameGroup(_) | PromptKind::NewGroup(_) => {}
         }
     }
 
