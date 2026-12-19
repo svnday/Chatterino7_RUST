@@ -601,28 +601,28 @@ impl ChatWindow {
             return bar;
         }
         bar.child(
-                div()
-                    .flex_none()
-                    .px(px(8.0))
-                    .text_color(theme_color(self.theme.messages.text_colors.system))
-                    .child(SharedString::from(status)),
-            )
-            .child(self.account_button(cx))
-            .child(
-                div()
-                    .id("switch-to-egui")
-                    .flex_none()
-                    .mx(px(4.0))
-                    .px(px(8.0))
-                    .py(px(2.0))
-                    .rounded(px(3.0))
-                    .border_1()
-                    .border_color(theme_color(tabs.divider_line))
-                    .text_color(text)
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| this.switch_to_egui(cx)))
-                    .child("Switch to egui"),
-            )
+            div()
+                .flex_none()
+                .px(px(8.0))
+                .text_color(theme_color(self.theme.messages.text_colors.system))
+                .child(SharedString::from(status)),
+        )
+        .child(self.account_button(cx))
+        .child(
+            div()
+                .id("switch-to-egui")
+                .flex_none()
+                .mx(px(4.0))
+                .px(px(8.0))
+                .py(px(2.0))
+                .rounded(px(3.0))
+                .border_1()
+                .border_color(theme_color(tabs.divider_line))
+                .text_color(text)
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.switch_to_egui(cx)))
+                .child("Switch to egui"),
+        )
     }
 
     fn split(&self, split: &Split, rect: Rect, cx: &mut Context<Self>) -> Div {
@@ -882,12 +882,7 @@ impl ChatWindow {
                     .then(|| self.account_popup_overlay(cx))
                     .flatten(),
             )
-            .children(
-                self.window()
-                    .main
-                    .then(|| self.login_overlay(cx))
-                    .flatten(),
-            )
+            .children(self.window().main.then(|| self.login_overlay(cx)).flatten())
     }
 }
 
