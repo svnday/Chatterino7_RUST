@@ -1,0 +1,786 @@
+//! What a user card shows, without a UI (`UserInfoPopup`): the user
+//! from Helix, their followers, follow and sub age, pronouns, 7TV
+//! avatar and roles, loaded in the background, and their messages in
+//! the channel. Each renderer draws [`CardInfo`] its own way and hands
+//! what its buttons ask for to [`Session::card_action`].
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use chatterino_core::format_time::long_friendly_duration;
+use chatterino_core::highlights::BlacklistUser;
+use chatterino_core::layout::SplitId;
+use chatterino_core::{Channel, ChatState, Message, MessageKind};
+use chatterino_helix::{Helix, User};
+use chatterino_providers::ivr::{self, Subage};
+use chatterino_providers::pronouns::Pronouns;
+use chatterino_providers::seventv;
+use chatterino_settings::TimeoutButton;
+use chrono::{DateTime, Local, Utc};
+use tokio::runtime::Handle;
+
+use crate::{Repaint, Session};
+
+pub const TEXT_UNAVAILABLE: &str = "(not available)";
+pub const TEXT_UNSPECIFIED: &str = "(unspecified)";
+pub const TEXT_LOADING: &str = "(loading...)";
+
+/// What a card asks the app to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CardAction {
+    /// Run a command in the card's channel as if typed there, e.g.
+    /// `/timeout name 600`.
+    Command { channel: String, text: String },
+    /// `SplitInput::setWhisperTarget`.
+    Whisper { split: SplitId, user: String },
+    /// "Open channel in a new popup window" in the avatar's menu.
+    OpenChannelInPopup(String),
+    /// "Open channel in a new tab" in the avatar's menu.
+    OpenChannelInTab(String),
+    /// "Ignore highlights" toggled.
+    IgnoreHighlights { user: String, ignore: bool },
+    /// A block or unblock went through.
+    Blocked {
+        id: String,
+        login: String,
+        blocked: bool,
+    },
+    /// A line for the channel the card was opened from.
+    SystemMessage { channel: String, text: String },
+    /// OK in the notes editor (`UserDataController::setUserNotes`).
+    SetNotes { user_id: String, notes: String },
+}
+
+/// A finished request, for the card it was made for.
+pub enum Loaded {
+    User(Option<User>),
+    Followers(u64),
+    Live(Option<u64>),
+    Followage(String),
+    Subage(Subage),
+    Block {
+        blocked: bool,
+        ok: bool,
+    },
+    /// `None`: unspecified, or the lookup failed.
+    Pronouns(Option<String>),
+    /// `loadSevenTVAvatar`.
+    SeventvAvatar(String),
+    /// The user's 7TV ID, from the same request (Technorino).
+    SeventvId(String),
+    /// Technorino's roles line (IVR), e.g. `"Partner "`.
+    Roles(String),
+}
+
+/// One card's labels, as `UserInfoPopup` fills them in.
+pub struct CardInfo {
+    pub id: u64,
+    /// The split it was opened from.
+    pub split: SplitId,
+    /// `userName_`: the login (or display name) it was opened for.
+    pub user_name: String,
+    pub user_id: String,
+    /// `underlyingChannel_`: where its messages come from.
+    pub channel: String,
+    pub title: String,
+    pub name: String,
+    pub localized_name: Option<String>,
+    /// The ID label and what its copy button copies.
+    pub id_label: (String, String),
+    pub avatar: Option<String>,
+    /// The user's 7TV avatar, when it differs from the Twitch one. It is
+    /// shown first and `show_twitch_avatar` switches back.
+    pub seventv_avatar: Option<String>,
+    pub show_twitch_avatar: bool,
+    /// `seventvUserID_`: shows the "7TV User" button.
+    pub seventv_user_id: Option<String>,
+    /// Technorino's roles line (`rolesLabel`).
+    pub roles: Option<String>,
+    pub followers: String,
+    pub created: String,
+    pub created_tooltip: Option<String>,
+    /// "❤ Following since ..." and how long ago.
+    pub followage: Option<(String, String)>,
+    pub subage: Option<String>,
+    pub live_viewers: Option<u64>,
+    /// The "Pronouns: ..." line, when `/misc/showPronouns` is on.
+    pub pronouns: Option<String>,
+    /// The user loaded, so Block and Ignore highlights can be used.
+    pub loaded: bool,
+    pub blocked: bool,
+    pub block_busy: bool,
+    /// The user's older messages, found in the channel's scrollback on
+    /// disk.
+    cold: ColdMatches,
+}
+
+impl CardInfo {
+    /// `UserInfoPopup::setData`: `name` may be `id:<user id>`.
+    pub fn new(id: u64, name: &str, channel: &str, split: SplitId, show_pronouns: bool) -> Self {
+        let (user_name, user_id) = match name.strip_prefix("id:") {
+            Some(user_id) => (String::new(), user_id.to_owned()),
+            None => (name.to_owned(), String::new()),
+        };
+        Self {
+            id,
+            split,
+            user_name,
+            user_id,
+            channel: channel.to_owned(),
+            title: format!("{name}'s Usercard - #{channel}"),
+            name: name.to_owned(),
+            localized_name: None,
+            id_label: (String::new(), String::new()),
+            avatar: None,
+            seventv_avatar: None,
+            show_twitch_avatar: false,
+            seventv_user_id: None,
+            roles: None,
+            followers: "Followers: ".to_owned(),
+            created: "Created: ".to_owned(),
+            created_tooltip: None,
+            followage: None,
+            subage: None,
+            live_viewers: None,
+            pronouns: show_pronouns.then(|| format!("Pronouns: {TEXT_LOADING}")),
+            loaded: false,
+            blocked: false,
+            block_busy: false,
+            cold: ColdMatches::default(),
+        }
+    }
+
+    /// The avatar shown: the 7TV one unless switched back.
+    pub fn shown_avatar(&self) -> Option<&str> {
+        match &self.seventv_avatar {
+            Some(url) if !self.show_twitch_avatar => Some(url),
+            _ => self.avatar.as_deref(),
+        }
+    }
+
+    pub fn is_myself(&self, my_login: Option<&str>) -> bool {
+        my_login.is_some_and(|l| l.eq_ignore_ascii_case(&self.user_name))
+    }
+
+    /// The card's channel is the logged in user's.
+    pub fn is_broadcaster(&self, my_login: Option<&str>) -> bool {
+        my_login.is_some_and(|l| l.eq_ignore_ascii_case(&self.channel))
+    }
+
+    /// The name the notes editor is titled with.
+    pub fn notes_name(&self) -> &str {
+        if self.user_name.is_empty() {
+            &self.name
+        } else {
+            &self.user_name
+        }
+    }
+
+    /// "Ignore highlights": whether it is ticked (an exact entry), and
+    /// whether a regex matches the name instead, so it can't be changed.
+    pub fn ignore_highlights(&self, blacklist: &[BlacklistUser]) -> (bool, bool) {
+        let exact = blacklist
+            .iter()
+            .any(|b| !b.regex && b.pattern == self.user_name);
+        let by_regex = !exact && blacklist.iter().any(|b| b.is_match(&self.user_name));
+        (exact, by_regex)
+    }
+
+    /// The card's command for a moderation button, e.g. `/ban name`.
+    pub fn command(&self, command: &str) -> CardAction {
+        CardAction::Command {
+            channel: self.channel.clone(),
+            text: format!("{command} {}", self.user_name),
+        }
+    }
+
+    /// The command a timeout button runs.
+    pub fn timeout_command(&self, button: &TimeoutButton) -> CardAction {
+        CardAction::Command {
+            channel: self.channel.clone(),
+            text: format!("/timeout {} {}", self.user_name, timeout_seconds(button)),
+        }
+    }
+
+    /// The user's messages in `source`, oldest first: those kept on disk,
+    /// then those in memory.
+    pub fn messages(&mut self, source: Option<&Channel>, hide_similar: bool) -> Vec<Arc<Message>> {
+        let Some(source) = source else {
+            return Vec::new();
+        };
+        self.cold.update(source, &self.user_name);
+        self.cold
+            .found
+            .iter()
+            .map(|(_, m)| m)
+            .chain(
+                source
+                    .messages
+                    .iter()
+                    .filter(|m| is_users_message(&self.user_name, m)),
+            )
+            .filter(|m| !(hide_similar && m.similar))
+            .cloned()
+            .collect()
+    }
+
+    /// `onUserFetched`.
+    fn apply_user(&mut self, user: &User, blocked_user_ids: &HashSet<String>) {
+        if self.user_name.is_empty() {
+            self.user_name = user.login.clone();
+            self.name = user.login.clone();
+        }
+        self.user_id = user.id.clone();
+        self.avatar = Some(user.profile_image_url.clone()).filter(|u| !u.is_empty());
+        // A localized display name gets its own copyable label.
+        if user.display_name.to_lowercase() != user.login {
+            self.localized_name = Some(user.display_name.clone());
+        } else {
+            self.name = user.display_name.clone();
+        }
+        self.title = format!("{}'s Usercard - #{}", user.display_name, self.channel);
+        match date_and_age(&user.created_at) {
+            Some((date, ago)) => {
+                self.created = format!("Created: {date}");
+                self.created_tooltip = Some(ago);
+            }
+            None => self.created = "Created: ".to_owned(),
+        }
+        self.id_label = (format!("ID: {}", user.id), user.id.clone());
+        self.blocked = blocked_user_ids.contains(&user.id);
+        self.loaded = true;
+    }
+
+    /// Applies a finished request; a block that went through or failed
+    /// reports back.
+    pub fn apply(
+        &mut self,
+        loaded: Loaded,
+        blocked_user_ids: &HashSet<String>,
+        actions: &mut Vec<CardAction>,
+    ) {
+        match loaded {
+            Loaded::User(None) => {
+                // onUserFetchFailed: this can occur when the account
+                // doesn't exist.
+                self.followers = format!("Followers: {TEXT_UNAVAILABLE}");
+                self.created = format!("Created: {TEXT_UNAVAILABLE}");
+                self.name = self.user_name.clone();
+                self.id_label = (
+                    format!("ID {TEXT_UNAVAILABLE}"),
+                    TEXT_UNAVAILABLE.to_owned(),
+                );
+            }
+            Loaded::User(Some(user)) => self.apply_user(&user, blocked_user_ids),
+            Loaded::Followers(total) => {
+                self.followers = format!("Followers: {}", localize_number(total));
+            }
+            Loaded::Live(viewers) => self.live_viewers = viewers,
+            Loaded::Followage(at) => {
+                if let Some((date, ago)) = date_and_age(&at) {
+                    self.followage = Some((format!("❤ Following since {date}"), ago));
+                }
+            }
+            Loaded::Subage(subage) => self.subage = subage.label(),
+            Loaded::Pronouns(pronouns) => {
+                if self.pronouns.is_some() {
+                    let text = pronouns.as_deref().unwrap_or(TEXT_UNSPECIFIED);
+                    self.pronouns = Some(format!("Pronouns: {text}"));
+                }
+            }
+            Loaded::SeventvAvatar(url) => {
+                self.seventv_avatar = Some(url);
+                self.show_twitch_avatar = false;
+            }
+            Loaded::SeventvId(id) => self.seventv_user_id = Some(id),
+            Loaded::Roles(roles) => {
+                self.roles = (!roles.trim().is_empty()).then(|| roles.trim_end().to_owned());
+            }
+            Loaded::Block { blocked, ok } => {
+                self.block_busy = false;
+                let user = &self.user_name;
+                let text = match (blocked, ok) {
+                    (true, true) => format!("You successfully blocked user {user}"),
+                    (false, true) => format!("You successfully unblocked user {user}"),
+                    (true, false) => {
+                        format!("User {user} couldn't be blocked, an unknown error occurred!")
+                    }
+                    (false, false) => {
+                        format!("User {user} couldn't be unblocked, an unknown error occurred!")
+                    }
+                };
+                if ok {
+                    self.blocked = blocked;
+                    actions.push(CardAction::Blocked {
+                        id: self.user_id.clone(),
+                        login: self.user_name.clone(),
+                        blocked,
+                    });
+                } else {
+                    self.blocked = !blocked;
+                }
+                actions.push(CardAction::SystemMessage {
+                    channel: self.channel.clone(),
+                    text,
+                });
+            }
+        }
+    }
+}
+
+/// A user's messages among those a channel keeps on disk. They are
+/// looked for once, when the card opens; after that only the messages
+/// that go to disk since are checked.
+#[derive(Default)]
+struct ColdMatches {
+    /// What was searched: the channel's list, and how many changes to
+    /// its messages on disk (timeouts grey them out) `found` has.
+    searched: Option<(u64, u64)>,
+    /// Messages on disk numbered below this were looked at.
+    end: u64,
+    /// Each with its number on disk.
+    found: Vec<(u64, Arc<Message>)>,
+}
+
+impl ColdMatches {
+    fn update(&mut self, source: &Channel, user: &str) {
+        let log = source.message_log();
+        let key = (log.channel, source.cold().changes());
+        match self.searched {
+            Some((channel, _)) if channel == log.channel => {
+                if self.searched != Some(key) {
+                    for (n, m) in &mut self.found {
+                        source.cold().apply_changes(*n, m);
+                    }
+                }
+            }
+            _ => {
+                self.end = log.cold_first;
+                self.found.clear();
+            }
+        }
+        self.searched = Some(key);
+        if self.found.first().is_some_and(|(n, _)| *n < log.cold_first) {
+            self.found.retain(|(n, _)| *n >= log.cold_first);
+        }
+        if self.end < log.cold_end {
+            let found = &mut self.found;
+            source
+                .cold()
+                .for_each(self.end.max(log.cold_first)..log.cold_end, &mut |n, m| {
+                    if is_users_message(user, m) {
+                        found.push((n, m.clone()));
+                    }
+                });
+            self.end = log.cold_end;
+        }
+    }
+}
+
+/// Runs the cards' requests on the Tokio runtime and hands back what
+/// they found.
+pub struct CardLoader {
+    runtime: Handle,
+    http: reqwest::Client,
+    helix: Helix,
+    repaint: Repaint,
+    tx: Sender<(u64, Loaded)>,
+    rx: Receiver<(u64, Loaded)>,
+    pronouns: Pronouns,
+}
+
+/// What [`CardLoader::fetch`] needs to know besides the card.
+pub struct FetchOptions<'a> {
+    pub state: &'a ChatState,
+    pub my_login: Option<&'a str>,
+    /// `/misc/showPronouns`
+    pub show_pronouns: bool,
+    /// `/misc/displaySevenTVAnimatedProfile`
+    pub show_seventv_avatar: bool,
+}
+
+impl FetchOptions<'_> {
+    pub fn from_session(session: &Session) -> FetchOptions<'_> {
+        use chatterino_settings::keys;
+        FetchOptions {
+            state: &session.state,
+            my_login: session.account.as_ref().map(|a| a.login.as_str()),
+            show_pronouns: session.settings.get(&keys::SHOW_PRONOUNS),
+            show_seventv_avatar: session
+                .settings
+                .get(&keys::DISPLAY_SEVEN_TV_ANIMATED_PROFILE),
+        }
+    }
+}
+
+impl CardLoader {
+    pub fn new(runtime: Handle, http: reqwest::Client, helix: Helix, repaint: Repaint) -> Self {
+        let (tx, rx) = channel();
+        Self {
+            runtime,
+            http,
+            helix,
+            repaint,
+            tx,
+            rx,
+            pronouns: Pronouns::default(),
+        }
+    }
+
+    /// The requests that finished since the last call, by card.
+    pub fn poll(&self) -> Vec<(u64, Loaded)> {
+        self.rx.try_iter().collect()
+    }
+
+    /// `updateUserData`: the user, then everything that needs their ID.
+    pub fn fetch(&self, card: &CardInfo, options: &FetchOptions<'_>) {
+        let id = card.id;
+        let (user_name, user_id, channel) = (
+            card.user_name.clone(),
+            card.user_id.clone(),
+            card.channel.clone(),
+        );
+        let room = options.state.channel(&channel);
+        let room_id = room.and_then(|c| c.room_state.room_id.clone());
+        let is_twitch_channel = room.is_some() && !channel.starts_with('/');
+        // Followage needs the broadcaster's or a moderator's token.
+        let can_see_followage = room.is_some_and(|c| {
+            c.is_mod
+                || options
+                    .my_login
+                    .is_some_and(|l| l.eq_ignore_ascii_case(&c.name))
+        });
+        let (helix, http, tx, repaint) = (
+            self.helix.clone(),
+            self.http.clone(),
+            self.tx.clone(),
+            self.repaint.clone(),
+        );
+        let pronouns = options.show_pronouns.then(|| self.pronouns.clone());
+        let seventv_avatar = options.show_seventv_avatar;
+        self.runtime.spawn(async move {
+            let send = |loaded| {
+                let _ = tx.send((id, loaded));
+                repaint.request_repaint();
+            };
+            let user = if user_id.is_empty() {
+                helix.get_user_by_name(&user_name).await
+            } else {
+                helix.get_user_by_id(&user_id).await
+            };
+            let user = match user {
+                Ok(user) => user,
+                Err(err) => {
+                    tracing::warn!("user card: could not load {user_name}{user_id}: {err:?}");
+                    send(Loaded::User(None));
+                    return;
+                }
+            };
+            send(Loaded::User(Some(user.clone())));
+
+            if seventv_avatar {
+                match seventv::fetch_profile(&http, &user.id).await {
+                    Ok(profile) => {
+                        if !profile.id.is_empty() {
+                            send(Loaded::SeventvId(profile.id));
+                        }
+                        if let Some(url) = profile.avatar_url
+                            && url != user.profile_image_url
+                        {
+                            send(Loaded::SeventvAvatar(url));
+                        }
+                    }
+                    Err(err) => tracing::warn!("Error fetching 7TV profile picture: {err:?}"),
+                }
+            }
+
+            // Technorino: the roles line, from IVR. In parallel, so a slow IVR
+            // doesn't hold up the rest of the card.
+            {
+                let (http, tx, repaint, login) = (
+                    http.clone(),
+                    tx.clone(),
+                    repaint.clone(),
+                    user.login.clone(),
+                );
+                tokio::spawn(async move {
+                    match ivr::get_user_roles(&http, &login).await {
+                        Ok(roles) => {
+                            let _ = tx.send((id, Loaded::Roles(roles.label())));
+                            repaint.request_repaint();
+                        }
+                        Err(err) => tracing::warn!("Error getting roles: {err:?}"),
+                    }
+                });
+            }
+
+            if let Some(pronouns) = pronouns {
+                let result = pronouns.get_user_pronouns(&http, &user.login).await;
+                if result.is_err() {
+                    tracing::warn!("Error getting pronouns");
+                }
+                send(Loaded::Pronouns(result.ok().flatten()));
+            }
+
+            match helix.get_channel_followers(&user.id, None).await {
+                Ok(f) => send(Loaded::Followers(f.total)),
+                Err(err) => tracing::warn!("Error getting followers: {err:?}"),
+            }
+            match helix.get_stream_by_id(&user.id).await {
+                Ok(stream) => send(Loaded::Live(stream.map(|s| s.viewer_count))),
+                Err(_) => tracing::warn!("Failed to get stream for user ID {}", user.id),
+            }
+            if is_twitch_channel {
+                let name = if user_name.is_empty() {
+                    &user.login
+                } else {
+                    &user_name
+                };
+                if let Ok(subage) = ivr::get_subage(&http, name, &channel).await {
+                    send(Loaded::Subage(subage));
+                }
+                if can_see_followage && let Some(room_id) = room_id {
+                    match helix.get_channel_followers(&room_id, Some(&user.id)).await {
+                        Ok(f) => {
+                            if let Some(follower) = f.specified_follower {
+                                send(Loaded::Followage(follower.followed_at));
+                            }
+                        }
+                        Err(err) => tracing::warn!("Error getting follow age: {err:?}"),
+                    }
+                }
+            }
+        });
+    }
+
+    /// Blocks or unblocks the card's user; the result comes back as
+    /// [`Loaded::Block`].
+    pub fn set_blocked(&self, card: &mut CardInfo, block: bool) {
+        card.block_busy = true;
+        card.blocked = block;
+        let (helix, tx, repaint, id) = (
+            self.helix.clone(),
+            self.tx.clone(),
+            self.repaint.clone(),
+            card.id,
+        );
+        let user_id = card.user_id.clone();
+        self.runtime.spawn(async move {
+            let result = if block {
+                helix.block_user(&user_id).await
+            } else {
+                helix.unblock_user(&user_id).await
+            };
+            let _ = tx.send((
+                id,
+                Loaded::Block {
+                    blocked: block,
+                    ok: result.is_ok(),
+                },
+            ));
+            repaint.request_repaint();
+        });
+    }
+}
+
+impl Session {
+    /// Does what a card asked for that needs no UI; hands back the rest
+    /// (commands, whispers, opening channels) for the renderer.
+    pub fn card_action(&mut self, action: CardAction) -> Option<CardAction> {
+        match action {
+            CardAction::IgnoreHighlights { user, ignore } => {
+                let mut settings = self.state.highlight_settings().clone();
+                if ignore {
+                    settings.blacklist.push(BlacklistUser {
+                        pattern: user,
+                        regex: false,
+                    });
+                } else {
+                    settings.blacklist.retain(|b| b.pattern != user);
+                }
+                self.state.set_highlight_settings(settings);
+            }
+            CardAction::Blocked { id, login, blocked } => {
+                let mut ignores = self.state.ignores().clone();
+                if blocked {
+                    ignores.blocked_user_ids.insert(id);
+                    ignores.blocked_user_logins.insert(login);
+                } else {
+                    ignores.blocked_user_ids.remove(&id);
+                    ignores.blocked_user_logins.remove(&login);
+                }
+                self.state.set_ignores(ignores);
+            }
+            CardAction::SystemMessage { channel, text } => {
+                if let Some(channel) = self.state.channel_mut(&channel) {
+                    channel.push(Message::system(&text));
+                }
+            }
+            CardAction::SetNotes { user_id, notes } => self.user_data.set_notes(&user_id, &notes),
+            other => return Some(other),
+        }
+        None
+    }
+}
+
+/// A Helix timestamp as a local ISO date, and how long ago it was.
+fn date_and_age(timestamp: &str) -> Option<(String, String)> {
+    let at = DateTime::parse_from_rfc3339(timestamp)
+        .ok()?
+        .with_timezone(&Utc);
+    let date = at.with_timezone(&Local).format("%Y-%m-%d").to_string();
+    Some((
+        date,
+        format!("{} ago", long_friendly_duration(at, Utc::now())),
+    ))
+}
+
+/// `localizeNumbers` with an English locale: `12,345`.
+pub fn localize_number(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// `calculateTimeoutDuration`: the button's amount in seconds.
+pub fn timeout_seconds(button: &TimeoutButton) -> i64 {
+    let unit = match button.unit.as_str() {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86400,
+        "w" => 604_800,
+        _ => 0,
+    };
+    i64::from(button.amount) * unit
+}
+
+/// `checkMessageUserName`: the user's own messages, and system lines that
+/// start with their name (subscriptions, timeouts).
+pub fn is_users_message(user: &str, msg: &Message) -> bool {
+    if msg.rare.whisper_to.is_some() || user.is_empty() {
+        return false;
+    }
+    match msg.kind {
+        MessageKind::Chat => msg
+            .sender
+            .login
+            .as_deref()
+            .is_some_and(|l| l.eq_ignore_ascii_case(user)),
+        MessageKind::System => msg
+            .text
+            .split(' ')
+            .next()
+            .is_some_and(|w| w.eq_ignore_ascii_case(user)),
+    }
+}
+
+/// `SplitInput::setWhisperTarget`: replaces a leading `/w name ` (or
+/// `.w name `) with one for `user`, or puts one in front.
+pub fn set_whisper_target(input: &str, user: &str) -> String {
+    let first = input.split(' ').next().unwrap_or_default();
+    let rest = if first == "/w" || first == ".w" {
+        let after_cmd = input[first.len()..].trim_start_matches(' ');
+        match after_cmd.find(' ') {
+            Some(i) => &after_cmd[i + 1..],
+            None => "",
+        }
+    } else {
+        input
+    };
+    format!("/w {user} {rest}")
+}
+
+/// The URL "Usercard" opens: Twitch's own viewer card.
+pub fn viewercard_url(channel: &str, user: &str) -> String {
+    format!("https://www.twitch.tv/popout/{channel}/viewercard/{user}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn localizes_numbers() {
+        assert_eq!(localize_number(0), "0");
+        assert_eq!(localize_number(999), "999");
+        assert_eq!(localize_number(1000), "1,000");
+        assert_eq!(localize_number(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn converts_timeout_buttons() {
+        let b = |unit: &str, amount| TimeoutButton {
+            unit: unit.into(),
+            amount,
+        };
+        assert_eq!(timeout_seconds(&b("s", 1)), 1);
+        assert_eq!(timeout_seconds(&b("m", 10)), 600);
+        assert_eq!(timeout_seconds(&b("h", 1)), 3600);
+        assert_eq!(timeout_seconds(&b("d", 1)), 86400);
+        assert_eq!(timeout_seconds(&b("w", 2)), 1_209_600);
+    }
+
+    #[test]
+    fn sets_whisper_targets() {
+        assert_eq!(set_whisper_target("", "forsen"), "/w forsen ");
+        assert_eq!(
+            set_whisper_target("hi there", "forsen"),
+            "/w forsen hi there"
+        );
+        assert_eq!(
+            set_whisper_target("/w pajlada hi", "forsen"),
+            "/w forsen hi"
+        );
+        assert_eq!(set_whisper_target(".w  pajlada", "forsen"), "/w forsen ");
+    }
+
+    #[test]
+    fn finds_a_users_messages() {
+        let mut chat = Message::system("");
+        chat.kind = MessageKind::Chat;
+        chat.set_sender_login(Some("forsen"));
+        assert!(is_users_message("Forsen", &chat));
+        assert!(!is_users_message("pajlada", &chat));
+        let timeout = Message::system("forsen has been timed out for 10m.");
+        assert!(is_users_message("forsen", &timeout));
+        let mut whisper = chat.clone();
+        whisper.set_whisper_to(Some("me"));
+        assert!(!is_users_message("forsen", &whisper));
+    }
+
+    #[test]
+    fn opens_by_name_or_id() {
+        let card = CardInfo::new(1, "id:123", "forsen", 4, true);
+        assert_eq!(card.user_id, "123");
+        assert!(card.user_name.is_empty());
+        assert_eq!(card.pronouns.as_deref(), Some("Pronouns: (loading...)"));
+        let card = CardInfo::new(2, "pajlada", "forsen", 4, false);
+        assert_eq!(card.user_name, "pajlada");
+        assert_eq!(card.title, "pajlada's Usercard - #forsen");
+        assert_eq!(card.pronouns, None);
+    }
+
+    #[test]
+    fn ignore_highlights_tells_exact_from_regex() {
+        let card = CardInfo::new(1, "forsen", "c", 1, false);
+        let exact = [BlacklistUser {
+            pattern: "forsen".into(),
+            regex: false,
+        }];
+        assert_eq!(card.ignore_highlights(&exact), (true, false));
+        let regex = [BlacklistUser {
+            pattern: "^for".into(),
+            regex: true,
+        }];
+        assert_eq!(card.ignore_highlights(&regex), (false, true));
+        assert_eq!(card.ignore_highlights(&[]), (false, false));
+    }
+}
