@@ -22,7 +22,7 @@ use super::SettingsWindow;
 use super::lists::SubTab;
 use super::table::{List, Store, TableId, TableOptions};
 use super::widgets::{color, *};
-use crate::input::{ChatInput, InputColors, InputEvent, Submit};
+use crate::input::{Cancelled, ChatInput, InputColors, InputEvent, Submit};
 
 const GREY: u32 = 0xbbbbbb;
 
@@ -252,10 +252,17 @@ impl SettingsWindow {
     fn actions_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let mut options = TableOptions::new(&moderation::ACTIONS_COLUMNS, &[]);
         // Clicking the icon cell picks an image; cancelling clears it.
-        options.on_cell_click = Some(|_, row, column, _, cx| {
+        options.on_cell_click = Some(|this, row, column, _, cx| {
             if column != 1 {
                 return;
             }
+            // The row may move while the dialog is open: find it again.
+            let Some(clicked) = this
+                .settings(cx)
+                .and_then(|s| moderation::load_actions(s).into_iter().nth(row))
+            else {
+                return;
+            };
             let paths = cx.prompt_for_paths(PathPromptOptions {
                 files: true,
                 directories: false,
@@ -263,17 +270,21 @@ impl SettingsWindow {
                 prompt: Some("Open Image".into()),
             });
             cx.spawn(async move |this, cx| {
-                let Ok(result) = paths.await else { return };
-                let icon = result
-                    .ok()
-                    .flatten()
+                // A failed dialog changes nothing; cancelling clears it.
+                let Ok(Ok(picked)) = paths.await else { return };
+                let icon = picked
                     .and_then(|p| p.into_iter().next())
                     .map(|p| file_url(&p))
                     .unwrap_or_default();
                 let _ = this.update(cx, |this, cx| {
                     this.update_settings(cx, |s| {
                         let mut rows = moderation::load_actions(s);
-                        if let Some(action) = rows.get_mut(row) {
+                        let at = if rows.get(row) == Some(&clicked) {
+                            Some(row)
+                        } else {
+                            rows.iter().position(|a| *a == clicked)
+                        };
+                        if let Some(action) = at.and_then(|i| rows.get_mut(i)) {
                             action.icon = icon;
                             moderation::store_actions(s, &rows);
                         }
@@ -335,6 +346,12 @@ impl SettingsWindow {
                         input.set_text_and_cursor(text, usize::MAX, cx)
                     });
                 }),
+                // The field takes Escape: close the open list or the dialog.
+                cx.subscribe_in(&input, window, |this, _, _: &Cancelled, window, cx| {
+                    this.escape(window, cx);
+                }),
+                // Show the stored value again once the field is left.
+                cx.on_blur(&input.focus_handle(cx), window, |_, _, cx| cx.notify()),
             ];
             self.moderation.durations.push((input, events));
         }
