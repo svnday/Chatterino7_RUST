@@ -13,6 +13,7 @@ mod quick_switcher;
 mod reply_thread;
 mod search;
 mod selection;
+mod settings;
 mod tab_history;
 mod typing;
 mod user_card;
@@ -146,6 +147,10 @@ pub struct ChatWindow {
     login: Option<login::Login>,
     /// The account switcher under the account button is open.
     account_popup: bool,
+    /// The open settings window.
+    settings_window: Option<settings::Handle>,
+    /// The settings window is being opened.
+    settings_opening: bool,
     /// When a click outside last closed the account switcher.
     account_popup_closed: Option<std::time::Instant>,
     /// `/accounts/current` as last followed.
@@ -238,6 +243,8 @@ impl ChatWindow {
             login: None,
             account_popup: false,
             account_popup_closed: None,
+            settings_window: None,
+            settings_opening: false,
             current_username: String::new(),
             images,
             inputs: HashMap::new(),
@@ -656,6 +663,7 @@ impl ChatWindow {
                 .child(SharedString::from(status)),
         )
         .child(self.account_button(cx))
+        .child(self.settings_button(cx))
         .child(
             div()
                 .id("switch-to-egui")

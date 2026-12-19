@@ -50,8 +50,8 @@ impl Row for CommandRow {
         self.command.show_in_msg_context_menu = value;
     }
     /// `checkCommandDuplicates`: duplicate triggers in yellow.
-    fn color(&self, column: usize) -> Option<egui::Color32> {
-        (column == 0 && self.duplicate).then_some(egui::Color32::YELLOW)
+    fn color(&self, column: usize) -> Option<u32> {
+        (column == 0 && self.duplicate).then_some(0xffff00)
     }
 }
 
