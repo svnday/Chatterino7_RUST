@@ -62,5 +62,6 @@ button. You can edit the release notes on GitHub afterwards.
   falls back to the previous release, and people who already installed the
   broken one stay on it until the fix is out.
 - **Updating failed on someone's PC**: the error is in
-  `%APPDATA%\Chatterino2-Rust\Misc\update-log.txt` (portable copies: `Misc`
+  `%APPDATA%\Rusterino\Misc\update-log.txt` (`%APPDATA%\Chatterino2-Rust\...`
+  while they are still on 0.1.0) (portable copies: `Misc`
   inside their folder). They can always download the installer again by hand.

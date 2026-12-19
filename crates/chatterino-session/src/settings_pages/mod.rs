@@ -2,13 +2,17 @@
 //! External tools), without a UI: each renderer draws the same
 //! [`view::Item`]s and applies the same search filter.
 
+pub mod about;
+pub mod commands;
 pub mod external_tools;
 pub mod filters;
 pub mod general;
 pub mod highlights;
 pub mod ignores;
+pub mod moderation;
 pub mod nicknames;
 pub mod notifications;
+pub mod plugins;
 pub mod table;
 pub mod tabs;
 pub mod view;
