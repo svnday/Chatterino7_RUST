@@ -29,9 +29,6 @@ use gpui::{
 
 use crate::images::{Images, Loaded, Lookup};
 
-/// `TimestampElement`'s default format.
-const TIMESTAMP_FORMAT: &str = "%-H:%M";
-
 /// The colors and sizes messages are drawn with.
 #[derive(Clone)]
 pub struct Style {
@@ -49,6 +46,14 @@ pub struct Style {
     pub watch_streak_header: bool,
     /// `showHeaderTimestamps`.
     pub header_timestamps: bool,
+    /// `MessageElementFlag::Timestamp`: `showTimestamps`, turned off for
+    /// a live channel's rows with `hideMessageTimestampsWhenLive` (see
+    /// [`Style::for_channel`]).
+    pub timestamps: bool,
+    /// `hideMessageTimestampsWhenLive`.
+    pub hide_timestamps_when_live: bool,
+    /// `timestampFormat`, a Qt time format like `h:mm`.
+    pub timestamp_format: SharedString,
     /// Messages drawn as nothing (`MessageLayout::actuallyLayout`):
     /// timed out or deleted ones, moderation lines, restricted users'.
     pub hide_moderated: bool,
@@ -328,6 +333,9 @@ impl Style {
             subscription_header: true,
             watch_streak_header: true,
             header_timestamps: false,
+            timestamps: true,
+            hide_timestamps_when_live: false,
+            timestamp_format: SharedString::from("h:mm"),
             hide_moderated: false,
             hide_moderation_actions: false,
             hide_restricted: false,
@@ -337,6 +345,25 @@ impl Style {
             badges: BadgeOptions::default(),
             pixels_per_point: 1.0,
         }
+    }
+
+    /// This style for a channel's rows: without timestamps while the
+    /// channel is live and `hideMessageTimestampsWhenLive` is on
+    /// (`ChannelView::getFlags`). Borrows unless that changes anything.
+    pub fn for_channel(&self, live: bool) -> std::borrow::Cow<'_, Style> {
+        if live && self.timestamps && self.hide_timestamps_when_live {
+            std::borrow::Cow::Owned(Style {
+                timestamps: false,
+                ..self.clone()
+            })
+        } else {
+            std::borrow::Cow::Borrowed(self)
+        }
+    }
+
+    /// `TimestampElement::formatTime`.
+    fn timestamp(&self, time: chrono::DateTime<chrono::Local>) -> String {
+        chatterino_core::logging::format_qt_time(time, &self.timestamp_format)
     }
 
     fn hides(&self, msg: &Message) -> bool {
@@ -1041,7 +1068,9 @@ impl Row<'_, '_> {
             // Only shown where several channels meet, such as /mentions.
             Word::ChannelName(_) => {}
             Word::Timestamp(time) => {
-                self.text(&time.format(TIMESTAMP_FORMAT).to_string(), style.system);
+                if style.timestamps {
+                    self.text(&style.timestamp(*time), style.system);
+                }
                 // AutoMod and suspicious user lines: the buttons act on
                 // the user named next (`eventsub/MessageBuilder.cpp`).
                 if let Some(msg) = self.msg {
@@ -1128,8 +1157,8 @@ fn build<'a, 'b>(
     {
         let reward = header.kind == HeaderKind::ChannelPointReward;
         let abnormal = header.kind == HeaderKind::AbnormalNonce;
-        if style.header_timestamps || reward || abnormal {
-            out.text(&msg.time.format(TIMESTAMP_FORMAT).to_string(), style.system);
+        if style.timestamps && (style.header_timestamps || reward || abnormal) {
+            out.text(&style.timestamp(msg.time), style.system);
         }
         for (i, word) in header.words.iter().enumerate() {
             // A redemption is text-colored, as is an abnormal nonce
@@ -1159,8 +1188,8 @@ fn build<'a, 'b>(
     {
         out.reply_context(reply);
     }
-    if !msg.is_redemption_line() {
-        out.text(&msg.time.format(TIMESTAMP_FORMAT).to_string(), style.system);
+    if !msg.is_redemption_line() && style.timestamps {
+        out.text(&style.timestamp(msg.time), style.system);
     }
     if msg.kind == MessageKind::System {
         // System lines are one color, links included, and have no emotes.
