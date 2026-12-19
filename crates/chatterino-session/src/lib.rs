@@ -6,6 +6,7 @@
 
 pub mod accounts;
 mod chat_options;
+pub mod chatter_list;
 pub mod commands;
 pub mod crash;
 pub mod emotes;
@@ -15,6 +16,7 @@ pub mod settings_pages;
 pub mod sound;
 pub mod streamer_mode;
 pub mod twitch_services;
+pub mod user_card;
 
 pub use chat_options::{BadgeOptions, badge_tooltip, completion_settings, disk_cache};
 pub use repaint::Repaint;
