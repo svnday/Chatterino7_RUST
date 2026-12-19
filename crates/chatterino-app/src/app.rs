@@ -1731,7 +1731,7 @@ impl ChatterinoApp {
         let shows = |id: SplitId| {
             self.find_split(id)
                 .and_then(|s| s.twitch_channel())
-                .is_some_and(|c| Channel::new(c).name == channel)
+                .is_some_and(|c| Channel::normalize_name(c) == channel)
         };
         if let Some(id) = self.focused.filter(|id| shows(*id)) {
             return Some(id);
@@ -3306,11 +3306,15 @@ impl ChatterinoApp {
         }
         self.follow_current_account();
         self.login_window();
-        let page_ctx = chatterino_session::settings_pages::page_context(&self.session);
         let ctx = ui.ctx().clone();
-        let closed = self
-            .settings_dialog
-            .show(&ctx, &mut self.session.settings, &page_ctx);
+        // Only an open dialog shows anything of the context.
+        let closed = if self.settings_dialog.is_open() {
+            let page_ctx = chatterino_session::settings_pages::page_context(&self.session);
+            self.settings_dialog
+                .show(&ctx, &mut self.session.settings, &page_ctx)
+        } else {
+            None
+        };
         // The Commands page edits the controller's list live
         // (`CommandController::items`); Ok writes `commands.json`.
         if let Some(edited) = self.settings_dialog.take_changed_commands() {
@@ -3323,7 +3327,9 @@ impl ChatterinoApp {
 
         self.track_selected_window(&ctx);
         self.update_drag_pointer(&ctx);
+        self.perf.part("setup");
         self.update_tab_highlights();
+        self.perf.part("highlights");
         self.active_window = self.session.layout.main_index().unwrap_or(0);
         self.title_bar_panel(ui, true);
         egui::CentralPanel::default()
@@ -3363,6 +3369,7 @@ impl eframe::App for ChatterinoApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.perf.frame_start(ui.ctx());
         self.draw(ui);
+        self.perf.part("rest");
         self.perf.frame_end();
     }
 
@@ -3650,7 +3657,7 @@ fn split_channel_name(split: &Split) -> Option<String> {
         "automod" => Some(AUTOMOD_CHANNEL.to_owned()),
         "live" => Some(LIVE_CHANNEL.to_owned()),
         "whispers" => Some(WHISPERS_CHANNEL.to_owned()),
-        _ => split.twitch_channel().map(|c| Channel::new(c).name),
+        _ => split.twitch_channel().map(Channel::normalize_name),
     }
 }
 

@@ -513,7 +513,7 @@ fn split_channels(split: &Split) -> impl Iterator<Item = String> {
     let multi = split.multi.iter().filter(|_| split.kind == "multi");
     split
         .twitch_channel()
-        .map(|c| Channel::new(c).name)
+        .map(Channel::normalize_name)
         .into_iter()
         .chain(multi.flat_map(|m| m.children.iter().cloned()))
 }
