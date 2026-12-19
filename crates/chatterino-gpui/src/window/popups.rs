@@ -118,7 +118,9 @@ impl ChatWindow {
     ) -> gpui::Div {
         self.open_popups(cx);
         self.windows.current = Some(uid.0);
+        let started = self.perf.draw_start();
         let contents = self.window_contents(window, cx);
+        self.perf.drawn(started);
         self.windows.current = self.windows.selected;
         let id = uid.0;
         let follow = self.follow_mouse(id, cx);
