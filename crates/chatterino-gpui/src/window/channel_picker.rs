@@ -125,8 +125,7 @@ impl ChatWindow {
                 if picker.pick.apply(&mut split) {
                     self.focus_split = Some(id);
                     let selected = self.selected_tab();
-                    if let Some(tab) = self.session.layout.main_window_mut().tabs.get_mut(selected)
-                    {
+                    if let Some(tab) = self.window_mut().tabs.get_mut(selected) {
                         tab.splits.insert(split, relative, Direction::Right);
                     }
                 }

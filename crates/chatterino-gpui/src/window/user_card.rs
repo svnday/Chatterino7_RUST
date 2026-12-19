@@ -186,7 +186,7 @@ impl ChatWindow {
             }
             CardAction::OpenChannelInTab(name) => {
                 let id = self.session.ids.next_id();
-                super::manage::add_tab(&mut self.session.layout, id, &name);
+                super::manage::add_tab(self.window_mut(), id, &name);
                 self.session.sync_channels(std::iter::empty());
                 self.session.save_layout();
                 self.focus_input = true;
