@@ -26,6 +26,7 @@ pub(super) enum SubTab {
     #[default]
     First,
     Second,
+    Third,
 }
 
 impl SettingsWindow {
@@ -61,6 +62,9 @@ impl SettingsWindow {
                     this.set_commands(edited, cx);
                 }),
             }),
+            TableId::LoggedChannels | TableId::ModerationActions => {
+                return Self::moderation_rows(id, settings);
+            }
             TableId::Filters => Box::new(List {
                 rows: filters::load(settings),
                 new_row: filters::quick_add_record,
@@ -70,11 +74,11 @@ impl SettingsWindow {
     }
 
     /// A small tab bar (`QTabWidget`).
-    fn sub_tabs(
+    pub(super) fn sub_tabs(
         &self,
         page: Tab,
         current: SubTab,
-        names: [&'static str; 2],
+        names: &[&'static str],
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let mut bar = div()
@@ -83,7 +87,10 @@ impl SettingsWindow {
             .gap(px(2.0))
             .border_b_1()
             .border_color(color(BORDER));
-        for (tab, name) in [SubTab::First, SubTab::Second].into_iter().zip(names) {
+        for (tab, name) in [SubTab::First, SubTab::Second, SubTab::Third]
+            .into_iter()
+            .zip(names.iter().copied())
+        {
             let active = tab == current;
             bar = bar.child(
                 div()
@@ -103,7 +110,7 @@ impl SettingsWindow {
         bar
     }
 
-    fn sub_tab(&self, page: Tab) -> SubTab {
+    pub(super) fn sub_tab(&self, page: Tab) -> SubTab {
         self.sub_tabs.get(&page).copied().unwrap_or_default()
     }
 
@@ -133,7 +140,7 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let current = self.sub_tab(Tab::Ignores);
-        let tabs = self.sub_tabs(Tab::Ignores, current, ["Messages", "Users"], cx);
+        let tabs = self.sub_tabs(Tab::Ignores, current, &["Messages", "Users"], cx);
         let content = match current {
             SubTab::First => {
                 let table = self.table(
@@ -151,7 +158,7 @@ impl SettingsWindow {
                     .child(div().flex_1().min_h_0().child(table))
                     .into_any_element()
             }
-            SubTab::Second => {
+            SubTab::Second | SubTab::Third => {
                 let items = self.ignores_users.clone();
                 let rows = self.rows(Tab::Ignores, &items, false, page_ctx, window, cx);
                 let mut users = page_ctx.blocked_users.clone();
@@ -197,7 +204,7 @@ impl SettingsWindow {
         let tabs = self.sub_tabs(
             Tab::LiveNotifications,
             current,
-            ["Options", "Selected Channels"],
+            &["Options", "Selected Channels"],
             cx,
         );
         let content = match current {
@@ -206,7 +213,7 @@ impl SettingsWindow {
                 self.rows(Tab::LiveNotifications, &items, false, page_ctx, window, cx)
                     .into_any_element()
             }
-            SubTab::Second => {
+            SubTab::Second | SubTab::Third => {
                 let table = self.table(
                     TableId::NotifiedChannels,
                     TableOptions::new(&notifications::COLUMNS, &[]),
