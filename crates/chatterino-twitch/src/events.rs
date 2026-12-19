@@ -92,6 +92,42 @@ impl EmoteRange {
         ranges
     }
 
+    /// Prefix of [`EmoteRange::id`] for a Twitch GIF (power-up) instead
+    /// of an emote; the rest is the GIPHY id.
+    pub const GIF_PREFIX: &'static str = "gif:";
+
+    /// Parses the `emotes` tag and the `gifs` tag
+    /// (`parseTwitchOccurrences`), sorted by position. A `gifs` entry is
+    /// `<start>-<end>|<giphy id>|<url>`; it becomes a range whose id is
+    /// [`EmoteRange::GIF_PREFIX`] and the GIPHY id.
+    pub fn parse_with_gifs(emotes: &str, gifs: &str) -> Vec<Self> {
+        let mut ranges = Self::parse_list(emotes);
+        if gifs.is_empty() {
+            return ranges;
+        }
+        ranges.extend(gifs.split(',').filter_map(|entry| {
+            let (range, rest) = entry.split_once('|')?;
+            let (id, link) = rest.split_once('|')?;
+            if id.is_empty() || link.is_empty() {
+                return None;
+            }
+            let (start, end) = range.split_once('-')?;
+            let (start, end) = (start.parse().ok()?, end.parse().ok()?);
+            (start <= end).then(|| Self {
+                id: format!("{}{id}", Self::GIF_PREFIX),
+                start,
+                end,
+            })
+        }));
+        ranges.sort_by_key(|r| r.start);
+        ranges
+    }
+
+    /// The GIPHY id of a Twitch GIF range.
+    pub fn gif_id(&self) -> Option<&str> {
+        self.id.strip_prefix(Self::GIF_PREFIX)
+    }
+
     /// The emote's name as it appears in `text`, if the range fits.
     pub fn name_in<'a>(&self, text: &'a str) -> Option<&'a str> {
         let mut indices = text.char_indices().map(|(i, _)| i).chain([text.len()]);
@@ -349,7 +385,10 @@ fn parse_chat_message(msg: &IrcMessage) -> Option<ChatMessage> {
         color: msg.tags.get("color").and_then(Color::parse_hex),
         badges: Badge::parse_list(msg.tags.get("badges").unwrap_or_default()),
         badge_info: Badge::parse_list(msg.tags.get("badge-info").unwrap_or_default()),
-        emotes: EmoteRange::parse_list(msg.tags.get("emotes").unwrap_or_default()),
+        emotes: EmoteRange::parse_with_gifs(
+            msg.tags.get("emotes").unwrap_or_default(),
+            msg.tags.get("gifs").unwrap_or_default(),
+        ),
         text,
         is_action,
         bits: msg.tags.get("bits").and_then(|b| b.parse().ok()),

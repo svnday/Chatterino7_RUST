@@ -960,6 +960,12 @@ impl Row<'_, '_> {
                     );
                 }
             }
+            // TODO: draw the GIF (`showTwitchGifs`); its link for now.
+            Word::TwitchGif { id, start, end } => {
+                let text = text.get(*start as usize..*end as usize).unwrap_or("");
+                let url = chatterino_core::words::twitch_gif_link(id);
+                self.link(text, link_color, false, ChatAction::OpenLink(url));
+            }
             Word::ChannelLink { .. } => {
                 if let Some((text, name)) = word.channel_link(text) {
                     self.link(text, link_color, false, ChatAction::JumpToChannel(name));

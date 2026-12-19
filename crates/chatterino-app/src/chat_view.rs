@@ -78,6 +78,8 @@ enum Item {
         /// Its images and page, for the context menu; one per emote of a
         /// layered emote.
         menu: Vec<ImageMenu>,
+        /// What clicking it does: Twitch GIFs open their page.
+        link: Option<ElementLink>,
     },
     /// A moderation button (`TwitchModerationElement`): an icon, or two
     /// short lines of text (`TextIconLayoutElement`), that runs a command.
@@ -388,6 +390,12 @@ pub struct ElementOptions {
     pub zero_width: bool,
     /// `removeSpacesBetweenEmotes`.
     pub remove_emote_spaces: bool,
+    /// `gigantifiedEmoteScale`.
+    pub gigantified_scale: f32,
+    /// `showTwitchGifs`: Twitch GIFs as images, else as links.
+    pub twitch_gifs: bool,
+    /// `twitchGifScale`.
+    pub twitch_gif_scale: f32,
 }
 
 impl Default for ElementOptions {
@@ -398,6 +406,9 @@ impl Default for ElementOptions {
             lowercase_links: true,
             zero_width: true,
             remove_emote_spaces: false,
+            gigantified_scale: 4.0,
+            twitch_gifs: true,
+            twitch_gif_scale: 1.0,
         }
     }
 }
@@ -410,6 +421,9 @@ impl ElementOptions {
             lowercase_links: settings.get(&keys::LOWERCASE_DOMAINS),
             zero_width: settings.get(&keys::ENABLE_ZERO_WIDTH_EMOTES),
             remove_emote_spaces: settings.get(&keys::REMOVE_SPACES_BETWEEN_EMOTES),
+            gigantified_scale: settings.get(&keys::GIGANTIFIED_EMOTE_SCALE),
+            twitch_gifs: settings.get(&keys::SHOW_TWITCH_GIFS),
+            twitch_gif_scale: settings.get(&keys::TWITCH_GIF_SCALE),
         }
     }
 }
@@ -1231,6 +1245,7 @@ impl ChatView {
                     width,
                     ppp,
                     style: std::cell::Cell::new(0),
+                    giant: false,
                 };
 
                 // Follow the channel, guessing heights for new messages.
@@ -1627,6 +1642,7 @@ impl ChatView {
                 let link = hovered.and_then(|(_, i)| match i {
                     Some(Item::Text { link, .. }) => link.clone(),
                     Some(Item::Button { link, .. }) => Some(link.clone()),
+                    Some(Item::Image { link, .. }) => link.clone(),
                     _ => None,
                 });
                 if link.is_some() {
@@ -2679,6 +2695,8 @@ struct LayoutCtx<'a> {
     /// Technorino's markdown style for the text being laid out
     /// ([`chatterino_core::markdown`] flags), 0 for none.
     style: std::cell::Cell<u8>,
+    /// The word being laid out is a gigantified emote.
+    giant: bool,
 }
 
 /// One element waiting for its line to finish.
@@ -2798,6 +2816,7 @@ impl Lines {
                     dim,
                     background,
                     menu,
+                    link,
                     ..
                 } => Item::Image {
                     rect: Rect::from_min_size(pos, p.size),
@@ -2806,6 +2825,7 @@ impl Lines {
                     dim,
                     background,
                     menu,
+                    link,
                 },
                 Item::Button {
                     image, lines, link, ..
@@ -2901,7 +2921,8 @@ impl LayoutCtx<'_> {
             | Word::ChannelLink { .. }
             | Word::Styled { .. }
             | Word::Emote { .. }
-            | Word::Cheer(_) => {}
+            | Word::Cheer(_)
+            | Word::TwitchGif { .. } => {}
         }
     }
 
@@ -3152,6 +3173,7 @@ impl LayoutCtx<'_> {
         };
         let item = Item::Image {
             rect: Rect::NOTHING,
+            link: None,
             layers: drawn,
             tooltip,
             dim,
@@ -3180,13 +3202,55 @@ impl LayoutCtx<'_> {
         lines.emote_spaced = trailing_space && !emoji;
     }
 
+    /// `addTwitchGif`: the GIF on a line of its own, scaled by
+    /// `twitchGifScale` and shrunk to fit (`TwitchGifElement`), or a link
+    /// to it without `showTwitchGifs`.
+    fn twitch_gif(&mut self, lines: &mut Lines, id: &str, original: &str) {
+        let url = chatterino_core::words::twitch_gif_link(id);
+        if !self.elements.twitch_gifs {
+            let font = self.fonts.medium.clone();
+            let link = Some(ElementLink::Url(url));
+            self.text_with_link(lines, original, self.colors.link, true, link, &font);
+            return;
+        }
+        let set = chatterino_core::words::twitch_gif_images(id);
+        let scale = self.elements.twitch_gif_scale;
+        let Some(image) = set.best_usable(self.ppp * scale, |url| self.images.failed(url)) else {
+            return;
+        };
+        let mut size = match self.images.get(&image.url) {
+            Some(loaded) => vec2(
+                loaded.size[0] as f32 * image.scale,
+                loaded.size[1] as f32 * image.scale,
+            ),
+            None => vec2(set.size[0], set.size[1]),
+        } * scale;
+        lines.break_line();
+        if size.x > lines.max_width && size.x > 0.0 {
+            size *= lines.max_width / size.x;
+        }
+        let item = Item::Image {
+            rect: Rect::NOTHING,
+            link: Some(ElementLink::Url(url)),
+            layers: vec![(image.url.clone(), size)],
+            tooltip: vec![(None, original.to_owned())],
+            dim: false,
+            background: None,
+            menu: Vec::new(),
+        };
+        lines.add(size, true, true, item, (original.to_owned(), true));
+    }
+
     /// `EmoteElement::addToContainer`: an emote's image for the scale
     /// times `emoteScale`, sized by it; `None` without emote images.
     fn emote_image(&mut self, set: &ImageSet) -> Option<(String, Vec2)> {
         if !self.elements.emote_images {
             return None;
         }
-        let scale = self.elements.emote_scale;
+        let mut scale = self.elements.emote_scale;
+        if self.giant {
+            scale *= self.elements.gigantified_scale;
+        }
         let image = set.best_usable(self.ppp * scale, |url| self.images.failed(url))?;
         let size = match self.images.get(&image.url) {
             Some(loaded) => vec2(
@@ -3493,6 +3557,7 @@ impl LayoutCtx<'_> {
         };
         let item = Item::Image {
             rect: Rect::NOTHING,
+            link: None,
             layers: vec![(url, size)],
             tooltip,
             dim: false,
@@ -3537,6 +3602,7 @@ impl LayoutCtx<'_> {
             let large = image.images.best_for(3.0).map(|i| i.url.clone());
             let item = Item::Image {
                 rect: Rect::NOTHING,
+                link: None,
                 layers: vec![(url, size)],
                 tooltip: vec![(
                     large,
@@ -3593,6 +3659,7 @@ impl LayoutCtx<'_> {
         };
         let item = Item::Image {
             rect: Rect::NOTHING,
+            link: None,
             layers: vec![(url, size)],
             tooltip: vec![(None, "Twitch".to_owned())],
             dim: false,
@@ -3615,6 +3682,7 @@ impl LayoutCtx<'_> {
         let large = images.best_for(3.0).map(|i| i.url.clone());
         let item = Item::Image {
             rect: Rect::NOTHING,
+            link: None,
             layers: vec![(url, size)],
             tooltip: vec![(large, badge.tooltip.clone())],
             dim,
@@ -3664,7 +3732,18 @@ impl LayoutCtx<'_> {
     }
 
     fn words(&mut self, lines: &mut Lines, msg: &Message, color: Color32, dim: bool) {
-        for word in &msg.words {
+        // `addTwitchEmote(.., gigantified)`: a gigantified emote power-up
+        // makes the message's last Twitch emote bigger.
+        let giant = if msg.traits.gigantified_emote {
+            msg.words.iter().rposition(|w| {
+                matches!(w, Word::Emote { emote, .. }
+                    if emote.provider == chatterino_providers::Provider::Twitch)
+            })
+        } else {
+            None
+        };
+        for (n, word) in msg.words.iter().enumerate() {
+            self.giant = giant == Some(n);
             match word {
                 Word::Text(_) | Word::Span { .. } => {
                     for text in word.plain_words(&msg.text) {
@@ -3698,6 +3777,7 @@ impl LayoutCtx<'_> {
                     } else if let Some((url, size)) = self.emote_image(&emote.images) {
                         let item = Item::Image {
                             rect: Rect::NOTHING,
+                            link: None,
                             layers: vec![(url, size)],
                             tooltip: vec![(large, emote.tooltip.clone())],
                             dim,
@@ -3712,6 +3792,10 @@ impl LayoutCtx<'_> {
                         .color
                         .map_or(color, |[r, g, b]| Color32::from_rgb(r, g, b));
                     self.text(lines, &amount, color, true);
+                }
+                Word::TwitchGif { id, start, end } => {
+                    let original = msg.text.get(*start as usize..*end as usize).unwrap_or("");
+                    self.twitch_gif(lines, id, original);
                 }
                 Word::Emote {
                     emote,
@@ -5037,12 +5121,16 @@ mod cost {
     /// The image items' rects and the text of a one-message view laid out
     /// with the given element options.
     fn lay_out_with(options: ElementOptions, text: &str) -> (Vec<Rect>, String) {
+        lay_out_message(options, chat_message(text))
+    }
+
+    fn lay_out_message(options: ElementOptions, msg: Message) -> (Vec<Rect>, String) {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let ctx = egui::Context::default();
         let mut images = test_images(&ctx, &rt, "cv-test");
         let badges = Badges::default();
         let mut channel = Channel::with_limit("forsen", 10);
-        channel.push(chat_message(text));
+        channel.push(msg);
         let mut view = ChatView::default();
         view.set_element_options(options);
         for _ in 0..3 {
@@ -5109,6 +5197,52 @@ mod cost {
             copied.contains("Kappa") && copied.contains("Example.COM/Path"),
             "{copied:?}"
         );
+    }
+
+    /// A gigantified emote power-up draws the last Twitch emote at
+    /// `gigantifiedEmoteScale`; Twitch GIFs get their own line, scaled,
+    /// or are links without `showTwitchGifs`.
+    #[test]
+    fn power_up_settings_apply() {
+        let mut msg = chat_message("Kappa Kappa");
+        msg.traits.gigantified_emote = true;
+        let options = ElementOptions {
+            gigantified_scale: 3.0,
+            ..ElementOptions::default()
+        };
+        let (rects, _) = lay_out_message(options, msg);
+        let [small, giant] = rects[..] else {
+            panic!("{rects:?}")
+        };
+        assert_eq!(giant.size(), small.size() * 3.0);
+
+        let gif = || {
+            let mut msg = chat_message("look GIFNAME");
+            msg.words.push(Word::TwitchGif {
+                id: "abc".into(),
+                start: 5,
+                end: 12,
+            });
+            msg
+        };
+        let options = ElementOptions {
+            twitch_gif_scale: 0.5,
+            ..ElementOptions::default()
+        };
+        let (rects, copied) = lay_out_message(options, gif());
+        let [image] = rects[..] else {
+            panic!("{rects:?}")
+        };
+        assert_eq!(image.size(), vec2(50.0, 50.0));
+        assert!(copied.contains("GIFNAME"), "{copied:?}");
+
+        let links = ElementOptions {
+            twitch_gifs: false,
+            ..ElementOptions::default()
+        };
+        let (rects, copied) = lay_out_message(links, gif());
+        assert!(rects.is_empty(), "{rects:?}");
+        assert!(copied.contains("GIFNAME"), "{copied:?}");
     }
 
     /// Unchecking "Show timestamps" or picking a format applies to the

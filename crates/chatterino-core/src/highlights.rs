@@ -1062,6 +1062,9 @@ pub struct MessageTraits {
     pub watch_streak: bool,
     pub uncategorized_notification: bool,
     pub subscribed_thread: bool,
+    /// `gigantified-emote-message` (`TextState::gigantifiedEmote`): the
+    /// last Twitch emote is drawn at `gigantifiedEmoteScale`.
+    pub gigantified_emote: bool,
 }
 
 /// `HelixAnnouncementColor`, from the `msg-param-color` tag.

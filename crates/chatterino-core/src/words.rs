@@ -56,6 +56,27 @@ pub enum Word {
     /// Plain words in Technorino's markdown styles ([`crate::markdown`]),
     /// markers left out: a range of the message text.
     Styled { start: u32, end: u32, style: u8 },
+    /// A Twitch GIF power-up (`TwitchGifElement`): its GIPHY id, and its
+    /// text in the message (`start..end`), shown as a link when GIFs are
+    /// turned off.
+    TwitchGif { id: Box<str>, start: u32, end: u32 },
+}
+
+/// `addTwitchGif`: where a Twitch GIF links to.
+pub fn twitch_gif_link(id: &str) -> String {
+    format!("https://i.giphy.com/{id}.webp")
+}
+
+/// `addTwitchGif`: the GIF's images, 100x100 at 1x and 200x200 at 2x.
+pub fn twitch_gif_images(id: &str) -> chatterino_providers::ImageSet {
+    chatterino_providers::ImageSet::from_urls(
+        [
+            Some(format!("https://media4.giphy.com/media/{id}/100.webp")),
+            Some(format!("https://media4.giphy.com/media/{id}/200.webp")),
+            None,
+        ],
+        [100.0, 100.0],
+    )
 }
 
 impl Word {
@@ -389,6 +410,18 @@ pub fn split_with(
         {
             push_text(&mut words, begin, current);
         }
+        if let Some(range) = special
+            && let Some(id) = range.gif_id()
+        {
+            // `addTwitchGif`.
+            words.push(Word::TwitchGif {
+                id: id.into(),
+                start: byte_at(range.start) as u32,
+                end: byte_at(range.end + 1) as u32,
+            });
+            current = range.end + 1;
+            continue;
+        }
         if let Some(range) = special {
             let name = &text[byte_at(range.start)..byte_at(range.end + 1)];
             current = range.end + 1;
@@ -671,6 +704,27 @@ mod tests {
         let ranges = EmoteRange::parse_list("25:3-7");
         let words = split("日本 Kappa123", &ranges, &none, &none);
         assert_eq!(describe(&words), ["日本", "<Kappa:Twitch nospace>", "123"]);
+    }
+
+    #[test]
+    fn twitch_gifs_become_their_own_words() {
+        let none = EmoteSets::default();
+        let ranges = EmoteRange::parse_with_gifs(
+            "25:6-10",
+            "0-4|g1D|https://media.giphy.com/x.gif,bad,12-14|g2|",
+        );
+        let text = "Hello Kappa lol";
+        let words = split(text, &ranges, &none, &none);
+        let gif = Word::TwitchGif {
+            id: "g1D".into(),
+            start: 0,
+            end: 5,
+        };
+        assert_eq!(words[0], gif);
+        assert!(matches!(&words[1], Word::Emote { .. }), "{words:?}");
+        // The entry without a URL stays text.
+        assert_eq!(words[2].plain(text), Some("lol"));
+        assert_eq!(words.len(), 3);
     }
 
     #[test]

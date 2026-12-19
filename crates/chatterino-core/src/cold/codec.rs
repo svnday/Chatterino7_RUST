@@ -276,6 +276,12 @@ impl Writer<'_> {
                 self.u(u64::from(*end));
                 self.out.push(*style);
             }
+            Word::TwitchGif { id, start, end } => {
+                self.out.push(13);
+                self.s(id);
+                self.u(u64::from(*start));
+                self.u(u64::from(*end));
+            }
         }
     }
 }
@@ -318,8 +324,10 @@ mod trait_bit {
     pub const UNCATEGORIZED_NOTIFICATION: u32 = 1 << 8;
     pub const SUBSCRIBED_THREAD: u32 = 1 << 9;
     pub const RESTRICTED: u32 = 1 << 10;
-    /// The announcement color, in the bits from here up.
+    /// The announcement color, in the three bits from here up.
     pub const COLOR_SHIFT: u32 = 11;
+    pub const COLOR_MASK: u32 = 0b111;
+    pub const GIGANTIFIED_EMOTE: u32 = 1 << 16;
 }
 
 fn bits(pairs: &[(bool, u32)]) -> u32 {
@@ -518,6 +526,7 @@ pub(super) fn encode(msg: &Message, out: &mut Vec<u8>, tables: &mut Tables) {
             watch_streak,
             uncategorized_notification,
             subscribed_thread,
+            gigantified_emote,
         } = *traits;
         let color = match announcement_color {
             AnnouncementColor::Primary => 0,
@@ -541,6 +550,7 @@ pub(super) fn encode(msg: &Message, out: &mut Vec<u8>, tables: &mut Tables) {
             ),
             (subscribed_thread, trait_bit::SUBSCRIBED_THREAD),
             (restricted, trait_bit::RESTRICTED),
+            (gigantified_emote, trait_bit::GIGANTIFIED_EMOTE),
         ]) | color << trait_bit::COLOR_SHIFT;
         w.u(u64::from(traits));
     }
@@ -827,6 +837,11 @@ impl<'a> Reader<'a> {
                     style: self.byte()?,
                 }
             }
+            13 => {
+                let id = self.s()?.into();
+                let (start, end) = self.span()?;
+                Word::TwitchGif { id, start, end }
+            }
             _ => return None,
         })
     }
@@ -981,7 +996,7 @@ pub(super) fn decode(r: &mut Reader<'_>) -> Option<Message> {
             received_whisper: on(trait_bit::RECEIVED_WHISPER),
             subscription: on(trait_bit::SUBSCRIPTION),
             announcement: on(trait_bit::ANNOUNCEMENT),
-            announcement_color: match t >> trait_bit::COLOR_SHIFT {
+            announcement_color: match (t >> trait_bit::COLOR_SHIFT) & trait_bit::COLOR_MASK {
                 0 => AnnouncementColor::Primary,
                 1 => AnnouncementColor::Blue,
                 2 => AnnouncementColor::Green,
@@ -997,6 +1012,7 @@ pub(super) fn decode(r: &mut Reader<'_>) -> Option<Message> {
             watch_streak: on(trait_bit::WATCH_STREAK),
             uncategorized_notification: on(trait_bit::UNCATEGORIZED_NOTIFICATION),
             subscribed_thread: on(trait_bit::SUBSCRIBED_THREAD),
+            gigantified_emote: on(trait_bit::GIGANTIFIED_EMOTE),
         };
     }
     if on(flag::HAS_CLIENT) {
@@ -1202,8 +1218,15 @@ mod tests {
             restricted: true,
             watch_streak: true,
             uncategorized_notification: true,
+            gigantified_emote: true,
+            announcement_color: AnnouncementColor::Purple,
             ..MessageTraits::default()
         };
+        flags.words.push(Word::TwitchGif {
+            id: "gif1".into(),
+            start: 0,
+            end: 1,
+        });
         assert_eq!(round_trip(&flags), flags);
         for client in [
             Client::Unknown,

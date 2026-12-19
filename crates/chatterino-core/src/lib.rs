@@ -162,6 +162,7 @@ pub fn traits_from_msg_id(msg_id: &str, announcement_color: Option<&str>) -> Mes
     match msg_id {
         "" => {}
         "highlighted-message" => t.redeemed = true,
+        "gigantified-emote-message" => t.gigantified_emote = true,
         id if SUB_MESSAGE_TYPES.contains(&id) => t.subscription = true,
         "announcement" => {
             t.announcement = true;
