@@ -118,8 +118,14 @@ impl Images {
         let done = self.done_tx.clone();
         let repaint = self.repaint.clone();
         self.runtime.spawn(async move {
-            let loaded = match cache.get(&client, &url).await {
-                Ok((bytes, _)) => {
+            // A moderation button's own icon is a file on disk.
+            let fetched = if url.starts_with("file:") {
+                chatterino_session::read_local_image(&url).await
+            } else {
+                cache.get(&client, &url).await.map(|(bytes, _)| bytes)
+            };
+            let loaded = match fetched {
+                Ok(bytes) => {
                     let loaded = load(bytes);
                     if loaded.is_none() {
                         tracing::warn!(%url, "image is in a format the GPUI renderer can't show");

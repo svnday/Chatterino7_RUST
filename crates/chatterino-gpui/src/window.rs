@@ -832,6 +832,9 @@ impl ChatWindow {
 impl Render for ChatWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.style.pixels_per_point = window.scale_factor();
+        if let Some(style) = &mut self.moderation_style {
+            style.pixels_per_point = window.scale_factor();
+        }
         self.focus_emote_picker(window, cx);
         self.forget_layouts();
         self.prepare_popups(window, cx);
