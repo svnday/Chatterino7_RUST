@@ -225,6 +225,7 @@ impl Channel {
             moderation: crate::moderation::ModerationOptions::default(),
             replies: crate::threads::ReplyOptions::default(),
             similarity: crate::similarity::SimilarityOptions::default(),
+            open_room_ids: &[],
         };
         self.build_recent_messages_highlighted(lines, &highlighter)
     }
@@ -366,6 +367,7 @@ impl ChatState {
             moderation: self.moderation,
             replies: self.replies,
             similarity: self.similarity,
+            open_room_ids: &[],
         };
         let channel = self.channels.iter_mut().find(|c| c.name == name)?;
         Some(channel.build_recent_messages_highlighted(lines, &highlighter))

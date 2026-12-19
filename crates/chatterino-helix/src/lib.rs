@@ -1846,6 +1846,44 @@ impl Helix {
             .next())
     }
 
+    /// `Helix::getSharedChatSession`: the broadcaster IDs in the channel's
+    /// shared chat session, empty when there is none.
+    /// <https://dev.twitch.tv/docs/api/reference#get-shared-chat-session>
+    pub async fn get_shared_chat_session(
+        &self,
+        broadcaster_id: &str,
+    ) -> Result<Vec<String>, Error> {
+        #[derive(serde::Deserialize)]
+        struct Participant {
+            broadcaster_id: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct Session {
+            #[serde(default)]
+            participants: Vec<Participant>,
+        }
+        let response = self
+            .send(self.request(
+                Method::GET,
+                "shared_chat/session",
+                &[("broadcaster_id", broadcaster_id)],
+            ))
+            .await
+            .map_err(forwarded_or_status)?;
+        Ok(response
+            .json::<Data<Session>>()?
+            .data
+            .into_iter()
+            .next()
+            .map(|s| {
+                s.participants
+                    .into_iter()
+                    .map(|p| p.broadcaster_id)
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
     /// `Helix::unpinChatMessage`.
     /// <https://dev.twitch.tv/docs/api/reference#unpin-chat-message>
     ///

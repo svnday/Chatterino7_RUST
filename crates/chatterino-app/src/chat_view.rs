@@ -3976,6 +3976,12 @@ impl LayoutCtx<'_> {
 
     fn badges(&mut self, lines: &mut Lines, msg: &Message, dim: bool) {
         let opts = self.badge_options;
+        // `BadgeSharedChannel`: the shared chat source comes first.
+        for b in &msg.rare.external_badges {
+            if b.source == BadgeSource::SharedChat {
+                self.external_badge(lines, b, dim);
+            }
+        }
         for badge in msg.badges.iter() {
             if !opts.shows_twitch(&badge.name) {
                 continue;
