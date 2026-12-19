@@ -17,7 +17,7 @@ use gpui::{
 use super::ChatWindow;
 use super::dialogs::Dialog;
 use super::manage::PromptKind;
-use crate::input::{Cancelled, ChatInput, InputEvent};
+use crate::input::{Cancelled, ChatInput, InputEvent, Submit};
 use crate::message::theme_color;
 
 const WINDOW_SIZE: (f32, f32) = (750.0, 450.0);
@@ -38,7 +38,7 @@ pub(super) struct FollowedDialog {
     /// The row menu: its channel and where it opened.
     menu: Option<(String, Point<Pixels>)>,
     focus: bool,
-    _events: [Subscription; 2],
+    _events: [Subscription; 3],
 }
 
 impl FollowedDialog {
@@ -101,7 +101,21 @@ impl ChatWindow {
                 cx.notify();
             }
         });
+        // Enter empties the field: the search stays.
+        let submitted = cx.subscribe(&search, |_, input, Submit(text), cx| {
+            let text = text.clone();
+            input.update(cx, |input, cx| {
+                input.set_text_and_cursor(&text, usize::MAX, cx)
+            });
+        });
+        // Escape closes the row menu first.
         let cancelled = cx.subscribe(&search, move |this, _, _: &Cancelled, cx| {
+            if let Some(Dialog::Followed(followed)) = this.dialogs.get_mut(id)
+                && !followed.escape()
+            {
+                cx.notify();
+                return;
+            }
             this.close_dialog(id, cx);
         });
         let mut followed = FollowedDialog {
@@ -109,7 +123,7 @@ impl ChatWindow {
             search,
             menu: None,
             focus: true,
-            _events: [edited, cancelled],
+            _events: [edited, submitted, cancelled],
         };
         followed.data.load(&self.followed_env());
         self.open_dialog(id, Dialog::Followed(Box::new(followed)), WINDOW_SIZE, cx);
@@ -465,7 +479,7 @@ fn followed_row(
                 if let Some(Dialog::Followed(f)) = this.dialogs.get_mut(dialog) {
                     f.data.selected = Some(id.clone());
                 }
-                if event.click_count >= 2 {
+                if event.click_count == 2 {
                     this.followed_action(dialog, RowAction::OpenTab(login.clone()), cx);
                 }
                 cx.notify();

@@ -760,7 +760,10 @@ impl Render for ChatWindow {
         if std::mem::take(&mut self.focus_prompt) {
             self.focus_prompt(window, cx);
             self.focus_input = false;
-        } else if std::mem::take(&mut self.focus_input) && self.prompt.is_none() {
+        } else if std::mem::take(&mut self.focus_input)
+            && self.prompt.is_none()
+            && !self.overlay_open()
+        {
             self.focus_first_input(window, cx);
         }
         let size = window.viewport_size();

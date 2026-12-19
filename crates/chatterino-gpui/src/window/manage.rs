@@ -91,6 +91,7 @@ pub(super) fn close_tab(layout: &mut WindowLayout, index: usize) {
 
 impl ChatWindow {
     pub(super) fn open_prompt(&mut self, kind: PromptKind, cx: &mut Context<Self>) {
+        self.menu = None;
         // Splits get the full channel picker.
         match kind {
             PromptKind::AddSplit(relative) => {

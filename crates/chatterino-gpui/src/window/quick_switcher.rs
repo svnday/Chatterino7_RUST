@@ -36,11 +36,16 @@ impl ChatWindow {
             cx.notify();
             return;
         }
+        // One overlay at a time.
+        self.prompt = None;
+        self.dialogs.picker = None;
         let input = cx.new(|cx| ChatInput::new(self.input_colors(), cx));
-        let submitted = cx.subscribe(&input, |this, _, _: &Submit, cx| {
+        // The field empties itself before it says what it held.
+        let submitted = cx.subscribe(&input, |this, _, Submit(text), cx| {
             let selected = this.dialogs.switcher.as_ref().map(|s| s.selected);
             if let Some(selected) = selected {
-                this.choose_switcher_item(selected, cx);
+                let text = text.clone();
+                this.choose_switcher_item(&text, selected, cx);
             }
         });
         let cancelled = cx.subscribe(&input, |this, _, _: &Cancelled, cx| {
@@ -53,7 +58,13 @@ impl ChatWindow {
                 InputEvent::History(false) | InputEvent::Complete(true) => 1,
                 _ => return,
             };
-            let count = this.switcher_items(cx).len().max(1);
+            let text = this
+                .dialogs
+                .switcher
+                .as_ref()
+                .map(|s| s.input.read(cx).text().to_owned())
+                .unwrap_or_default();
+            let count = this.switcher_items(&text).len().max(1);
             if let Some(switcher) = &mut this.dialogs.switcher {
                 switcher.selected =
                     (switcher.selected as isize + step).rem_euclid(count as isize) as usize;
@@ -92,11 +103,13 @@ impl ChatWindow {
             .unwrap_or_default()
     }
 
-    /// The rows for the text typed so far.
-    fn switcher_items(&self, cx: &gpui::App) -> Vec<Item> {
-        let Some(switcher) = &self.dialogs.switcher else {
-            return Vec::new();
-        };
+    /// Whether the quick switcher or the channel picker has the keys.
+    pub(super) fn overlay_open(&self) -> bool {
+        self.dialogs.switcher.is_some() || self.dialogs.picker.is_some()
+    }
+
+    /// The rows for `text`.
+    fn switcher_items(&self, text: &str) -> Vec<Item> {
         let tabs = self.switcher_tabs();
         // There's no tab visit history here yet: with no text, the other
         // tabs in their order.
@@ -107,11 +120,11 @@ impl ChatWindow {
             .filter(|(i, _)| *i != selected)
             .map(|(_, tab)| tab.uid)
             .collect();
-        suggestions(&tabs, &history, switcher.input.read(cx).text())
+        suggestions(&tabs, &history, text)
     }
 
-    fn choose_switcher_item(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(item) = self.switcher_items(cx).get(index).cloned() else {
+    fn choose_switcher_item(&mut self, text: &str, index: usize, cx: &mut Context<Self>) {
+        let Some(item) = self.switcher_items(text).get(index).cloned() else {
             return;
         };
         self.dialogs.switcher = None;
@@ -153,14 +166,21 @@ impl ChatWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        let items = self.switcher_items(cx);
+        let text = self
+            .dialogs
+            .switcher
+            .as_ref()?
+            .input
+            .read(cx)
+            .text()
+            .to_owned();
+        let items = self.switcher_items(&text);
         let tabs = self.switcher_tabs();
         let switcher = self.dialogs.switcher.as_mut()?;
         if std::mem::take(&mut switcher.focus) {
             window.focus(&switcher.input.focus_handle(cx), cx);
             self.focus_input = false;
         }
-        let text = switcher.input.read(cx).text().to_owned();
         if text != switcher.text {
             switcher.text = text.clone();
             switcher.selected = 0;
@@ -201,7 +221,10 @@ impl ChatWindow {
                 .overflow_hidden()
                 .when(i == selected, |row| row.bg(highlight))
                 .hover(|row| row.bg(highlight))
-                .on_click(cx.listener(move |this, _, _, cx| this.choose_switcher_item(i, cx)))
+                .on_click({
+                    let text = text.clone();
+                    cx.listener(move |this, _, _, cx| this.choose_switcher_item(&text, i, cx))
+                })
                 .child(SharedString::from(item.label(&tabs)))
         });
         let panel = div()

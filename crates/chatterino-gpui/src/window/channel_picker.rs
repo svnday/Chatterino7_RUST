@@ -37,6 +37,9 @@ pub(super) struct ChannelPicker {
 
 impl ChatWindow {
     pub(super) fn open_channel_picker(&mut self, target: Target, cx: &mut Context<Self>) {
+        // One overlay at a time.
+        self.prompt = None;
+        self.dialogs.switcher = None;
         let current = match target {
             Target::Change(id) => self.find_split(id),
             Target::NewSplit(_) => None,
@@ -101,6 +104,11 @@ impl ChatWindow {
             return;
         };
         self.focus_input = true;
+        // Afterwards typing goes to the split the picker was about.
+        match picker.target {
+            Target::Change(id) | Target::NewSplit(Some(id)) => self.focus_split = Some(id),
+            Target::NewSplit(None) => {}
+        }
         if picker.pick.kind == "multi" {
             // A channel typed but not added yet counts.
             picker.pick.multi_text = picker.multi_text.read(cx).text().to_owned();
@@ -124,7 +132,6 @@ impl ChatWindow {
                 }
             }
             Target::Change(id) => {
-                self.focus_split = Some(id);
                 let split = self
                     .session
                     .layout

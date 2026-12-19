@@ -15,7 +15,7 @@ use gpui::{
 
 use super::ChatWindow;
 use super::dialogs::Dialog;
-use crate::input::{ChatInput, Submit};
+use crate::input::{Cancelled, ChatInput, Submit};
 use crate::message::{Assets, message_row, theme_color};
 
 const THREAD_SIZE: (f32, f32) = (400.0, 400.0);
@@ -32,7 +32,7 @@ pub(super) struct ThreadDialog {
     input: Entity<ChatInput>,
     pinned: bool,
     focus: bool,
-    _events: [Subscription; 1],
+    _events: [Subscription; 2],
 }
 
 impl ThreadDialog {
@@ -98,6 +98,9 @@ impl ChatWindow {
             let text = text.clone();
             this.send_thread_reply(id, &text, cx);
         });
+        let cancelled = cx.subscribe(&input, move |this, _, _: &Cancelled, cx| {
+            this.close_dialog(id, cx);
+        });
         let list = ListState::new(0, ListAlignment::Bottom, px(200.0));
         list.set_follow_mode(FollowMode::Tail);
         let dialog = ThreadDialog {
@@ -110,7 +113,7 @@ impl ChatWindow {
             input,
             pinned: false,
             focus: true,
-            _events: [submitted],
+            _events: [submitted, cancelled],
         };
         self.open_dialog(id, Dialog::Thread(Box::new(dialog)), THREAD_SIZE, cx);
     }
@@ -122,8 +125,14 @@ impl ChatWindow {
         };
         let (split, channel, root_id) =
             (thread.split, thread.channel.clone(), thread.root_id.clone());
+        if self.session.state.channel(&channel).is_none() {
+            return;
+        }
         self.command_channel.clone_from(&channel);
         commands::run_input(self, &channel, split, text, Some(&root_id));
+        if let Some(text) = self.copied.take() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
         self.open_requested_dialogs(cx);
         self.sync_views(cx);
         cx.notify();
@@ -192,6 +201,8 @@ impl ChatWindow {
             return div().into_any_element();
         };
         let Some(channel) = self.session.state.channel(&thread.channel) else {
+            // The channel was left: nothing to show any more.
+            self.close_dialog(id, cx);
             return div().into_any_element();
         };
         let live = channel.threads.get(&thread.root_id);
@@ -202,15 +213,20 @@ impl ChatWindow {
         let Some(Dialog::Thread(thread)) = self.dialogs.get_mut(id) else {
             return div().into_any_element();
         };
-        let changed = messages.len() != thread.shown.len()
-            || messages
-                .iter()
-                .zip(&thread.shown)
-                .any(|(a, b)| !Arc::ptr_eq(a, b));
-        if changed {
+        // Replies only arrive at the end; anything else starts over.
+        let same = |a: &Arc<Message>, b: &Arc<Message>| a.seq == b.seq && a.id == b.id;
+        let kept = thread.shown.len();
+        let appended =
+            messages.len() >= kept && messages.iter().zip(&thread.shown).all(|(a, b)| same(a, b));
+        if appended {
+            if messages.len() > kept {
+                thread.list.splice(kept..kept, messages.len() - kept);
+            }
+        } else {
             thread.list.reset(messages.len());
-            thread.shown = messages;
         }
+        // The rows show the latest copies (deletions, edits).
+        thread.shown = messages;
         if std::mem::take(&mut thread.focus) && writable {
             window.focus(&thread.input.focus_handle(cx), cx);
         }
