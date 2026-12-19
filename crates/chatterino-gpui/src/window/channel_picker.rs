@@ -1,0 +1,429 @@
+//! The channel picker (`SelectChannelDialog`) for a new split or a
+//! split's "Change channel": a Twitch channel, whispers, mentions, live,
+//! AutoMod, or several channels in one split (chatterino7's "Multi").
+//! Drawn over the main window like the prompts; what it edits is
+//! `chatterino_core::channel_pick`, as in egui.
+
+use chatterino_core::channel_pick::{self, ChannelPick};
+use chatterino_core::layout::{Direction, Split, SplitId};
+use chatterino_core::multi_channel::IndicatorMode;
+use gpui::{
+    Context, Div, Entity, Focusable, MouseButton, SharedString, Subscription, Window, div,
+    prelude::*, px, rgba,
+};
+
+use super::ChatWindow;
+use crate::input::{Cancelled, ChatInput, InputEvent, Submit};
+use crate::message::theme_color;
+
+/// Which split the picked channel goes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Target {
+    /// A new split, right of this one (or the tab's first).
+    NewSplit(Option<SplitId>),
+    Change(SplitId),
+}
+
+pub(super) struct ChannelPicker {
+    target: Target,
+    pick: ChannelPick,
+    /// The Twitch page's channel field and the Multi page's.
+    text: Entity<ChatInput>,
+    multi_text: Entity<ChatInput>,
+    /// Which field gets the keys next frame.
+    focus: Option<bool>,
+    _events: [Subscription; 5],
+}
+
+impl ChatWindow {
+    pub(super) fn open_channel_picker(&mut self, target: Target, cx: &mut Context<Self>) {
+        let current = match target {
+            Target::Change(id) => self.find_split(id),
+            Target::NewSplit(_) => None,
+        };
+        let pick = ChannelPick::new(current);
+        let colors = self.input_colors();
+        let initial = pick.text.clone();
+        let text = cx.new(|cx| {
+            let mut input = ChatInput::new(colors, cx);
+            input.set_text(&initial);
+            input
+        });
+        let multi_text = cx.new(|cx| ChatInput::new(colors, cx));
+        let submitted = cx.subscribe(&text, |this, _, Submit(text), cx| {
+            if let Some(picker) = &mut this.dialogs.picker {
+                // The field empties itself before it says so.
+                picker.pick.text.clone_from(text);
+            }
+            this.finish_channel_picker(true, cx);
+        });
+        let added = cx.subscribe(&multi_text, |this, input, Submit(text), cx| {
+            if let Some(picker) = &mut this.dialogs.picker {
+                picker.pick.multi_text.clone_from(text);
+                picker.pick.add_multi();
+                // A name that couldn't be added stays to be fixed.
+                let left = picker.pick.multi_text.clone();
+                input.update(cx, |input, _| input.set_text(&left));
+                cx.notify();
+            }
+        });
+        let edited = cx.subscribe(&text, |this, input, event: &InputEvent, cx| {
+            if *event == InputEvent::Edited
+                && let Some(picker) = &mut this.dialogs.picker
+            {
+                picker.pick.text = input.read(cx).text().to_owned();
+                // Typing a channel picks the Twitch page.
+                picker.pick.kind = "twitch";
+                cx.notify();
+            }
+        });
+        let cancelled = cx.subscribe(&text, |this, _, _: &Cancelled, cx| {
+            this.finish_channel_picker(false, cx);
+        });
+        let multi_cancelled = cx.subscribe(&multi_text, |this, _, _: &Cancelled, cx| {
+            this.finish_channel_picker(false, cx);
+        });
+        let focus_multi = pick.kind == "multi";
+        self.dialogs.picker = Some(ChannelPicker {
+            target,
+            pick,
+            text,
+            multi_text,
+            focus: Some(focus_multi),
+            _events: [submitted, added, edited, cancelled, multi_cancelled],
+        });
+        cx.notify();
+    }
+
+    /// OK (`true`) or Cancel.
+    fn finish_channel_picker(&mut self, ok: bool, cx: &mut Context<Self>) {
+        let Some(mut picker) = self.dialogs.picker.take() else {
+            return;
+        };
+        self.focus_input = true;
+        if picker.pick.kind == "multi" {
+            // A channel typed but not added yet counts.
+            picker.pick.multi_text = picker.multi_text.read(cx).text().to_owned();
+            picker.pick.add_multi();
+        }
+        if !ok {
+            cx.notify();
+            return;
+        }
+        match picker.target {
+            Target::NewSplit(relative) => {
+                let id = self.session.ids.next_id();
+                let mut split = Split::twitch(id, "");
+                if picker.pick.apply(&mut split) {
+                    self.focus_split = Some(id);
+                    let selected = self.selected_tab();
+                    if let Some(tab) = self.session.layout.main_window_mut().tabs.get_mut(selected)
+                    {
+                        tab.splits.insert(split, relative, Direction::Right);
+                    }
+                }
+            }
+            Target::Change(id) => {
+                self.focus_split = Some(id);
+                let split = self
+                    .session
+                    .layout
+                    .windows
+                    .iter_mut()
+                    .flat_map(|window| &mut window.tabs)
+                    .find_map(|tab| tab.splits.split_mut(id));
+                if let Some(split) = split {
+                    let before = split.clone();
+                    if picker.pick.apply(split) && *split != before {
+                        // The view starts over with the new channel's messages.
+                        self.splits.remove(&id);
+                    }
+                }
+            }
+        }
+        self.layout_changed(cx);
+    }
+
+    /// The picker over the window, with the keys in its field when it
+    /// just opened.
+    pub(super) fn channel_picker_overlay(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let picker = self.dialogs.picker.as_mut()?;
+        if let Some(multi) = picker.focus.take() {
+            let field = if multi {
+                &picker.multi_text
+            } else {
+                &picker.text
+            };
+            window.focus(&field.focus_handle(cx), cx);
+            self.focus_input = false;
+        }
+        let picker = self.dialogs.picker.as_ref()?;
+        let pick = &picker.pick;
+        let splits = &self.theme.splits;
+        let border = theme_color(splits.header.border);
+        let weak = theme_color(self.theme.messages.text_colors.system);
+        let field_bg = theme_color(splits.input.background);
+        let field = |input: &Entity<ChatInput>, enabled: bool, placeholder: bool| {
+            div()
+                .relative()
+                .w(px(220.0))
+                .ml(px(22.0))
+                .px(px(6.0))
+                .py(px(4.0))
+                .rounded(px(3.0))
+                .bg(field_bg)
+                .font_family(self.style.font.clone())
+                .text_size(self.style.font_size)
+                .line_height(self.style.font_size * 1.3)
+                .when(!enabled, |d| d.opacity(0.5))
+                .child(input.clone())
+                .when(placeholder, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left(px(6.0))
+                            .top(px(4.0))
+                            .text_color(weak)
+                            .child("channel name"),
+                    )
+                })
+        };
+        let button = |id: SharedString, label: &'static str| {
+            div()
+                .id(id)
+                .flex_none()
+                .px(px(10.0))
+                .py(px(3.0))
+                .rounded(px(3.0))
+                .border_1()
+                .border_color(border)
+                .cursor_pointer()
+                .child(label)
+        };
+        let title = match picker.target {
+            Target::NewSplit(_) => "Open channel",
+            Target::Change(_) => "Change channel",
+        };
+        let mut panel = div()
+            .w(px(320.0))
+            .max_w_full()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .p(px(12.0))
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(border)
+            .bg(theme_color(splits.header.background))
+            .text_size(px(13.0))
+            .text_color(theme_color(splits.header.text))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(div().pb(px(4.0)).child(title));
+        for (kind, label, tip) in channel_pick::KINDS {
+            let mark = if pick.kind == kind { "◉" } else { "○" };
+            let radio = div()
+                .id(SharedString::from(format!("picker-{kind}")))
+                .cursor_pointer()
+                .child(format!("{mark}  {label}"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(picker) = &mut this.dialogs.picker {
+                        picker.pick.kind = kind;
+                        picker.focus = match kind {
+                            "twitch" => Some(false),
+                            "multi" => Some(true),
+                            _ => None,
+                        };
+                        cx.notify();
+                    }
+                }))
+                .when(!tip.is_empty(), |radio| radio.tooltip(self.tip(tip)));
+            panel = panel.child(radio);
+            if kind == "twitch" {
+                panel = panel.child(field(
+                    &picker.text,
+                    pick.kind == "twitch",
+                    pick.text.is_empty(),
+                ));
+            }
+        }
+        if pick.kind == "multi" {
+            panel = panel.child(self.multi_page(picker, cx));
+        }
+        let panel =
+            panel.child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(6.0))
+                    .pt(px(6.0))
+                    .child(button("picker-ok".into(), "OK").on_click(
+                        cx.listener(|this, _, _, cx| this.finish_channel_picker(true, cx)),
+                    ))
+                    .child(button("picker-cancel".into(), "Cancel").on_click(
+                        cx.listener(|this, _, _, cx| this.finish_channel_picker(false, cx)),
+                    )),
+            );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgba(0x0000_0080))
+                .occlude()
+                .child(panel),
+        )
+    }
+
+    /// `SelectChannelDialog`'s "Multi" page.
+    fn multi_page(&self, picker: &ChannelPicker, cx: &mut Context<Self>) -> Div {
+        let pick = &picker.pick;
+        let border = theme_color(self.theme.splits.header.border);
+        let selected_bg = theme_color(self.theme.messages.selection);
+        let small = |id: SharedString, label: &'static str, enabled: bool| {
+            div()
+                .id(id)
+                .flex_none()
+                .px(px(6.0))
+                .rounded(px(3.0))
+                .border_1()
+                .border_color(border)
+                .when(enabled, |d| d.cursor_pointer())
+                .when(!enabled, |d| d.opacity(0.4))
+                .child(label)
+        };
+        let typed_empty = picker.multi_text.read(cx).text().is_empty();
+        let add = cx.listener(|this, _, _, cx| {
+            if let Some(picker) = &mut this.dialogs.picker {
+                picker.pick.multi_text = picker.multi_text.read(cx).text().to_owned();
+                picker.pick.add_multi();
+                let left = picker.pick.multi_text.clone();
+                picker.multi_text.update(cx, |input, cx| {
+                    input.set_text_and_cursor(&left, usize::MAX, cx)
+                });
+                cx.notify();
+            }
+        });
+        let input_row = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .relative()
+                    .w(px(150.0))
+                    .px(px(6.0))
+                    .py(px(4.0))
+                    .rounded(px(3.0))
+                    .bg(theme_color(self.theme.splits.input.background))
+                    .font_family(self.style.font.clone())
+                    .text_size(self.style.font_size)
+                    .line_height(self.style.font_size * 1.3)
+                    .child(picker.multi_text.clone())
+                    .when(typed_empty, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left(px(6.0))
+                                .top(px(4.0))
+                                .text_color(theme_color(self.theme.messages.text_colors.system))
+                                .child("channel name"),
+                        )
+                    }),
+            )
+            .child(small("multi-add".into(), "Add", true).on_click(add))
+            .child(
+                small(
+                    "multi-remove".into(),
+                    "Remove",
+                    pick.multi_selected.is_some(),
+                )
+                .on_click(edit_pick(cx, ChannelPick::remove_multi)),
+            );
+        let count = pick.multi.len();
+        let mut rows = Vec::new();
+        for (i, child) in pick.multi.iter().enumerate() {
+            let pick_row = edit_pick(cx, move |pick| pick.multi_selected = Some(i));
+            let up = small(SharedString::from(format!("multi-up-{i}")), "↑", i > 0);
+            let up = if i > 0 {
+                up.on_click(edit_pick(cx, move |pick| pick.swap_multi(i - 1, i)))
+            } else {
+                up
+            };
+            let down = small(
+                SharedString::from(format!("multi-down-{i}")),
+                "↓",
+                i + 1 < count,
+            );
+            let down = if i + 1 < count {
+                down.on_click(edit_pick(cx, move |pick| pick.swap_multi(i, i + 1)))
+            } else {
+                down
+            };
+            rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("multi-row-{i}")))
+                            .flex_1()
+                            .px(px(4.0))
+                            .rounded(px(3.0))
+                            .cursor_pointer()
+                            .when(pick.multi_selected == Some(i), |d| d.bg(selected_bg))
+                            .child(format!("{child} (Twitch)"))
+                            .on_click(pick_row),
+                    )
+                    .child(up)
+                    .child(down),
+            );
+        }
+        let mut indicators = Vec::new();
+        for mode in IndicatorMode::ALL {
+            let mark = if pick.indicator == mode { "◉" } else { "○" };
+            indicators.push(
+                div()
+                    .id(SharedString::from(format!("indicator-{}", mode.name())))
+                    .ml(px(8.0))
+                    .cursor_pointer()
+                    .child(format!("{mark}  {}", mode.label()))
+                    .on_click(edit_pick(cx, move |pick| pick.indicator = mode)),
+            );
+        }
+        div()
+            .ml(px(22.0))
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(theme_color(self.theme.messages.text_colors.system))
+                    .child(channel_pick::MULTI_NOTE),
+            )
+            .child(input_row)
+            .children(rows)
+            .child("Channel indicator:")
+            .children(indicators)
+    }
+}
+
+/// A click that changes the open picker's choice.
+fn edit_pick(
+    cx: &mut Context<ChatWindow>,
+    f: impl Fn(&mut ChannelPick) + 'static,
+) -> impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static {
+    cx.listener(move |this, _, _, cx| {
+        if let Some(picker) = &mut this.dialogs.picker {
+            f(&mut picker.pick);
+            cx.notify();
+        }
+    })
+}

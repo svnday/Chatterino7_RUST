@@ -7,6 +7,7 @@ use chatterino_core::layout::{Direction, Split, SplitId, SplitTree, Tab, WindowL
 use gpui::{Context, Div, Focusable, SharedString, Window, div, prelude::*, px, rgba};
 
 use super::ChatWindow;
+use super::channel_picker::Target;
 use crate::input::{Cancelled, ChatInput, Submit};
 use crate::message::theme_color;
 
@@ -90,6 +91,16 @@ pub(super) fn close_tab(layout: &mut WindowLayout, index: usize) {
 
 impl ChatWindow {
     pub(super) fn open_prompt(&mut self, kind: PromptKind, cx: &mut Context<Self>) {
+        // Splits get the full channel picker.
+        match kind {
+            PromptKind::AddSplit(relative) => {
+                return self.open_channel_picker(Target::NewSplit(relative), cx);
+            }
+            PromptKind::ChangeChannel(id) => {
+                return self.open_channel_picker(Target::Change(id), cx);
+            }
+            PromptKind::NewTab | PromptKind::RenameTab(_) => {}
+        }
         self.menu = None;
         let colors = self.input_colors();
         let initial = match kind {
@@ -136,7 +147,7 @@ impl ChatWindow {
         }
     }
 
-    fn find_split(&self, id: SplitId) -> Option<&Split> {
+    pub(super) fn find_split(&self, id: SplitId) -> Option<&Split> {
         self.session
             .layout
             .windows

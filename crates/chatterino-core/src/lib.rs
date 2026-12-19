@@ -4,6 +4,7 @@
 //! can draw. It does no networking and no drawing, so it is easy to test.
 
 pub mod channel_action;
+pub mod channel_pick;
 pub mod channel_points;
 pub mod chatter_list;
 pub mod cheers;

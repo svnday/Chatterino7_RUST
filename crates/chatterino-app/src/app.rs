@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
+use chatterino_core::channel_pick::{self, ChannelPick};
 use chatterino_core::layout::{
     Direction, MultiSpec, Rect, ResizeHandle, Split, SplitId, SplitTree, Tab,
 };
@@ -104,16 +105,7 @@ struct ChannelDialog {
     title: &'static str,
     /// A new split is removed again if the dialog is cancelled.
     new_split: bool,
-    text: String,
-    /// `twitch`, `whispers`, `mentions`, `live`, `automod` or `multi`.
-    kind: &'static str,
-    /// The "Multi" page: channels, the one picked in the list, the
-    /// channel being typed, the indicator and the context to keep.
-    multi: Vec<String>,
-    multi_selected: Option<usize>,
-    multi_text: String,
-    indicator: IndicatorMode,
-    multi_active: usize,
+    pick: ChannelPick,
     /// Frames the dialog has been shown. The field asks for focus for the
     /// first few: the window's first frame is an invisible sizing pass.
     frames: u8,
@@ -1256,31 +1248,11 @@ impl ChatterinoApp {
         // It opens in the window it was asked from.
         self.dialogs_window = self.window().uid.0;
         let current = self.find_split(split).filter(|_| !new_split);
-        let text = current.map(|s| s.channel.clone()).unwrap_or_default();
-        let kind = match current.map(|s| s.kind.as_str()) {
-            Some("whispers") => "whispers",
-            Some("mentions") => "mentions",
-            Some("automod") => "automod",
-            Some("live") => "live",
-            Some("multi") => "multi",
-            _ => "twitch",
-        };
-        let spec = current
-            .and_then(|s| s.multi.clone())
-            .filter(|_| kind == "multi")
-            .unwrap_or_default();
-        let text = if kind == "multi" { String::new() } else { text };
         self.channel_dialog = Some(ChannelDialog {
             split,
             title,
             new_split,
-            text,
-            kind,
-            multi: spec.children,
-            multi_selected: None,
-            multi_text: String::new(),
-            indicator: spec.indicator,
-            multi_active: spec.active,
+            pick: ChannelPick::new(current),
             frames: 0,
         });
     }
@@ -1375,32 +1347,30 @@ impl ChatterinoApp {
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(&self.ctx, |ui| {
                 // SelectChannelDialog's Twitch page: a channel, or one of
-                // the special channels.
-                ui.radio_value(&mut dialog.kind, "twitch", "Channel");
-                let field = ui.add_enabled(
-                    dialog.kind == "twitch",
-                    egui::TextEdit::singleline(&mut dialog.text)
-                        .hint_text("channel name")
-                        .desired_width(220.0),
-                );
-                ui.radio_value(&mut dialog.kind, "whispers", "Whispers")
-                    .on_hover_text(
-                        "Shows the whispers that you receive while Rusterino is running.",
-                    );
-                ui.radio_value(&mut dialog.kind, "mentions", "Mentions")
-                    .on_hover_text("Shows all the messages that highlight you from any channel.");
-                ui.radio_value(&mut dialog.kind, "live", "Live")
-                    .on_hover_text("Shows when channels go live");
-                ui.radio_value(&mut dialog.kind, "automod", "AutoMod")
-                    .on_hover_text(
-                        "Shows when AutoMod catches a message in any channel you moderate.",
-                    );
-                // chatterino7's "Multi" page.
-                ui.radio_value(&mut dialog.kind, "multi", "Multi");
-                if dialog.kind == "multi" {
-                    multi_channel_page(ui, dialog);
+                // the special channels, then chatterino7's "Multi" page.
+                let pick = &mut dialog.pick;
+                let mut field = None;
+                for (kind, label, tip) in channel_pick::KINDS {
+                    let radio = ui.radio_value(&mut pick.kind, kind, label);
+                    if !tip.is_empty() {
+                        radio.on_hover_text(tip);
+                    }
+                    if kind == "twitch" {
+                        field = Some(
+                            ui.add_enabled(
+                                pick.kind == "twitch",
+                                egui::TextEdit::singleline(&mut pick.text)
+                                    .hint_text("channel name")
+                                    .desired_width(220.0),
+                            ),
+                        );
+                    }
                 }
-                if dialog.frames < 3 && dialog.kind == "twitch" {
+                let field = field.expect("the Twitch page has a field");
+                if pick.kind == "multi" {
+                    multi_channel_page(ui, pick);
+                }
+                if dialog.frames < 3 && dialog.pick.kind == "twitch" {
                     field.request_focus();
                     dialog.frames += 1;
                 }
@@ -1423,37 +1393,11 @@ impl ChatterinoApp {
             return;
         };
         let dialog = self.channel_dialog.take().expect("open");
-        let name = dialog.text.trim().trim_start_matches('#').to_lowercase();
-        if ok && dialog.kind == "multi" {
-            let spec = MultiSpec {
-                children: dialog.multi,
-                indicator: dialog.indicator,
-                active: dialog.multi_active,
-            };
-            if let Some(split) = self.split_mut(dialog.split) {
-                *split = Split {
-                    filters: std::mem::take(&mut split.filters),
-                    moderation_mode: split.moderation_mode,
-                    check_spelling: split.check_spelling,
-                    flex_h: split.flex_h,
-                    flex_v: split.flex_v,
-                    ..Split::multi(split.id, spec)
-                };
-            }
-            self.sync_channels();
-        } else if ok && dialog.kind != "twitch" {
-            if let Some(split) = self.split_mut(dialog.split) {
-                split.kind = dialog.kind.to_owned();
-                split.channel = String::new();
-                split.multi = None;
-            }
-            self.sync_channels();
-        } else if ok && !name.is_empty() && !name.contains(char::is_whitespace) {
-            if let Some(split) = self.split_mut(dialog.split) {
-                split.kind = "twitch".to_owned();
-                split.channel = name;
-                split.multi = None;
-            }
+        let applied = ok
+            && self
+                .split_mut(dialog.split)
+                .is_some_and(|split| dialog.pick.apply(split));
+        if applied {
             self.sync_channels();
         } else if dialog.new_split {
             self.close_split(dialog.split);
@@ -3609,17 +3553,14 @@ fn toggle_muted_channel(muted: &mut Vec<String>, channel: &str) {
 
 /// `SelectChannelDialog`'s "Multi" page: the channels in one split, in
 /// order, and how messages show where they're from.
-fn multi_channel_page(ui: &mut egui::Ui, dialog: &mut ChannelDialog) {
+fn multi_channel_page(ui: &mut egui::Ui, pick: &mut ChannelPick) {
     ui.indent("multi-page", |ui| {
         ui.set_max_width(260.0);
-        ui.label(
-            "Show multiple channels in one split. From the input box, you can select an \
-             active/context channel to send messages in.",
-        );
+        ui.label(channel_pick::MULTI_NOTE);
         let mut add = false;
         ui.horizontal(|ui| {
             let field = ui.add(
-                egui::TextEdit::singleline(&mut dialog.multi_text)
+                egui::TextEdit::singleline(&mut pick.multi_text)
                     .hint_text("channel name")
                     .desired_width(150.0),
             );
@@ -3629,36 +3570,25 @@ fn multi_channel_page(ui: &mut egui::Ui, dialog: &mut ChannelDialog) {
             }
             add |= ui.button("Add").clicked();
             if ui
-                .add_enabled(dialog.multi_selected.is_some(), egui::Button::new("Remove"))
+                .add_enabled(pick.multi_selected.is_some(), egui::Button::new("Remove"))
                 .clicked()
-                && let Some(i) = dialog.multi_selected.take()
-                && i < dialog.multi.len()
             {
-                dialog.multi.remove(i);
+                pick.remove_multi();
             }
         });
-        let name = dialog
-            .multi_text
-            .trim()
-            .trim_start_matches('#')
-            .to_lowercase();
-        if add && !name.is_empty() && !name.contains(char::is_whitespace) {
-            dialog.multi.push(name);
-            dialog.multi_text.clear();
+        if add {
+            pick.add_multi();
         }
         // The list can be reordered (InternalMove in the C++ list).
         let mut swap = None;
-        let count = dialog.multi.len();
-        for (i, child) in dialog.multi.iter().enumerate() {
+        let count = pick.multi.len();
+        for (i, child) in pick.multi.iter().enumerate() {
             ui.horizontal(|ui| {
                 if ui
-                    .selectable_label(
-                        dialog.multi_selected == Some(i),
-                        format!("{child} (Twitch)"),
-                    )
+                    .selectable_label(pick.multi_selected == Some(i), format!("{child} (Twitch)"))
                     .clicked()
                 {
-                    dialog.multi_selected = Some(i);
+                    pick.multi_selected = Some(i);
                 }
                 if ui
                     .add_enabled(i > 0, egui::Button::new("↑").small())
@@ -3675,19 +3605,14 @@ fn multi_channel_page(ui: &mut egui::Ui, dialog: &mut ChannelDialog) {
             });
         }
         if let Some((a, b)) = swap {
-            dialog.multi.swap(a, b);
-            dialog.multi_selected = match dialog.multi_selected {
-                Some(i) if i == a => Some(b),
-                Some(i) if i == b => Some(a),
-                other => other,
-            };
+            pick.swap_multi(a, b);
         }
         ui.label("Channel indicator:");
         egui::ComboBox::from_id_salt("multi-indicator")
-            .selected_text(dialog.indicator.label())
+            .selected_text(pick.indicator.label())
             .show_ui(ui, |ui| {
                 for mode in IndicatorMode::ALL {
-                    ui.selectable_value(&mut dialog.indicator, mode, mode.label());
+                    ui.selectable_value(&mut pick.indicator, mode, mode.label());
                 }
             });
     });

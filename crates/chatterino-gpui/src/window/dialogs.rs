@@ -69,6 +69,8 @@ pub(super) struct Dialogs {
     pub(super) requested: Vec<Request>,
     /// The quick switcher, when open (drawn in the main window).
     pub(super) switcher: Option<super::quick_switcher::QuickSwitcher>,
+    /// The channel picker, when open (drawn in the main window).
+    pub(super) picker: Option<super::channel_picker::ChannelPicker>,
     next_id: u64,
 }
 

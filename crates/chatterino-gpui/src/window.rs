@@ -1,5 +1,6 @@
 //! The main window: the tab bar, the selected tab's splits and their chat.
 
+mod channel_picker;
 mod chat;
 mod chatter_list;
 mod dialogs;
@@ -811,6 +812,7 @@ impl Render for ChatWindow {
             .child(body)
             .children(self.prompt_overlay(cx))
             .children(self.quick_switcher_overlay(window, cx))
+            .children(self.channel_picker_overlay(window, cx))
             .children(self.menu_overlay(window, cx))
     }
 }
