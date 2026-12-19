@@ -377,6 +377,10 @@ impl ChatWindow {
                 // Escape closes the menu and ends an inline reply.
                 let cancelled = cx.subscribe(&input, move |this, _, _: &Cancelled, cx| {
                     this.menu = None;
+                    // Escape closes the completion list first.
+                    if this.close_popup(id, cx) {
+                        return;
+                    }
                     // Escape closes the emote picker before it ends a reply.
                     if this.picker.as_ref().is_some_and(|p| p.split == id) {
                         this.close_emote_picker(cx);
@@ -782,7 +786,8 @@ impl ChatWindow {
             .min_h_0()
             .w_full()
             .child(chat.size_full())
-            .children(picker);
+            .children(picker)
+            .children(self.completion_popup(split.id, rect.w - 8.0, cx));
         div()
             .absolute()
             .left(px(rect.x))
@@ -805,6 +810,7 @@ impl Render for ChatWindow {
         self.style.pixels_per_point = window.scale_factor();
         self.focus_emote_picker(window, cx);
         self.forget_layouts();
+        self.prepare_popups(window, cx);
         self.resolve_selection();
         if std::mem::take(&mut self.focus_prompt) {
             self.focus_prompt(window, cx);

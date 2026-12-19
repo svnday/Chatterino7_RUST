@@ -1,15 +1,18 @@
 //! Tab completion and the input history of a split's input
 //! (`SplitInput.cpp`'s Tab and Up / Down handling, `TabCompletionModel.cpp`).
 
-use chatterino_core::completion::{self, CompletionSources, TabCompletion};
+use chatterino_core::completion::{
+    self, CompletionKind, CompletionSources, PopupItem, TabCompletion,
+};
 use chatterino_core::input_history::InputHistory;
 use chatterino_core::layout::SplitId;
 use chatterino_session::commands;
 use gpui::{
-    Context, Div, Entity, Focusable, SharedString, Subscription, Window, div, prelude::*, px,
+    Context, Div, Entity, Focusable, SharedString, Subscription, Window, div, img, prelude::*, px,
 };
 
 use super::{ChatWindow, split_channel_name};
+use crate::images::{Loaded, Lookup};
 use crate::input::{ChatInput, InputEvent};
 use crate::message::theme_color;
 
@@ -22,6 +25,28 @@ pub(super) struct SplitInput {
     history: InputHistory,
     /// The message the next send replies to (`SplitInput::replyTarget_`).
     reply: Option<ReplyTo>,
+    /// The open `:emote` / `@user` list (`InputCompletionPopup`).
+    popup: Option<Popup>,
+}
+
+/// The `:emote` / `@user` list above the input.
+struct Popup {
+    kind: CompletionKind,
+    items: Vec<PopupItem>,
+    selected: usize,
+    /// The rows on screen and their emote images, found before drawing.
+    shown: Vec<(usize, Option<Loaded>)>,
+}
+
+/// How many rows of the list show at once, and how tall each is.
+const POPUP_ROWS: usize = 8;
+const POPUP_ROW_HEIGHT: f32 = 28.0;
+
+/// The first of the `POPUP_ROWS` rows shown, so that the selected one
+/// is among them.
+fn popup_first_row(selected: usize, len: usize) -> usize {
+    let last_start = len.saturating_sub(POPUP_ROWS);
+    selected.saturating_sub(POPUP_ROWS - 1).min(last_start)
 }
 
 /// The target of an inline reply.
@@ -92,6 +117,7 @@ impl SplitInput {
             tab: None,
             history: InputHistory::default(),
             reply: None,
+            popup: None,
         }
     }
 
@@ -153,7 +179,26 @@ impl ChatWindow {
                     entry.check_reply(&text);
                     cx.notify();
                 }
+                self.update_popup(split, cx);
             }
+            // The list sees the keys first
+            // (`InputCompletionPopup::eventFilter`): Up and Down pick a
+            // row, Tab and Enter take it.
+            InputEvent::History(up) if self.popup_open(split) => {
+                if let Some(popup) = self.inputs.get_mut(&split).and_then(|e| e.popup.as_mut()) {
+                    let n = popup.items.len();
+                    popup.selected = if up {
+                        (popup.selected + n - 1) % n
+                    } else {
+                        (popup.selected + 1) % n
+                    };
+                    cx.notify();
+                }
+            }
+            InputEvent::Complete(_) | InputEvent::Accept if self.popup_open(split) => {
+                self.accept_popup(split, cx);
+            }
+            InputEvent::Accept => {}
             InputEvent::Complete(forward) => self.tab_complete(split, forward, cx),
             InputEvent::EmotePicker => self.toggle_emote_picker(split, cx),
             InputEvent::Copy => self.copy_selection(cx),
@@ -228,6 +273,224 @@ impl ChatWindow {
         }
     }
 
+    /// Whether `split`'s `:emote` / `@user` list shows rows.
+    pub(super) fn popup_open(&self, split: SplitId) -> bool {
+        self.inputs
+            .get(&split)
+            .and_then(|entry| entry.popup.as_ref())
+            .is_some_and(|popup| !popup.items.is_empty())
+    }
+
+    /// Closes `split`'s list; whether there was one.
+    pub(super) fn close_popup(&mut self, split: SplitId, cx: &mut Context<Self>) -> bool {
+        let open = self.popup_open(split);
+        self.set_popup(split, None, cx);
+        open
+    }
+
+    fn set_popup(&mut self, split: SplitId, popup: Option<Popup>, cx: &mut Context<Self>) {
+        let Some(entry) = self.inputs.get_mut(&split) else {
+            return;
+        };
+        let open = popup.as_ref().is_some_and(|popup| !popup.items.is_empty());
+        entry.popup = popup;
+        entry
+            .input
+            .update(cx, |input, _| input.enter_accepts = open);
+        cx.notify();
+    }
+
+    /// `SplitInput::updateCompletionPopup`: the list for the `:word` or
+    /// `@word` at the cursor, or none.
+    pub(super) fn update_popup(&mut self, split: SplitId, cx: &mut Context<Self>) {
+        let settings = chatterino_session::completion_settings(&self.session.settings);
+        let popup = (|| {
+            let entry = self.inputs.get(&split)?;
+            let input = entry.input.read(cx);
+            let (kind, query) =
+                completion::popup_query(input.text(), input.cursor_chars(), &settings)?;
+            let channel = self.split_channel(split)?;
+            Some(Popup {
+                kind,
+                items: completion::popup_completions(kind, &query, channel, &settings),
+                selected: 0,
+                shown: Vec::new(),
+            })
+        })();
+        self.set_popup(split, popup, cx);
+    }
+
+    /// Inserts the selected row, then lets Tab keep cycling through the
+    /// list's rows (`SplitInput::showCompletionPopup`'s input action).
+    fn accept_popup(&mut self, split: SplitId, cx: &mut Context<Self>) {
+        let settings = chatterino_session::completion_settings(&self.session.settings);
+        let comma = settings.mention_users_with_comma;
+        let Some(entry) = self.inputs.get_mut(&split) else {
+            return;
+        };
+        let Some(popup) = entry.popup.take() else {
+            return;
+        };
+        let (text, cursor) = {
+            let input = entry.input.read(cx);
+            (input.text().to_owned(), input.cursor_chars())
+        };
+        // A reply's `@name ` doesn't count as the first word.
+        let prefix = entry
+            .reply
+            .as_ref()
+            .map(|reply| format!("{} ", reply.prefix()))
+            .unwrap_or_default();
+        let first = completion::is_first_word(&text, cursor, &prefix);
+        if let Some(item) = popup.items.get(popup.selected) {
+            let continued = completion::popup_as_tab_completions(
+                popup.kind,
+                &popup.items,
+                popup.selected,
+                first,
+                comma,
+            );
+            let inserted =
+                completion::insert_popup_completion(&text, cursor, &item.insertion, first, comma);
+            if let Some((text, cursor)) = inserted {
+                entry.input.update(cx, |input, cx| {
+                    input.set_text_and_cursor(&text, cursor, cx);
+                });
+                entry.check_reply(&text);
+            }
+            entry.tab = continued.map(|(completions, row)| TabCompletion { completions, row });
+        }
+        entry
+            .input
+            .update(cx, |input, _| input.enter_accepts = false);
+        cx.notify();
+    }
+
+    /// Finds the rows each open list shows and their images, before
+    /// the splits are drawn.
+    pub(super) fn prepare_popups(&mut self, window: &Window, cx: &mut Context<Self>) {
+        // The list belongs to the focused input (egui drops it too).
+        let blurred: Vec<SplitId> = self
+            .inputs
+            .iter()
+            .filter(|(_, entry)| {
+                entry.popup.is_some() && !entry.input.read(cx).focus_handle(cx).is_focused(window)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for split in blurred {
+            self.set_popup(split, None, cx);
+        }
+        let scale = self.style.pixels_per_point;
+        for entry in self.inputs.values_mut() {
+            let Some(popup) = &mut entry.popup else {
+                continue;
+            };
+            let first = popup_first_row(popup.selected, popup.items.len());
+            popup.shown = popup
+                .items
+                .iter()
+                .enumerate()
+                .skip(first)
+                .take(POPUP_ROWS)
+                .map(|(i, item)| {
+                    let loaded = item
+                        .emote
+                        .as_ref()
+                        .and_then(|emote| emote.images.best_for(scale))
+                        .and_then(|image| match self.images.get(&image.url) {
+                            Lookup::Ready(loaded) => Some(loaded),
+                            Lookup::Loading | Lookup::Failed => None,
+                        });
+                    (i, loaded)
+                })
+                .collect();
+        }
+    }
+
+    /// `split`'s list, drawn over the bottom of its chat, centered above
+    /// the input as the C++ popup is.
+    pub(super) fn completion_popup(
+        &self,
+        split: SplitId,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let popup = self.inputs.get(&split)?.popup.as_ref()?;
+        if popup.items.is_empty() {
+            return None;
+        }
+        let splits = &self.theme.splits;
+        let selected_bg = theme_color(splits.input.background);
+        let size = POPUP_ROW_HEIGHT - 6.0;
+        let mut panel = div()
+            .id(("completion-popup", split))
+            .w(px(width.min(300.0)))
+            .flex()
+            .flex_col()
+            .p(px(4.0))
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(theme_color(splits.header.border))
+            .bg(theme_color(splits.header.background))
+            .text_size(px(12.0))
+            .text_color(theme_color(splits.header.text))
+            .occlude();
+        for (i, loaded) in &popup.shown {
+            let Some(item) = popup.items.get(*i) else {
+                continue;
+            };
+            let i = *i;
+            let mut row = div()
+                .id(("completion", i))
+                .h(px(POPUP_ROW_HEIGHT))
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(4.0))
+                .rounded(px(3.0))
+                .cursor_pointer()
+                .when(i == popup.selected, |row| row.bg(selected_bg))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(popup) = this.inputs.get_mut(&split).and_then(|e| e.popup.as_mut())
+                    {
+                        popup.selected = i;
+                    }
+                    this.accept_popup(split, cx);
+                }));
+            if item.emote.is_some() {
+                let mut holder = div().flex_none().h(px(size)).w(px(size));
+                if let Some(loaded) = loaded {
+                    let aspect = loaded.size[0] / loaded.size[1].max(1.0);
+                    holder = holder
+                        .w(px(size * aspect))
+                        .child(img(loaded.image.clone()).id(("image", i)).size_full());
+                }
+                row = row.child(holder);
+            }
+            panel = panel.child(
+                row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(SharedString::from(item.text.clone())),
+                ),
+            );
+        }
+        Some(
+            div()
+                .absolute()
+                .bottom(px(4.0))
+                .left_0()
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(panel),
+        )
+    }
+
     /// `ChannelView::setInputReply`: the next message from `split`
     /// answers the message with this id.
     pub(super) fn set_input_reply(
@@ -288,6 +551,8 @@ impl ChatWindow {
         }
         entry.reply = target;
         cx.notify();
+        // The text changed without a key.
+        self.update_popup(split, cx);
     }
 
     /// The "Replying to @name" line above the input and its cancel
@@ -420,6 +685,16 @@ mod tests {
         assert!(!reply.kept_by("Bob hi"));
         assert_eq!(reply.message("@Bob hi there"), "hi there");
         assert_eq!(reply.message("@Bob"), "");
+    }
+
+    #[test]
+    fn the_list_scrolls_with_its_selection() {
+        assert_eq!(popup_first_row(0, 20), 0);
+        assert_eq!(popup_first_row(7, 20), 0);
+        assert_eq!(popup_first_row(8, 20), 1);
+        assert_eq!(popup_first_row(19, 20), 12);
+        // Fewer rows than fit: all of them.
+        assert_eq!(popup_first_row(2, 3), 0);
     }
 
     #[test]
