@@ -3,10 +3,11 @@
 //! renderer does in `app/notebook.rs` and its channel dialog, with a
 //! one-line prompt in place of the dialogs.
 
-use chatterino_core::layout::{Direction, Split, SplitId, SplitTree, Tab, WindowLayout};
+use chatterino_core::layout::{self, Direction, Split, SplitId, SplitTree, Tab};
 use gpui::{Context, Div, Focusable, SharedString, Window, div, prelude::*, px, rgba};
 
 use super::ChatWindow;
+use super::channel_picker::Target;
 use crate::input::{Cancelled, ChatInput, Submit};
 use crate::message::theme_color;
 
@@ -56,11 +57,10 @@ pub(super) fn normalize_channel(text: &str) -> String {
     }
 }
 
-/// Adds a tab showing `channel` to the main window and selects it.
-pub(super) fn add_tab(layout: &mut WindowLayout, id: SplitId, channel: &str) {
+/// Adds a tab showing `channel` to a window and selects it.
+pub(super) fn add_tab(window: &mut layout::Window, id: SplitId, channel: &str) {
     let mut splits = SplitTree::default();
     splits.insert(Split::twitch(id, channel), None, Direction::Right);
-    let window = layout.main_window_mut();
     for tab in &mut window.tabs {
         tab.selected = false;
     }
@@ -69,10 +69,9 @@ pub(super) fn add_tab(layout: &mut WindowLayout, id: SplitId, channel: &str) {
     window.tabs.push(tab);
 }
 
-/// Closes the main window's tab at `index`. One tab always stays; the
-/// tab that takes the closed one's place is selected.
-pub(super) fn close_tab(layout: &mut WindowLayout, index: usize) {
-    let window = layout.main_window_mut();
+/// Closes a window's tab at `index`. One tab always stays; the tab that
+/// takes the closed one's place is selected.
+pub(super) fn close_tab(window: &mut layout::Window, index: usize) {
     if index >= window.tabs.len() {
         return;
     }
@@ -91,13 +90,23 @@ pub(super) fn close_tab(layout: &mut WindowLayout, index: usize) {
 impl ChatWindow {
     pub(super) fn open_prompt(&mut self, kind: PromptKind, cx: &mut Context<Self>) {
         self.menu = None;
+        // Splits get the full channel picker.
+        match kind {
+            PromptKind::AddSplit(relative) => {
+                return self.open_channel_picker(Target::NewSplit(relative), cx);
+            }
+            PromptKind::ChangeChannel(id) => {
+                return self.open_channel_picker(Target::Change(id), cx);
+            }
+            PromptKind::NewTab | PromptKind::RenameTab(_) => {}
+        }
+        self.menu = None;
         let colors = self.input_colors();
         let initial = match kind {
             PromptKind::RenameTab(index) => self
-                .session
-                .layout
-                .main_index()
-                .and_then(|main| self.session.layout.windows[main].tabs.get(index))
+                .window()
+                .tabs
+                .get(index)
                 // Only a title that was typed: Enter on a prefilled
                 // automatic one would stop it following its channels.
                 .and_then(|tab| tab.custom_title.clone())
@@ -126,6 +135,7 @@ impl ChatWindow {
             _events: [submitted, cancelled],
         });
         self.focus_prompt = true;
+        self.prompt_opened();
         cx.notify();
     }
 
@@ -136,7 +146,7 @@ impl ChatWindow {
         }
     }
 
-    fn find_split(&self, id: SplitId) -> Option<&Split> {
+    pub(super) fn find_split(&self, id: SplitId) -> Option<&Split> {
         self.session
             .layout
             .windows
@@ -159,7 +169,7 @@ impl ChatWindow {
             match prompt.kind {
                 PromptKind::RenameTab(index) => {
                     let title = text.trim();
-                    if let Some(tab) = self.session.layout.main_window_mut().tabs.get_mut(index) {
+                    if let Some(tab) = self.window_mut().tabs.get_mut(index) {
                         tab.custom_title = (!title.is_empty()).then(|| title.to_owned());
                     }
                 }
@@ -178,9 +188,7 @@ impl ChatWindow {
     /// split showing `name`, or a new tab for it.
     pub(super) fn jump_to_channel(&mut self, name: &str, cx: &mut Context<Self>) {
         let found = self
-            .session
-            .layout
-            .main_window_mut()
+            .window_mut()
             .tabs
             .iter()
             .enumerate()
@@ -206,18 +214,18 @@ impl ChatWindow {
         }
     }
 
-    fn apply_channel(&mut self, kind: PromptKind, channel: &str) {
+    pub(super) fn apply_channel(&mut self, kind: PromptKind, channel: &str) {
         match kind {
             PromptKind::NewTab => {
                 let id = self.session.ids.next_id();
-                add_tab(&mut self.session.layout, id, channel);
+                add_tab(self.window_mut(), id, channel);
             }
             PromptKind::AddSplit(relative) => {
                 let id = self.session.ids.next_id();
                 // Typing goes to the new split.
                 self.focus_split = Some(id);
                 let selected = self.selected_tab();
-                if let Some(tab) = self.session.layout.main_window_mut().tabs.get_mut(selected) {
+                if let Some(tab) = self.window_mut().tabs.get_mut(selected) {
                     tab.splits
                         .insert(Split::twitch(id, channel), relative, Direction::Right);
                 }
@@ -246,7 +254,7 @@ impl ChatWindow {
     }
 
     pub(super) fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
-        close_tab(&mut self.session.layout, index);
+        close_tab(self.window_mut(), index);
         self.layout_changed(cx);
     }
 
@@ -261,7 +269,7 @@ impl ChatWindow {
 
     /// After any change to tabs or splits: joins and leaves channels,
     /// drops what belonged to splits that are gone, and saves.
-    fn layout_changed(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn layout_changed(&mut self, cx: &mut Context<Self>) {
         let alive: std::collections::HashSet<SplitId> = self
             .session
             .layout
@@ -357,7 +365,7 @@ impl ChatWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chatterino_core::layout::Ids;
+    use chatterino_core::layout::{Ids, WindowLayout};
 
     fn layout() -> (WindowLayout, Ids) {
         let mut ids = Ids::default();
@@ -394,7 +402,7 @@ mod tests {
     #[test]
     fn a_new_tab_is_selected() {
         let (mut layout, mut ids) = layout();
-        add_tab(&mut layout, ids.next_id(), "three");
+        add_tab(layout.main_window_mut(), ids.next_id(), "three");
         assert_eq!(
             titles(&mut layout),
             [
@@ -408,10 +416,10 @@ mod tests {
     #[test]
     fn closing_the_selected_tab_selects_its_neighbour() {
         let (mut layout, _) = layout();
-        close_tab(&mut layout, 0);
+        close_tab(layout.main_window_mut(), 0);
         assert_eq!(titles(&mut layout), [("two".to_owned(), true)]);
         // The last tab is replaced by an empty one.
-        close_tab(&mut layout, 0);
+        close_tab(layout.main_window_mut(), 0);
         let tabs = &layout.main_window_mut().tabs;
         assert_eq!(tabs.len(), 1);
         assert!(tabs[0].selected);
@@ -421,9 +429,9 @@ mod tests {
     #[test]
     fn closing_another_tab_keeps_the_selection() {
         let (mut layout, _) = layout();
-        close_tab(&mut layout, 1);
+        close_tab(layout.main_window_mut(), 1);
         assert_eq!(titles(&mut layout), [("one".to_owned(), true)]);
-        close_tab(&mut layout, 5);
+        close_tab(layout.main_window_mut(), 5);
         assert_eq!(layout.main_window_mut().tabs.len(), 1);
     }
 }
