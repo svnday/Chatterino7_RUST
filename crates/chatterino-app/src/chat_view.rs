@@ -1464,12 +1464,8 @@ impl ChatView {
                             ),
                             vec2(size, size),
                         );
-                        painter.image(
-                            animation.frame(img),
-                            icon,
-                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
+                        let frame = animation.frame(img);
+                        painter.image(frame.texture, icon, frame.uv, Color32::WHITE);
                     }
                     let selected = selection::last_index(&layout.sels);
                     let selected = select.selection.range_in(seq, selected);
@@ -1529,12 +1525,7 @@ impl ChatView {
                                         } else {
                                             animation.frame_unseen(img)
                                         };
-                                        painter.image(
-                                            frame,
-                                            at,
-                                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                                            tint,
-                                        );
+                                        painter.image(frame.texture, at, frame.uv, tint);
                                     }
                                 }
                                 if hover.is_some_and(|p| r.contains(p)) && !tip.is_empty() {
@@ -1550,12 +1541,8 @@ impl ChatView {
                                 let r = r.translate(origin.to_vec2());
                                 let loaded = image.as_deref().and_then(|url| ctx.images.get(url));
                                 if let Some(img) = loaded {
-                                    painter.image(
-                                        animation.frame(img),
-                                        r,
-                                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                                        Color32::WHITE,
-                                    );
+                                    let frame = animation.frame(img);
+                                    painter.image(frame.texture, r, frame.uv, Color32::WHITE);
                                 } else if image.is_none() {
                                     paint_text_icon(&painter, r, text, &tiny, colors.system);
                                 }
@@ -3853,7 +3840,7 @@ fn show_tooltip(
                     if let Some(fit) = style.fit {
                         size *= fit / size.x.max(size.y).max(1.0);
                     }
-                    ui.image((animation.frame(img), size));
+                    ui.add(animation.frame(img).image(size));
                 }
                 for line in text.lines() {
                     if style.wrap {

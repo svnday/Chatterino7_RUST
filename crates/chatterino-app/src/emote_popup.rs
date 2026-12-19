@@ -167,10 +167,7 @@ fn draw_row(
                         Some(img) => {
                             let aspect = img.size[0] as f32 / img.size[1].max(1) as f32;
                             let size = vec2(size.y * aspect, size.y);
-                            ui.add(
-                                egui::Image::new((animation.frame(img), size))
-                                    .sense(egui::Sense::click()),
-                            )
+                            ui.add(animation.frame(img).image(size).sense(egui::Sense::click()))
                         }
                         None => {
                             let (rect, response) =
