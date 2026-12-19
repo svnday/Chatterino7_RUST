@@ -306,6 +306,8 @@ pub struct ChatterinoApp {
     /// state, the settings and the tabs and splits of every window.
     session: Session,
     ctx: egui::Context,
+    /// `CHATTERINO_PERF_LOG`.
+    perf: crate::perf::PerfLog,
     login: LoginDialog,
     images: ImageStore,
     chat_view: ChatView,
@@ -470,6 +472,7 @@ impl ChatterinoApp {
             uploader,
             upload_prompt: None,
             ctx: cc.egui_ctx.clone(),
+            perf: crate::perf::PerfLog::from_env(),
             login: LoginDialog::default(),
             images,
             chat_view: ChatView::pausable(),
@@ -3164,10 +3167,9 @@ struct Appearance {
     top_most: bool,
 }
 
-impl eframe::App for ChatterinoApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.apply_highlight_settings();
-        self.apply_appearance_settings();
+impl ChatterinoApp {
+    /// One frame of the main window (`App::ui`).
+    fn draw(&mut self, ui: &mut egui::Ui) {
         crate::link_info::set_options(crate::link_info::TooltipOptions::from_settings(
             &self.session.settings,
         ));
@@ -3233,26 +3235,10 @@ impl eframe::App for ChatterinoApp {
         self.search_popups.set_badge_options(badge_options);
         self.thread_popups.set_badge_options(badge_options);
         self.user_cards.set_badge_options(badge_options);
-        self.session.apply_frame_settings();
         if let Some(dialog) = &self.crash_dialog
             && !dialog.show(&self.ctx)
         {
             self.crash_dialog = None;
-        }
-        self.check_token();
-        // `Updates::checkForUpdates`: on start, when the beta setting
-        // changes, and every hour (6 hours after 2026-12-26).
-        crate::updates::tick(self.session.settings.get(&keys::BETA_UPDATES));
-        if crate::updates::take_quit() {
-            // The updater waits for the app to exit before installing.
-            self.ctx
-                .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
-        }
-        if self.session.pump().auth_failed {
-            // The saved token stopped working (revoked or expired).
-            self.login.open = true;
-            self.login.error =
-                Some("Your saved login no longer works. Please log in again.".to_owned());
         }
         // Views offer "Execute command" with these, and "Search with …".
         crate::chat_view::set_menu_commands(
@@ -3279,8 +3265,6 @@ impl eframe::App for ChatterinoApp {
                 .map(|c| c.name.to_ascii_lowercase())
                 .collect(),
         );
-        self.trigger_highlights();
-        self.send_live_notifications();
         // GIFTimer: animations stop with `animateEmotes` off, and with
         // `animationsWhenFocused` while no window of ours is active.
         let focused = self
@@ -3290,7 +3274,6 @@ impl eframe::App for ChatterinoApp {
             self.session.settings.get(&keys::ANIMATE_EMOTES)
                 && (focused || !self.session.settings.get(&keys::ANIMATIONS_WHEN_FOCUSED)),
         );
-        self.images.poll();
         let title = window_title(self.session.account.as_ref().map(|a| a.login.as_str()));
         if title != self.title {
             self.ctx
@@ -3304,8 +3287,6 @@ impl eframe::App for ChatterinoApp {
             }
             self.ctx.request_repaint_after(theme::AUTO_RELOAD_INTERVAL);
         }
-        self.session.emotes.poll(&mut self.session.state);
-        self.poll_uploads();
         self.upload_prompt_window();
         if self.settings_dialog.take_login_request() {
             self.login.open = true;
@@ -3354,6 +3335,26 @@ impl eframe::App for ChatterinoApp {
         self.overlays_ui(&ctx);
         self.end_split_drag();
     }
+}
+
+impl eframe::App for ChatterinoApp {
+    /// Runs before every [`Self::ui`], and on its own while the window is
+    /// minimized, so chat keeps being read (and highlights and live
+    /// notifications keep firing) when nothing is drawn.
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.background();
+        self.perf.logic();
+        if self.perf.due() {
+            let snapshot = self.perf_snapshot();
+            self.perf.write(&snapshot);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.perf.frame_start(ui.ctx());
+        self.draw(ui);
+        self.perf.frame_end();
+    }
 
     /// The overlay window is see-through, so windows clear to transparent
     /// (see `main.rs`); the main window clears to its panel color.
@@ -3388,6 +3389,52 @@ impl eframe::App for ChatterinoApp {
 }
 
 impl ChatterinoApp {
+    /// The work that doesn't draw anything: reads what arrived from Twitch
+    /// and the background services, and acts on it.
+    fn background(&mut self) {
+        // First: it also says which images new emotes and emojis use.
+        self.apply_appearance_settings();
+        self.apply_highlight_settings();
+        self.session.apply_frame_settings();
+        self.perf.set_enabled(
+            self.session.settings.get(&keys::PERFORMANCE_LOG),
+            chatterino_session::performance_log_path,
+        );
+        self.check_token();
+        // `Updates::checkForUpdates`: on start, when the beta setting
+        // changes, and every hour (6 hours after 2026-12-26).
+        crate::updates::tick(self.session.settings.get(&keys::BETA_UPDATES));
+        if crate::updates::take_quit() {
+            // The updater waits for the app to exit before installing.
+            self.ctx
+                .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+        }
+        let pumped = self.session.pump();
+        self.perf.events(pumped.events);
+        if pumped.auth_failed {
+            // The saved token stopped working (revoked or expired).
+            self.login.open = true;
+            self.login.error =
+                Some("Your saved login no longer works. Please log in again.".to_owned());
+        }
+        self.trigger_highlights();
+        self.send_live_notifications();
+        self.images.poll();
+        self.session.emotes.poll(&mut self.session.state);
+        self.poll_uploads();
+    }
+
+    /// What the performance log says about the app's state.
+    fn perf_snapshot(&self) -> crate::perf::Snapshot {
+        let channels = &self.session.state.channels;
+        crate::perf::Snapshot {
+            images: self.images.stats(),
+            channels: channels.len(),
+            messages: channels.iter().map(|c| c.messages.len()).sum(),
+            focused: self.ctx.input(|i| i.focused),
+        }
+    }
+
     /// The renderer setting now says GPUI (and is saved): starts the app
     /// again and closes this one.
     fn restart_into_gpui(&mut self) {
@@ -3417,9 +3464,12 @@ impl ChatterinoApp {
 /// Lets the session's background work wake egui.
 fn repaint_handle(ctx: &egui::Context) -> chatterino_session::Repaint {
     let ctx = ctx.clone();
+    // The main window by name: from another thread, "the current
+    // viewport" is whichever window happens to be drawing.
+    let root = egui::ViewportId::ROOT;
     chatterino_session::Repaint::new(move |after| match after {
-        None => ctx.request_repaint(),
-        Some(after) => ctx.request_repaint_after(after),
+        None => ctx.request_repaint_of(root),
+        Some(after) => ctx.request_repaint_after_for(after, root),
     })
 }
 

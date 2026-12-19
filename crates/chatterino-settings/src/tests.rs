@@ -70,7 +70,7 @@ fn paths_are_unique() {
     // showTextInputPlaceholder, logsUrl, stvUsercardButton, client
     // detection (8 keys), markdownParsing and fakeWebChat, plus our own
     // renderer setting.
-    assert_eq!(keys::ALL_PATHS.len(), 259);
+    assert_eq!(keys::ALL_PATHS.len(), 260);
 }
 
 #[test]

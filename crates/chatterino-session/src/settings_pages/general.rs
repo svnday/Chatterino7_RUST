@@ -1257,10 +1257,10 @@ pub fn layout() -> Vec<Item> {
             .keywords(&["seventv"]),
     );
     l.add(
-        Widget::checkbox("Load AVIF images", &keys::ALLOW_AVIF_IMAGES)
+        Widget::checkbox("Load AVIF images (experimental)", &keys::ALLOW_AVIF_IMAGES)
             .keywords(&["seventv", "avif"])
             .tooltip(
-                "When enabled and an AVIF decoder is found, AVIF images will be preferred over WEBP on 7TV. This saves bandwidth.",
+                "Prefer AVIF over WEBP images on 7TV. This saves bandwidth, but many animated emotes freeze on their first frame or don't show at all.",
             ),
     );
     l.add(
@@ -1579,6 +1579,20 @@ pub fn layout() -> Vec<Item> {
         ),
     );
 
+    l.title("Dev");
+    l.description(
+        "Tools for tracking down problems. Leave these off unless you were asked to turn one on.",
+    );
+    l.add(
+        Widget::checkbox("Performance log", &keys::PERFORMANCE_LOG)
+            .keywords(&["debug", "cpu", "gpu", "memory", "fps"])
+            .tooltip("Every 5 seconds, writes how often the window was drawn and why, how many chat events arrived, and how many images and textures are loaded. It holds numbers only, no chat messages. Turn it on, use Rusterino for a few minutes, then send the file."),
+    );
+    l.add(Widget::buttons(vec![(
+        "Show performance log file",
+        Action::ShowPerformanceLog,
+    )]));
+
     l.items
 }
 
@@ -1688,7 +1702,8 @@ mod tests {
                 "Browser Integration",
                 "AppData & Cache",
                 "Sound",
-                "Advanced"
+                "Advanced",
+                "Dev"
             ]
         );
     }

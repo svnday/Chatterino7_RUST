@@ -60,6 +60,26 @@ impl ImageSet {
             .find(|img| 1.0 / img.scale >= pixels_per_point - 0.01)
             .or_else(|| available.last())
     }
+
+    /// [`Self::best_for`], unless that image is `unusable` (it failed to
+    /// load, or takes too much memory): then the next smaller one that
+    /// isn't, like `getImagePriv` skipping empty images.
+    pub fn best_usable(
+        &self,
+        pixels_per_point: f32,
+        unusable: impl Fn(&str) -> bool,
+    ) -> Option<&Image> {
+        let best = self.best_for(pixels_per_point)?;
+        if !unusable(&best.url) {
+            return Some(best);
+        }
+        self.images
+            .iter()
+            .flatten()
+            .rev()
+            .find(|img| img.scale > best.scale && !unusable(&img.url))
+            .or(Some(best))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -172,5 +192,19 @@ mod tests {
 
         let only_1x = ImageSet::from_urls([Some("1".into()), None, None], [28.0, 28.0]);
         assert_eq!(only_1x.best_for(2.0).unwrap().url, "1");
+    }
+
+    #[test]
+    fn falls_back_to_a_smaller_image_when_the_best_one_is_unusable() {
+        let set = ImageSet::from_urls(
+            [Some("1".into()), Some("2".into()), Some("4".into())],
+            [28.0, 28.0],
+        );
+        assert_eq!(set.best_usable(3.0, |_| false).unwrap().url, "4");
+        assert_eq!(set.best_usable(3.0, |u| u == "4").unwrap().url, "2");
+        assert_eq!(set.best_usable(3.0, |u| u != "1").unwrap().url, "1");
+        // Never a bigger one, and the best one if nothing else works.
+        assert_eq!(set.best_usable(1.0, |u| u == "1").unwrap().url, "1");
+        assert_eq!(set.best_usable(3.0, |_| true).unwrap().url, "4");
     }
 }

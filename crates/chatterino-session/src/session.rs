@@ -44,11 +44,18 @@ pub struct Legacy {
     pub settings_dir: Option<PathBuf>,
 }
 
+/// How long a chat event may wait before the UI draws it. Events that
+/// arrive meanwhile share that frame, so chat alone never draws more than
+/// 20 frames a second, however many channels are busy.
+const CHAT_WAKE: Duration = Duration::from_millis(50);
+
 /// What [`Session::pump`] wants the UI to know.
 #[derive(Default)]
 pub struct Pumped {
     /// The saved token stopped working (revoked or expired).
     pub auth_failed: bool,
+    /// How many chat events were applied.
+    pub events: usize,
 }
 
 /// What the hourly token check found (`Session::check_token`).
@@ -393,6 +400,7 @@ impl Session {
     pub fn pump(&mut self) -> Pumped {
         let mut pumped = Pumped::default();
         while let Ok(event) = self.events.try_recv() {
+            pumped.events += 1;
             if let ClientEvent::AuthFailed { .. } = &event {
                 pumped.auth_failed = true;
             }
@@ -631,7 +639,9 @@ fn start_client(
             if tx.send(event).is_err() {
                 break;
             }
-            repaint.request_repaint();
+            // Not at once: a frame per message would draw busy channels
+            // (and every hidden tab's) as fast as the display allows.
+            repaint.request_repaint_after(CHAT_WAKE);
         }
     });
     (client, rx)
@@ -677,6 +687,14 @@ pub fn logs_dir(settings: &Settings) -> Option<PathBuf> {
     } else {
         Some(PathBuf::from(custom))
     }
+}
+
+/// The file the "Performance log" setting writes
+/// (`Misc/performance-log.txt` in the app-data folder).
+pub fn performance_log_path() -> Option<PathBuf> {
+    Paths::new(None)
+        .ok()
+        .map(|p| p.misc.join("performance-log.txt"))
 }
 
 /// The `/logging` settings, and the reply options the log lines depend on.

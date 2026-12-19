@@ -25,6 +25,7 @@ mod followed_channels;
 mod fonts;
 mod image_uploader;
 mod images;
+mod perf;
 mod popup_viewport;
 mod quick_switcher;
 mod reply_thread_popup;
@@ -52,7 +53,7 @@ fn init_logging() {
     use tracing_subscriber::prelude::*;
     let filter = || {
         tracing_subscriber::EnvFilter::try_from_default_env()
-            .unwrap_or_else(|_| "chatterino_twitch=warn,chatterino=warn".into())
+            .unwrap_or_else(|_| "chatterino_twitch=warn,chatterino=warn,rusterino=warn".into())
     };
     let file = std::env::var_os(LOG_TO_FILE)
         .filter(|p| !p.is_empty())
