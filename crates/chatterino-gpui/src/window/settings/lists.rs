@@ -8,13 +8,15 @@
 
 use chatterino_session::settings_pages::tabs::Tab;
 use chatterino_session::settings_pages::view::PageContext;
-use chatterino_session::settings_pages::{ignores, nicknames, notifications};
+use chatterino_session::settings_pages::{commands, filters, ignores, nicknames, notifications};
+use chatterino_settings::keys;
 use chatterino_settings::nicknames::Nickname;
-use chatterino_settings::{Settings, keys};
-use gpui::{AnyElement, Context, PathPromptOptions, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, Context, PathPromptOptions, SharedString, Window, div, prelude::*, px,
+};
 
 use super::SettingsWindow;
-use super::table::{List, RowList, TableId, TableOptions};
+use super::table::{List, RowList, Store, TableId, TableOptions};
 use super::widgets::{color, *};
 
 /// The two tabs of the Ignores and Live Notifications pages
@@ -24,36 +26,59 @@ pub(super) enum SubTab {
     #[default]
     First,
     Second,
+    Third,
 }
 
 impl SettingsWindow {
     /// A table's rows, read from the settings.
-    pub(super) fn table_rows(&self, id: TableId, settings: &Settings) -> Box<dyn RowList> {
-        match id {
+    pub(super) fn table_rows(&self, id: TableId, cx: &App) -> Option<Box<dyn RowList>> {
+        let chat = self.chat.upgrade()?;
+        let chat = chat.read(cx);
+        let settings = &chat.session.settings;
+        Some(match id {
             TableId::Nicknames => Box::new(List {
                 rows: chatterino_settings::nicknames::load(settings),
                 new_row: Nickname::placeholder,
-                store: chatterino_settings::nicknames::store,
+                store: Store::Settings(chatterino_settings::nicknames::store),
             }),
             TableId::IgnoredPhrases => Box::new(List {
                 rows: ignores::load(settings),
                 new_row: ignores::new_phrase,
-                store: ignores::store,
+                store: Store::Settings(ignores::store),
             }),
             TableId::NotifiedChannels => Box::new(List {
                 rows: notifications::load_channels(settings),
                 new_row: notifications::new_channel,
-                store: notifications::store_channels,
+                store: Store::Settings(notifications::store_channels),
             }),
-        }
+            TableId::Commands => Box::new(List {
+                rows: commands::rows(chat.commands.custom_commands()),
+                new_row: || commands::CommandRow {
+                    command: commands::new_command(),
+                    duplicate: false,
+                },
+                store: Store::Window(|this, rows, cx| {
+                    let edited = rows.iter().map(|r| r.command.clone()).collect();
+                    this.set_commands(edited, cx);
+                }),
+            }),
+            TableId::LoggedChannels | TableId::ModerationActions => {
+                return Self::moderation_rows(id, settings);
+            }
+            TableId::Filters => Box::new(List {
+                rows: filters::load(settings),
+                new_row: filters::quick_add_record,
+                store: Store::Settings(filters::store),
+            }),
+        })
     }
 
     /// A small tab bar (`QTabWidget`).
-    fn sub_tabs(
+    pub(super) fn sub_tabs(
         &self,
         page: Tab,
         current: SubTab,
-        names: [&'static str; 2],
+        names: &[&'static str],
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let mut bar = div()
@@ -62,7 +87,10 @@ impl SettingsWindow {
             .gap(px(2.0))
             .border_b_1()
             .border_color(color(BORDER));
-        for (tab, name) in [SubTab::First, SubTab::Second].into_iter().zip(names) {
+        for (tab, name) in [SubTab::First, SubTab::Second, SubTab::Third]
+            .into_iter()
+            .zip(names.iter().copied())
+        {
             let active = tab == current;
             bar = bar.child(
                 div()
@@ -82,7 +110,7 @@ impl SettingsWindow {
         bar
     }
 
-    fn sub_tab(&self, page: Tab) -> SubTab {
+    pub(super) fn sub_tab(&self, page: Tab) -> SubTab {
         self.sub_tabs.get(&page).copied().unwrap_or_default()
     }
 
@@ -90,11 +118,7 @@ impl SettingsWindow {
     pub(super) fn nicknames_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let table = self.table(
             TableId::Nicknames,
-            TableOptions {
-                columns: &nicknames::COLUMNS,
-                movable: true,
-                searched: &nicknames::SEARCHED,
-            },
+            TableOptions::new(&nicknames::COLUMNS, &nicknames::SEARCHED),
             Vec::new(),
             cx,
         );
@@ -116,16 +140,12 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let current = self.sub_tab(Tab::Ignores);
-        let tabs = self.sub_tabs(Tab::Ignores, current, ["Messages", "Users"], cx);
+        let tabs = self.sub_tabs(Tab::Ignores, current, &["Messages", "Users"], cx);
         let content = match current {
             SubTab::First => {
                 let table = self.table(
                     TableId::IgnoredPhrases,
-                    TableOptions {
-                        columns: &ignores::COLUMNS,
-                        movable: true,
-                        searched: &[],
-                    },
+                    TableOptions::new(&ignores::COLUMNS, &[]),
                     vec![regex_link("ignores-regex").into_any_element()],
                     cx,
                 );
@@ -138,7 +158,7 @@ impl SettingsWindow {
                     .child(div().flex_1().min_h_0().child(table))
                     .into_any_element()
             }
-            SubTab::Second => {
+            SubTab::Second | SubTab::Third => {
                 let items = self.ignores_users.clone();
                 let rows = self.rows(Tab::Ignores, &items, false, page_ctx, window, cx);
                 let mut users = page_ctx.blocked_users.clone();
@@ -184,7 +204,7 @@ impl SettingsWindow {
         let tabs = self.sub_tabs(
             Tab::LiveNotifications,
             current,
-            ["Options", "Selected Channels"],
+            &["Options", "Selected Channels"],
             cx,
         );
         let content = match current {
@@ -193,14 +213,10 @@ impl SettingsWindow {
                 self.rows(Tab::LiveNotifications, &items, false, page_ctx, window, cx)
                     .into_any_element()
             }
-            SubTab::Second => {
+            SubTab::Second | SubTab::Third => {
                 let table = self.table(
                     TableId::NotifiedChannels,
-                    TableOptions {
-                        columns: &notifications::COLUMNS,
-                        movable: true,
-                        searched: &[],
-                    },
+                    TableOptions::new(&notifications::COLUMNS, &[]),
                     Vec::new(),
                     cx,
                 );

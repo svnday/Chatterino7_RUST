@@ -20,6 +20,7 @@ mod selection;
 mod settings;
 mod split_menu;
 mod streamlink;
+mod tab_history;
 mod typing;
 mod updates;
 mod uploads;
@@ -182,6 +183,7 @@ pub struct ChatWindow {
     /// The main window and the popup windows open next to it.
     windows: popups::Windows,
     focus_prompt: bool,
+    tab_visits: tab_history::TabVisits,
     /// The built-in and custom commands a typed line is looked up in.
     commands: Commands,
     /// The channel the running command was typed in: where a command that
@@ -284,6 +286,7 @@ impl ChatWindow {
             focus_split: None,
             windows: popups::Windows::default(),
             focus_prompt: false,
+            tab_visits: Default::default(),
             commands: commands::load(),
             command_channel: String::new(),
             copied: None,
@@ -422,6 +425,7 @@ impl ChatWindow {
     /// Brings the splits of every window's selected tab up to date with
     /// their channels.
     fn sync_views(&mut self, cx: &mut Context<Self>) {
+        self.record_tab_visit();
         let shown = self.session.layout.windows.iter().filter_map(|window| {
             let tabs = &window.tabs;
             tabs.iter().find(|t| t.selected).or(tabs.first())
@@ -559,7 +563,28 @@ impl ChatWindow {
             channel,
         };
         match message {
-            Some((seq, message)) => message_row(seq, &message, style, &mut assets),
+            Some((seq, message)) => {
+                let row = message_row(seq, &message, style, &mut assets);
+                // Outline the reply target (`ChannelView::paintEvent`).
+                if self
+                    .navigated_reply(split)
+                    .is_some_and(|id| message.has_id(id))
+                {
+                    div()
+                        .relative()
+                        .child(row)
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .border_2()
+                                .border_color(theme_color(self.theme.accent)),
+                        )
+                        .into_any_element()
+                } else {
+                    row
+                }
+            }
             None => div().into_any_element(),
         }
     }
@@ -854,6 +879,7 @@ impl ChatWindow {
             style.pixels_per_point = window.scale_factor();
         }
         self.forget_layouts();
+        self.settle_reply_scroll();
         self.resolve_selection();
         // Keys go to the window last clicked or typed in.
         if self.drawing_selected() {

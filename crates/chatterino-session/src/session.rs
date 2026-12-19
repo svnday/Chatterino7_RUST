@@ -486,7 +486,7 @@ fn split_channels(split: &Split) -> impl Iterator<Item = String> {
 }
 
 /// Where our settings live: `Paths::settingsDirectory` under our own
-/// data folder (`Chatterino2-Rust`), named apart from a real Chatterino
+/// data folder (`Rusterino`), named apart from a real Chatterino
 /// install so the two never overwrite each other.
 pub fn settings_dir() -> Option<PathBuf> {
     Paths::new(None).ok().map(|p| p.settings)

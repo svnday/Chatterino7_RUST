@@ -80,6 +80,8 @@ fn init_logging() {
 
 fn main() -> eframe::Result {
     init_logging();
+    // The About page (both renderers) shows the build and contributors.
+    settings_dialog::about::register_build_info();
     let paths = chatterino_core::paths::Paths::new(None).ok();
     if let Some(paths) = &paths {
         crash::install(paths.crashdumps.clone());

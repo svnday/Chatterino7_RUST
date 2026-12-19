@@ -8,9 +8,13 @@
 //! [`chatterino_session::settings_pages`]; the settings themselves live in
 //! the main window's session, reached through [`SettingsWindow::chat`].
 
+mod about;
 mod accounts;
+mod choice;
+mod commands;
 mod font;
 mod lists;
+mod moderation;
 mod rows;
 mod table;
 mod widgets;
@@ -18,10 +22,13 @@ mod widgets;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use chatterino_session::settings_pages::table::filter_search_results;
 use chatterino_session::settings_pages::tabs::{self, Gap, Preference, TABS, Tab};
 use chatterino_session::settings_pages::view::{self, Item, PageContext};
 use chatterino_session::settings_pages::{
-    external_tools, general, ignores, nicknames, notifications, page_context,
+    commands as commands_model, external_tools, filters, general, ignores,
+    moderation as moderation_model, nicknames, notifications, page_context,
+    plugins as plugins_model,
 };
 use chatterino_settings::enums::Renderer;
 use chatterino_settings::{Settings, keys};
@@ -61,6 +68,16 @@ pub(super) struct SettingsWindow {
     notify_options: Rc<Vec<Item>>,
     /// The table pages' selections and edited cells.
     tables: table::Tables,
+    /// Chatterino 1's commands file, when there is one to import.
+    c1_commands: Option<std::path::PathBuf>,
+    /// The open filter creator (Filters page, Add).
+    filter_creator: Option<commands::FilterCreator>,
+    /// The Moderation and Plugins pages' state.
+    moderation: moderation::ModerationState,
+    /// The license shown over the About page.
+    license: Option<usize>,
+    /// The open dropdown of a page control.
+    choice: choice::ChoiceState,
     /// The open tab of the pages with two.
     sub_tabs: HashMap<Tab, lists::SubTab>,
     /// Per page: its text fields, scroll position and open dropdown.
@@ -161,6 +178,8 @@ impl ChatWindow {
         match how {
             Closed::Ok => {
                 self.session.settings.save();
+                // The Commands page edited them live; Ok writes the file.
+                chatterino_session::commands::save(&self.commands);
             }
             Closed::Cancel => self.session.settings.restore_snapshot(),
             Closed::Window => {}
@@ -201,9 +220,7 @@ impl SettingsWindow {
             cx.subscribe_in(
                 &search,
                 window,
-                |this, _, _: &crate::input::Cancelled, window, cx| {
-                    this.close(Closed::Cancel, window, cx);
-                },
+                |this, _, _: &crate::input::Cancelled, window, cx| this.escape(window, cx),
             ),
             cx.subscribe(&search, |_, search, crate::input::Submit(text), cx| {
                 search.update(cx, |search, cx| {
@@ -238,6 +255,13 @@ impl SettingsWindow {
             notify_options: Rc::new(notifications::options_layout()),
             tables: table::Tables::default(),
             sub_tabs: HashMap::new(),
+            // "TODO: asyncronously check path" in C++ too.
+            c1_commands: chatterino_session::settings_pages::commands::c1_settings_path()
+                .filter(|p| p.exists()),
+            filter_creator: None,
+            moderation: moderation::ModerationState::default(),
+            choice: choice::ChoiceState::default(),
+            license: None,
             pages: HashMap::new(),
             accounts: accounts::AccountsPage::default(),
             font: None,
@@ -306,7 +330,11 @@ impl SettingsWindow {
                     this.closed = true;
                     if let Some(chat) = this.chat.upgrade() {
                         // Saves every setting, as Ok does, and restarts.
-                        chat.update(cx, |chat, cx| chat.switch_to_egui(cx));
+                        chat.update(cx, |chat, cx| {
+                            // The Commands page's edits too.
+                            chatterino_session::commands::save(&chat.commands);
+                            chat.switch_to_egui(cx);
+                        });
                     }
                 } else {
                     this.update_settings(cx, |s| s.set(&keys::RENDERER, Renderer::Gpui));
@@ -324,14 +352,41 @@ impl SettingsWindow {
         window.remove_window();
     }
 
+    /// Escape closes the innermost open thing: a list, a dialog over
+    /// the settings, or the settings (as Cancel).
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_choice(cx) || self.close_filter_creator_layer(cx) {
+        } else if self.license.is_some() {
+            self.license = None;
+            cx.notify();
+        } else if self.font.is_some() {
+            self.font = None;
+            cx.notify();
+        } else if self.rows_menu_open() {
+            self.close_menus();
+            cx.notify();
+        } else {
+            self.close(Closed::Cancel, window, cx);
+        }
+    }
+
     /// `filterElements`: whether a page matches the search.
-    fn page_matches(&self, tab: Tab, settings: &Settings) -> bool {
+    fn page_matches(&self, tab: Tab, chat: &ChatWindow) -> bool {
+        let settings = &chat.session.settings;
         let query = &self.query;
         match tab {
             Tab::General => query.is_empty() || view::filter(&self.general, query).any,
             Tab::ExternalTools => query.is_empty() || view::filter(&self.external, query).any,
             Tab::Accounts => query.is_empty() || accounts::matches(settings, query),
             Tab::Nicknames => nicknames::filter(settings, query),
+            Tab::Filters => filters::filter(settings, query),
+            Tab::Moderation => moderation_model::filter(query),
+            Tab::Plugins => plugins_model::filter(query),
+            Tab::Commands => filter_search_results(
+                &commands_model::rows(chat.commands.custom_commands()),
+                query,
+                &commands_model::SEARCHED,
+            ),
             Tab::LiveNotifications => notifications::filter(query),
             Tab::About => query.is_empty(),
             // Not in the GPUI renderer yet: matched by name only.
@@ -405,6 +460,11 @@ impl SettingsWindow {
             }
             Tab::Accounts => self.accounts_page(cx).into_any_element(),
             Tab::Nicknames => self.nicknames_page(cx),
+            Tab::Commands => self.commands_page(cx),
+            Tab::Filters => self.filters_page(cx),
+            Tab::Moderation => self.moderation_page(window, cx),
+            Tab::Plugins => self.plugins_page(cx),
+            Tab::About => self.about_page(page_ctx, cx),
             Tab::Ignores => self.ignores_page(page_ctx, window, cx),
             Tab::LiveNotifications => self.notifications_page(page_ctx, window, cx),
             other => {
@@ -442,11 +502,10 @@ impl Render for SettingsWindow {
         };
         let (visible, page_ctx) = {
             let chat = chat.read(cx);
-            let settings = &chat.session.settings;
             let visible: Vec<bool> = TABS
                 .iter()
                 .map(|t| {
-                    self.page_matches(t.tab, settings)
+                    self.page_matches(t.tab, chat)
                         || t.name.to_lowercase().contains(&self.query.to_lowercase())
                 })
                 .collect();
@@ -467,17 +526,16 @@ impl Render for SettingsWindow {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let keys = &event.keystroke;
                 // Ctrl+F: the PopupWindow "search" hotkey.
-                if keys.modifiers.control && keys.key == "f" {
+                if keys.modifiers.control
+                    && keys.key == "f"
+                    && this.filter_creator.is_none()
+                    && this.font.is_none()
+                    && this.license.is_none()
+                {
                     this.focus_search = true;
                     cx.notify();
-                } else if keys.key == "escape" && this.font.is_some() {
-                    this.font = None;
-                    cx.notify();
-                } else if keys.key == "escape" && this.rows_menu_open() {
-                    this.close_menus();
-                    cx.notify();
                 } else if keys.key == "escape" {
-                    this.close(Closed::Cancel, window, cx);
+                    this.escape(window, cx);
                 }
             }))
             // TOP: the search box.
@@ -534,6 +592,8 @@ impl Render for SettingsWindow {
                     ),
             )
             .children(self.font_overlay(cx))
+            .children(self.filter_creator_overlay(cx))
+            .children(self.license_overlay(cx))
     }
 }
 
