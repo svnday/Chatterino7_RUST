@@ -16,6 +16,7 @@ mod manage;
 mod menu;
 mod notebook;
 mod overlay;
+mod perf;
 mod pinned;
 mod popups;
 mod quick_switcher;
@@ -28,6 +29,7 @@ mod split_filters;
 mod split_menu;
 mod streamlink;
 mod tab_history;
+mod title_bar;
 mod typing;
 mod updates;
 mod uploads;
@@ -216,6 +218,7 @@ pub struct ChatWindow {
     /// The splits' overlay windows.
     overlays: overlay::Overlays,
     split_filters: split_filters::SplitFilters,
+    perf: perf::PerfLog,
     focus_prompt: bool,
     tab_visits: tab_history::TabVisits,
     /// The built-in and custom commands a typed line is looked up in.
@@ -326,6 +329,7 @@ impl ChatWindow {
             confirm: None,
             overlays: overlay::Overlays::default(),
             split_filters: split_filters::SplitFilters::default(),
+            perf: perf::PerfLog::from_env(),
             focus_prompt: false,
             tab_visits: Default::default(),
             commands: commands::load(),
@@ -361,7 +365,8 @@ impl ChatWindow {
             self.load_split_filters();
         }
         self.session.apply_frame_settings();
-        let auth_failed = self.session.pump().auth_failed;
+        let pumped = self.session.pump();
+        let auth_failed = pumped.auth_failed;
         let expired = self.session.check_token() == Some(TokenNotice::Expired);
         if auth_failed || expired {
             self.login_failed(expired, cx);
@@ -383,6 +388,7 @@ impl ChatWindow {
         self.poll_uploads(cx);
         self.tick_dialogs(cx);
         self.sync_views(cx);
+        self.perf_tick(pumped.events, cx);
         cx.notify();
     }
 

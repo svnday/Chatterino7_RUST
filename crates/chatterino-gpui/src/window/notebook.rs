@@ -93,8 +93,10 @@ pub(super) struct NotebookView {
     buttons: Vec<AnyElement>,
     /// Which of the buttons is the account button.
     account_button: Option<usize>,
-    /// The window's size.
+    /// The notebook's size (the window's, less the title bar).
     size: (f32, f32),
+    /// Where the notebook starts: below the custom frame's title bar.
+    top: f32,
     show_x: bool,
     show_live: bool,
     compact: bool,
@@ -323,7 +325,10 @@ impl ChatWindow {
             .collect();
         let (buttons, account_button) = self.notebook_buttons(window, cx);
         let (button_widths, buttons): (Vec<f32>, Vec<AnyElement>) = buttons.into_iter().unzip();
-        let layout = nl::layout(&nl::LayoutInput {
+        // The custom frame's title bar sits above everything.
+        let top = super::title_bar::title_height();
+        let height = (height - top).max(0.0);
+        let mut layout = nl::layout(&nl::LayoutInput {
             location,
             width,
             height,
@@ -332,6 +337,7 @@ impl ChatWindow {
             show_tabs: !self.notebook.tabs_hidden,
             grow_lines,
         });
+        shift_down(&mut layout, top);
         self.notebook
             .pages
             .insert(uid, point(px(layout.page.x), px(layout.page.y)));
@@ -342,6 +348,7 @@ impl ChatWindow {
             buttons,
             account_button,
             size: (width, height),
+            top,
             show_x,
             show_live,
             compact,
@@ -778,12 +785,30 @@ impl ChatWindow {
 fn strip_rect(view: &NotebookView) -> Rect {
     let page = view.layout.page;
     let (w, h) = view.size;
+    let top = view.top;
     let (right, bottom) = (page.x + page.w, page.y + page.h);
     match view.location {
-        TabLocation::Top => Rect::new(0.0, 0.0, w, page.y),
-        TabLocation::Bottom => Rect::new(0.0, bottom, w, h - bottom),
-        TabLocation::Left => Rect::new(0.0, 0.0, page.x, h),
-        TabLocation::Right => Rect::new(right, 0.0, w - right, h),
+        TabLocation::Top => Rect::new(0.0, top, w, page.y - top),
+        TabLocation::Bottom => Rect::new(0.0, bottom, w, top + h - bottom),
+        TabLocation::Left => Rect::new(0.0, top, page.x, h),
+        TabLocation::Right => Rect::new(right, top, w - right, h),
+    }
+}
+
+/// Moves everything `top` px down (below the title bar).
+fn shift_down(layout: &mut nl::NotebookLayout, top: f32) {
+    if top == 0.0 {
+        return;
+    }
+    let rects = layout
+        .tabs
+        .iter_mut()
+        .chain(layout.add_button.iter_mut())
+        .chain(layout.buttons.iter_mut())
+        .chain(layout.lines.iter_mut())
+        .chain(std::iter::once(&mut layout.page));
+    for rect in rects {
+        rect.y += top;
     }
 }
 
