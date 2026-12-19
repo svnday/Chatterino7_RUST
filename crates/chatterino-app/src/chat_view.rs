@@ -186,6 +186,8 @@ pub enum ChatAction {
         message_id: String,
         text: String,
         element_text: String,
+        /// Shown in a split (not a popup): `{input.text}` is its input.
+        in_split: bool,
     },
     /// Start replying to a message (`ChannelView::setInputReply`), by id;
     /// it may be a thread root that is only kept by its thread.
@@ -1817,6 +1819,7 @@ impl ChatView {
                                 moderate: msg.id.as_ref().is_some_and(|id| !id.text().is_empty())
                                     && has_mod_rights_in(source),
                                 go_to: offers_go_to,
+                                in_split: pausable,
                             };
                             context_menu(ui, target, msg, &copy, reply, &place, &mut actions);
                         }
@@ -1986,8 +1989,9 @@ fn context_menu(
                 if ui.button(name).clicked() {
                     // The command, then the selection or the message text.
                     let input = copy_texts.selection.as_deref().unwrap_or(&msg.text);
-                    let words = std::iter::once(name.clone())
-                        .chain(input.split(' ').map(str::to_owned))
+                    let words = format!("{name} {input}")
+                        .split(' ')
+                        .map(str::to_owned)
                         .collect();
                     actions.push(ChatAction::ExecuteCommand {
                         name: name.clone(),
@@ -1997,6 +2001,7 @@ fn context_menu(
                         message_id: msg.id.as_ref().map(ToString::to_string).unwrap_or_default(),
                         text: msg.text.to_string(),
                         element_text: target.element_text.clone(),
+                        in_split: place.in_split,
                     });
                     ui.close();
                 }
@@ -2013,6 +2018,8 @@ struct MenuPlace<'a> {
     moderate: bool,
     /// "Go to message".
     go_to: bool,
+    /// A split's view, not a popup's.
+    in_split: bool,
 }
 
 /// The custom commands with "Show in message menu" ticked

@@ -333,7 +333,11 @@ fn card_ui(
     let is_myself = card.is_myself(env.my_login);
     let is_broadcaster = card.is_broadcaster(env.my_login);
     let has_mod_rights = is_broadcaster || channel.is_some_and(|c| c.is_mod);
-    popup_hotkeys(ui, card, env, actions);
+    // Not under the block confirmation or a menu (Qt's modal boxes and
+    // menus take the keys).
+    if !card.confirm_block && !ui.ctx().any_popup_open() {
+        popup_hotkeys(ui, card, env, actions);
+    }
 
     // First line: avatar, names, ID, follower count and dates.
     ui.horizontal(|ui| {

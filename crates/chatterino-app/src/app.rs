@@ -1998,6 +1998,7 @@ impl ChatterinoApp {
                 message_id,
                 text,
                 element_text,
+                in_split,
             } => {
                 use chatterino_core::commands::{MessageVars, exec_custom_command};
                 let Some(command) = self
@@ -2015,10 +2016,10 @@ impl ChatterinoApp {
                     id: message_id,
                     text,
                 });
-                let input = self
-                    .inputs
-                    .get(&split)
-                    .map(|i| i.text.clone())
+                // Popups have no input box of their own.
+                let input = in_split
+                    .then(|| self.inputs.get(&split).map(|i| i.text.clone()))
+                    .flatten()
                     .unwrap_or_default();
                 let context = std::collections::HashMap::from([
                     ("input.text".to_owned(), input),
