@@ -529,7 +529,28 @@ impl ChatWindow {
             channel,
         };
         match message {
-            Some((seq, message)) => message_row(seq, &message, style, &mut assets),
+            Some((seq, message)) => {
+                let row = message_row(seq, &message, style, &mut assets);
+                // Outline the reply target (`ChannelView::paintEvent`).
+                if self
+                    .navigated_reply(split)
+                    .is_some_and(|id| message.has_id(id))
+                {
+                    div()
+                        .relative()
+                        .child(row)
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .border_2()
+                                .border_color(theme_color(self.theme.accent)),
+                        )
+                        .into_any_element()
+                } else {
+                    row
+                }
+            }
             None => div().into_any_element(),
         }
     }

@@ -45,6 +45,8 @@ actions!(
         HistoryPrevious,
         HistoryNext,
         EmotePicker,
+        ReplyOlder,
+        ReplyNewer,
     ]
 );
 
@@ -82,6 +84,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", HistoryPrevious, context),
         KeyBinding::new("down", HistoryNext, context),
         KeyBinding::new("ctrl-e", EmotePicker, context),
+        KeyBinding::new("ctrl-up", ReplyOlder, context),
+        KeyBinding::new("ctrl-down", ReplyNewer, context),
     ]);
 }
 
@@ -106,6 +110,8 @@ pub enum InputEvent {
     Accept,
     /// Ctrl+C with no text selected in the input.
     Copy,
+    /// Ctrl+Up (`true`) or Ctrl+Down: reply to an older or newer message.
+    ReplyTarget(bool),
 }
 
 /// The input's colors.
@@ -489,6 +495,12 @@ impl Render for ChatInput {
             }))
             .on_action(cx.listener(|this, _: &HistoryNext, _, cx| {
                 this.key(InputEvent::History(false), cx);
+            }))
+            .on_action(cx.listener(|this, _: &ReplyOlder, _, cx| {
+                this.key(InputEvent::ReplyTarget(true), cx);
+            }))
+            .on_action(cx.listener(|this, _: &ReplyNewer, _, cx| {
+                this.key(InputEvent::ReplyTarget(false), cx);
             }))
             .on_action(cx.listener(|this, _: &EmotePicker, _, cx| {
                 this.key(InputEvent::EmotePicker, cx);
