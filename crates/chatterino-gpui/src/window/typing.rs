@@ -8,7 +8,8 @@ use chatterino_core::input_history::InputHistory;
 use chatterino_core::layout::SplitId;
 use chatterino_session::commands;
 use gpui::{
-    Context, Div, Entity, Focusable, SharedString, Subscription, Window, div, img, prelude::*, px,
+    Context, Div, Entity, Focusable, ListOffset, SharedString, Subscription, Window, div, img,
+    prelude::*, px,
 };
 
 use super::{ChatWindow, split_channel_name};
@@ -27,6 +28,10 @@ pub(super) struct SplitInput {
     reply: Option<ReplyTo>,
     /// The open `:emote` / `@user` list (`InputCompletionPopup`).
     popup: Option<Popup>,
+    /// The chat followed the newest messages when Ctrl+Up/Down began to
+    /// scroll it: it goes back there once that reply ends
+    /// (`updateReplyNavigationScrollState`).
+    return_to_latest: bool,
 }
 
 /// The `:emote` / `@user` list above the input.
@@ -121,6 +126,7 @@ impl SplitInput {
             history: InputHistory::default(),
             reply: None,
             popup: None,
+            return_to_latest: false,
         }
     }
 
@@ -577,16 +583,48 @@ impl ChatWindow {
         });
         match target {
             Some((seq, target)) => {
-                // The chat shows the message picked.
+                // The chat shows the message picked, unless it already
+                // does.
                 if let Some(view) = self.splits.get(&split)
                     && let Some(row) = view.index.find(seq)
                 {
-                    view.list.scroll_to_reveal_item(row);
+                    let viewport = view.list.viewport_bounds();
+                    let visible = view.list.bounds_for_item(row).is_some_and(|bounds| {
+                        bounds.top() >= viewport.top() && bounds.bottom() <= viewport.bottom()
+                    });
+                    if !visible {
+                        let following = view.list.is_following_tail();
+                        // A list that follows its tail would scroll
+                        // right back.
+                        view.list.pause_following_tail();
+                        view.list.scroll_to_reveal_item(row);
+                        if following && let Some(entry) = self.inputs.get_mut(&split) {
+                            entry.return_to_latest = true;
+                        }
+                    }
                 }
                 self.set_reply(split, Some(target), cx);
             }
             None if !older && current.is_some() => self.set_reply(split, None, cx),
             None => {}
+        }
+    }
+
+    /// Once a reply picked with Ctrl+Up/Down has ended, however it did,
+    /// a chat that left the newest messages for it goes back to them.
+    pub(super) fn settle_reply_scroll(&mut self) {
+        for (split, entry) in &mut self.inputs {
+            let navigating = entry.reply.as_ref().is_some_and(|reply| reply.navigated);
+            if navigating || !std::mem::take(&mut entry.return_to_latest) {
+                continue;
+            }
+            if let Some(view) = self.splits.get(split) {
+                // Past the end: the list clamps it and follows again.
+                view.list.scroll_to(ListOffset {
+                    item_ix: usize::MAX,
+                    offset_in_item: px(0.0),
+                });
+            }
         }
     }
 
