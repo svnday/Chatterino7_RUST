@@ -502,37 +502,14 @@ fn resize_edge(hit: Hit) -> Option<ResizeEdge> {
     })
 }
 
-/// Click-through: the mouse goes to the windows below. Windows: a
-/// transparent layered window. Wayland: an empty input region. X11 has
-/// no way through GPUI.
+/// Click-through: the mouse goes to the windows below. Only Wayland has
+/// a way through GPUI (an empty input region); on Windows it would take
+/// unsafe Win32 calls, which the workspace forbids.
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(unused_variables, reason = "Wayland only")
+)]
 fn set_click_through(window: &mut Window, on: bool) {
-    #[cfg(windows)]
-    {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        use windows::Win32::Foundation::{COLORREF, HWND};
-        use windows::Win32::UI::WindowsAndMessaging::{
-            GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes,
-            SetWindowLongPtrW, WS_EX_LAYERED, WS_EX_TRANSPARENT,
-        };
-        let Ok(handle) = HasWindowHandle::window_handle(&*window) else {
-            return;
-        };
-        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-            return;
-        };
-        let hwnd = HWND(handle.hwnd.get() as *mut _);
-        let flags = (WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0) as isize;
-        // SAFETY: the handle is this live window's.
-        unsafe {
-            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let style = if on { style | flags } else { style & !flags };
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style);
-            if on {
-                // A layered window stays visible only with its alpha set.
-                SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA).ok();
-            }
-        }
-    }
     #[cfg(target_os = "linux")]
     {
         let none: &[Bounds<Pixels>] = &[];

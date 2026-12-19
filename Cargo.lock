@@ -1146,12 +1146,10 @@ dependencies = [
  "gpui_platform_linux",
  "gpui_platform_windows",
  "image",
- "raw-window-handle",
  "reqwest",
  "tokio",
  "tracing",
  "webbrowser",
- "windows 0.62.2",
 ]
 
 [[package]]
