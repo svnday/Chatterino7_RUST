@@ -13,6 +13,7 @@ mod accounts;
 mod choice;
 mod commands;
 mod font;
+mod highlights;
 mod lists;
 mod moderation;
 mod rows;
@@ -72,6 +73,8 @@ pub(super) struct SettingsWindow {
     c1_commands: Option<std::path::PathBuf>,
     /// The open filter creator (Filters page, Add).
     filter_creator: Option<commands::FilterCreator>,
+    /// The Highlights page's selection and open dialog.
+    highlights: highlights::HighlightsState,
     /// The Moderation and Plugins pages' state.
     moderation: moderation::ModerationState,
     /// The license shown over the About page.
@@ -259,6 +262,7 @@ impl SettingsWindow {
             c1_commands: chatterino_session::settings_pages::commands::c1_settings_path()
                 .filter(|p| p.exists()),
             filter_creator: None,
+            highlights: highlights::HighlightsState::default(),
             moderation: moderation::ModerationState::default(),
             choice: choice::ChoiceState::default(),
             license: None,
@@ -355,7 +359,10 @@ impl SettingsWindow {
     /// Escape closes the innermost open thing: a list, a dialog over
     /// the settings, or the settings (as Cancel).
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_choice(cx) || self.close_filter_creator_layer(cx) {
+        if self.close_choice(cx)
+            || self.close_highlight_dialog(cx)
+            || self.close_filter_creator_layer(cx)
+        {
         } else if self.license.is_some() {
             self.license = None;
             cx.notify();
@@ -462,6 +469,7 @@ impl SettingsWindow {
             Tab::Nicknames => self.nicknames_page(cx),
             Tab::Commands => self.commands_page(cx),
             Tab::Filters => self.filters_page(cx),
+            Tab::Highlights => self.highlights_page(cx),
             Tab::Moderation => self.moderation_page(window, cx),
             Tab::Plugins => self.plugins_page(cx),
             Tab::About => self.about_page(page_ctx, cx),
@@ -593,6 +601,7 @@ impl Render for SettingsWindow {
             )
             .children(self.font_overlay(cx))
             .children(self.filter_creator_overlay(cx))
+            .children(self.highlight_dialog_overlay(cx))
             .children(self.license_overlay(cx))
     }
 }
