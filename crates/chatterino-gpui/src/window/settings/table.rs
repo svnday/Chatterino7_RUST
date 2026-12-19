@@ -175,6 +175,8 @@ impl SettingsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A cell still being edited keeps its text.
+        self.finish_edit(id, true, cx);
         let colors = crate::input::InputColors {
             text: color(TEXT),
             selection: gpui::rgba(0x4fc3f766),
@@ -207,19 +209,6 @@ impl SettingsWindow {
             input,
             _events: events,
         });
-        cx.notify();
-    }
-
-    /// Whether a table cell is being edited (Escape ends that first).
-    pub(super) fn table_editing(&self) -> bool {
-        self.tables.values().any(|t| t.editing.is_some())
-    }
-
-    /// Escape: drops the text typed into any cell.
-    pub(super) fn cancel_table_edits(&mut self, cx: &mut Context<Self>) {
-        for state in self.tables.values_mut() {
-            state.editing = None;
-        }
         cx.notify();
     }
 

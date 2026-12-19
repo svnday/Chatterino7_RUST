@@ -71,6 +71,9 @@ pub fn load(settings: &Settings) -> Vec<IgnorePhrase> {
     settings.get_serde(keys::IGNORED_MESSAGES)
 }
 
+/// The "Messages" tab's text above the table.
+pub const MESSAGES_NOTE: &str = "Ignore messages based certain patterns.";
+
 /// `ShowBlockedUsersMessages` in combo-box order.
 pub const SHOW_BLOCKED: [&str; 3] = ["Never", "If you are Moderator", "If you are Broadcaster"];
 

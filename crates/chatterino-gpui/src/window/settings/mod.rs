@@ -197,6 +197,14 @@ impl SettingsWindow {
                     cx.notify();
                 }
             }),
+            // The search box takes Escape: it closes the dialog, as Cancel.
+            cx.subscribe_in(
+                &search,
+                window,
+                |this, _, _: &crate::input::Cancelled, window, cx| {
+                    this.close(Closed::Cancel, window, cx);
+                },
+            ),
             cx.subscribe(&search, |_, search, crate::input::Submit(text), cx| {
                 search.update(cx, |search, cx| {
                     search.set_text_and_cursor(text, usize::MAX, cx);
@@ -462,9 +470,6 @@ impl Render for SettingsWindow {
                 if keys.modifiers.control && keys.key == "f" {
                     this.focus_search = true;
                     cx.notify();
-                } else if keys.key == "escape" && this.table_editing() {
-                    // The cell's own Escape drops the typed text.
-                    this.cancel_table_edits(cx);
                 } else if keys.key == "escape" && this.font.is_some() {
                     this.font = None;
                     cx.notify();

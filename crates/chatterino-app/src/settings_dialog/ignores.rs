@@ -53,7 +53,7 @@ impl IgnoresPage {
     }
 
     fn messages(&mut self, ui: &mut egui::Ui, settings: &mut Settings) {
-        ui.label("Ignore messages based certain patterns.");
+        ui.label(MESSAGES_NOTE);
         let mut rows = load(settings);
         let mut regex_link = |ui: &mut egui::Ui| {
             ui.hyperlink_to(

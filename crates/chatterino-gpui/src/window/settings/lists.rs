@@ -118,16 +118,26 @@ impl SettingsWindow {
         let current = self.sub_tab(Tab::Ignores);
         let tabs = self.sub_tabs(Tab::Ignores, current, ["Messages", "Users"], cx);
         let content = match current {
-            SubTab::First => self.table(
-                TableId::IgnoredPhrases,
-                TableOptions {
-                    columns: &ignores::COLUMNS,
-                    movable: true,
-                    searched: &[],
-                },
-                vec![regex_link("ignores-regex").into_any_element()],
-                cx,
-            ),
+            SubTab::First => {
+                let table = self.table(
+                    TableId::IgnoredPhrases,
+                    TableOptions {
+                        columns: &ignores::COLUMNS,
+                        movable: true,
+                        searched: &[],
+                    },
+                    vec![regex_link("ignores-regex").into_any_element()],
+                    cx,
+                );
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(div().flex_none().child(ignores::MESSAGES_NOTE))
+                    .child(div().flex_1().min_h_0().child(table))
+                    .into_any_element()
+            }
             SubTab::Second => {
                 let items = self.ignores_users.clone();
                 let rows = self.rows(Tab::Ignores, &items, false, page_ctx, window, cx);
