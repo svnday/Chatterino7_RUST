@@ -2,6 +2,7 @@
 //! External tools), without a UI: each renderer draws the same
 //! [`view::Item`]s and applies the same search filter.
 
+pub mod commands;
 pub mod external_tools;
 pub mod filters;
 pub mod general;

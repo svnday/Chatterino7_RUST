@@ -8,13 +8,15 @@
 
 use chatterino_session::settings_pages::tabs::Tab;
 use chatterino_session::settings_pages::view::PageContext;
-use chatterino_session::settings_pages::{ignores, nicknames, notifications};
+use chatterino_session::settings_pages::{commands, filters, ignores, nicknames, notifications};
+use chatterino_settings::keys;
 use chatterino_settings::nicknames::Nickname;
-use chatterino_settings::{Settings, keys};
-use gpui::{AnyElement, Context, PathPromptOptions, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, Context, PathPromptOptions, SharedString, Window, div, prelude::*, px,
+};
 
 use super::SettingsWindow;
-use super::table::{List, RowList, TableId, TableOptions};
+use super::table::{List, RowList, Store, TableId, TableOptions};
 use super::widgets::{color, *};
 
 /// The two tabs of the Ignores and Live Notifications pages
@@ -28,24 +30,43 @@ pub(super) enum SubTab {
 
 impl SettingsWindow {
     /// A table's rows, read from the settings.
-    pub(super) fn table_rows(&self, id: TableId, settings: &Settings) -> Box<dyn RowList> {
-        match id {
+    pub(super) fn table_rows(&self, id: TableId, cx: &App) -> Option<Box<dyn RowList>> {
+        let chat = self.chat.upgrade()?;
+        let chat = chat.read(cx);
+        let settings = &chat.session.settings;
+        Some(match id {
             TableId::Nicknames => Box::new(List {
                 rows: chatterino_settings::nicknames::load(settings),
                 new_row: Nickname::placeholder,
-                store: chatterino_settings::nicknames::store,
+                store: Store::Settings(chatterino_settings::nicknames::store),
             }),
             TableId::IgnoredPhrases => Box::new(List {
                 rows: ignores::load(settings),
                 new_row: ignores::new_phrase,
-                store: ignores::store,
+                store: Store::Settings(ignores::store),
             }),
             TableId::NotifiedChannels => Box::new(List {
                 rows: notifications::load_channels(settings),
                 new_row: notifications::new_channel,
-                store: notifications::store_channels,
+                store: Store::Settings(notifications::store_channels),
             }),
-        }
+            TableId::Commands => Box::new(List {
+                rows: commands::rows(chat.commands.custom_commands()),
+                new_row: || commands::CommandRow {
+                    command: commands::new_command(),
+                    duplicate: false,
+                },
+                store: Store::Window(|this, rows, cx| {
+                    let edited = rows.iter().map(|r| r.command.clone()).collect();
+                    this.set_commands(edited, cx);
+                }),
+            }),
+            TableId::Filters => Box::new(List {
+                rows: filters::load(settings),
+                new_row: filters::quick_add_record,
+                store: Store::Settings(filters::store),
+            }),
+        })
     }
 
     /// A small tab bar (`QTabWidget`).
@@ -90,11 +111,7 @@ impl SettingsWindow {
     pub(super) fn nicknames_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let table = self.table(
             TableId::Nicknames,
-            TableOptions {
-                columns: &nicknames::COLUMNS,
-                movable: true,
-                searched: &nicknames::SEARCHED,
-            },
+            TableOptions::new(&nicknames::COLUMNS, &nicknames::SEARCHED),
             Vec::new(),
             cx,
         );
@@ -121,11 +138,7 @@ impl SettingsWindow {
             SubTab::First => {
                 let table = self.table(
                     TableId::IgnoredPhrases,
-                    TableOptions {
-                        columns: &ignores::COLUMNS,
-                        movable: true,
-                        searched: &[],
-                    },
+                    TableOptions::new(&ignores::COLUMNS, &[]),
                     vec![regex_link("ignores-regex").into_any_element()],
                     cx,
                 );
@@ -196,11 +209,7 @@ impl SettingsWindow {
             SubTab::Second => {
                 let table = self.table(
                     TableId::NotifiedChannels,
-                    TableOptions {
-                        columns: &notifications::COLUMNS,
-                        movable: true,
-                        searched: &[],
-                    },
+                    TableOptions::new(&notifications::COLUMNS, &[]),
                     Vec::new(),
                     cx,
                 );
