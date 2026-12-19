@@ -185,6 +185,11 @@ pub struct ChatMessage {
     /// `client-nonce`: set by the sender's client; its shape tells which
     /// client sent the message (Technorino's client detection).
     pub client_nonce: Option<String>,
+    /// `source-room-id`: in a shared chat session, the channel it was
+    /// sent in.
+    pub source_room_id: Option<String>,
+    /// `source-badges`: the sender's badges in that channel.
+    pub source_badges: Vec<Badge>,
 }
 
 /// A `USERNOTICE`: subs, resubs, raids, announcements and so on.
@@ -399,6 +404,8 @@ fn parse_chat_message(msg: &IrcMessage) -> Option<ChatMessage> {
         msg_id: tag(msg, "msg-id"),
         custom_reward_id: tag(msg, "custom-reward-id"),
         client_nonce: tag(msg, "client-nonce"),
+        source_room_id: tag(msg, "source-room-id"),
+        source_badges: Badge::parse_list(msg.tags.get("source-badges").unwrap_or_default()),
     })
 }
 

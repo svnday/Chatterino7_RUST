@@ -53,6 +53,7 @@ pub mod quick_switcher;
 pub mod recent_messages;
 pub mod search;
 pub mod send;
+pub mod shared_chat;
 pub mod similarity;
 pub mod split_header;
 pub mod split_menu;
@@ -136,6 +137,9 @@ pub struct Highlighter<'a> {
     pub replies: threads::ReplyOptions,
     /// Unique chat (R9K) settings.
     pub similarity: similarity::SimilarityOptions,
+    /// Room IDs of the open channels: a shared message from one of them
+    /// doesn't highlight the tab twice.
+    pub open_room_ids: &'a [String],
 }
 
 /// A message that triggered a highlight (`HighlightAlert`): what to play
@@ -295,6 +299,8 @@ pub struct Channel {
     /// `TwitchChannel::sendWaitEnd_`: when slow mode or a timeout lets us
     /// chat again.
     pub send_wait_until: Option<std::time::Instant>,
+    /// The shared chat session this channel is in.
+    pub shared_chat: shared_chat::SharedChat,
     /// How many of our own messages arrived live (for
     /// `pulseTextInputOnSelfMessage`).
     pub own_messages: u64,
@@ -404,6 +410,7 @@ impl Channel {
             user_colors: std::collections::HashMap::new(),
             membership: None,
             send_wait_until: None,
+            shared_chat: shared_chat::SharedChat::default(),
             own_messages: 0,
             find_all_usernames: false,
             channel_links: false,
@@ -878,6 +885,7 @@ impl Channel {
             moderation: moderation::ModerationOptions::default(),
             replies: threads::ReplyOptions::default(),
             similarity: similarity::SimilarityOptions::default(),
+            open_room_ids: &[],
         };
         self.apply_highlighted(event, &highlighter, &mut Vec::new())
     }
@@ -1173,6 +1181,8 @@ impl Channel {
                 let thread = self.reply_thread(m, highlighter);
                 let mut msg = self.build_chat(m);
                 msg.set_external_badges(self.external_badges(&msg));
+                let shared = shared_chat::is_shared(m);
+                shared_chat::add_badges(&mut self.shared_chat, m, &mut msg);
                 // The reward comes first, or the message waits for it.
                 self.add_reward_header(&mut msg);
                 self.queue_redemption(&msg);
@@ -1192,6 +1202,16 @@ impl Channel {
                     &mut own_alerts,
                 );
                 self.apply_similarity(&mut msg, highlighter, &mut own_alerts);
+                if shared {
+                    self.shared_chat.probe_wanted = true;
+                    // The source channel is open: it highlights its own tab.
+                    if m.source_room_id
+                        .as_ref()
+                        .is_some_and(|id| highlighter.open_room_ids.contains(id))
+                    {
+                        msg.no_notification = true;
+                    }
+                }
                 alerts.append(&mut own_alerts);
                 self.push(msg);
                 // IrcMessageHandler: chan->addRecentChatter(msg->displayName)
@@ -1698,6 +1718,14 @@ impl ChatState {
                 self.on_membership(event, std::time::Instant::now())
             }
             ClientEvent::Event(event) => {
+                let open_room_ids: Vec<String> = match event {
+                    TwitchEvent::Message(m) if m.source_room_id.is_some() => self
+                        .channels
+                        .iter()
+                        .filter_map(|c| c.room_state.room_id.clone())
+                        .collect(),
+                    _ => Vec::new(),
+                };
                 let highlighter = Highlighter {
                     controller: &self.highlights,
                     ignores: &self.ignores,
@@ -1705,6 +1733,7 @@ impl ChatState {
                     moderation: self.moderation,
                     replies: self.replies,
                     similarity: self.similarity,
+                    open_room_ids: &open_room_ids,
                 };
                 let mut mentions = Vec::new();
                 for channel in &mut self.channels {
@@ -1817,6 +1846,7 @@ impl ChatState {
             moderation: self.moderation,
             replies: self.replies,
             similarity: self.similarity,
+            open_room_ids: &[],
         };
         if let Some(channel) = self
             .channels
@@ -1862,6 +1892,8 @@ impl ChatState {
             msg_id: None,
             custom_reward_id: None,
             client_nonce: None,
+            source_room_id: None,
+            source_badges: Vec::new(),
         };
         let mut msg = Message::from_chat(&chat, &EmoteSets::default(), &self.global_emotes);
         msg.channel = WHISPERS_CHANNEL.to_owned().into();
@@ -1903,6 +1935,7 @@ impl ChatState {
             moderation: self.moderation,
             replies: self.replies,
             similarity: self.similarity,
+            open_room_ids: &[],
         };
         let traits = MessageTraits {
             received_whisper: true,

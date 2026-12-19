@@ -430,6 +430,11 @@ impl Session {
             self.applied_logging_generation = Some(generation);
             self.logger.set_settings(log_settings(s));
         }
+        chatterino_core::shared_chat::set_always_show_badge(
+            s.get(&keys::SHARED_CHAT_ALWAYS_SHOW_BADGE),
+        );
+        self.services
+            .set_shared_chat_interval(s.get(&keys::SHARED_CHAT_SESSION_REFRESH_INTERVAL));
         crate::incognito::set_options(
             s.get(&keys::OPEN_LINKS_INCOGNITO),
             s.get(&keys::OPEN_STREAMS_INCOGNITO),

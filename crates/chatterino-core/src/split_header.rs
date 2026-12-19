@@ -22,6 +22,8 @@ pub struct HeaderSettings {
     /// Streamer mode is on and `/streamerMode/hideViewerCountAndDuration`
     /// is set: the tooltip says `<Streamer Mode>` instead.
     pub hide_viewer_count_and_duration: bool,
+    /// `usernameDisplayMode`, for the shared chat channels.
+    pub name_mode: crate::pinned::NameMode,
 }
 
 /// `localizeNumbers` with an English locale: `12345` → `12,345`.
@@ -44,16 +46,26 @@ fn simplified(s: &str) -> String {
 
 /// The split header's `formatTitle`: what follows the channel name while
 /// it is live, e.g. ` (live) - 2h 5m - 1,234 - Just Chatting - title`.
-/// Shared chat participants are not supported yet.
-pub fn format_title(status: &StreamStatus, settings: HeaderSettings) -> String {
+/// During a shared chat session it says who with: ` (live with a, b)`.
+pub fn format_title(
+    status: &StreamStatus,
+    settings: HeaderSettings,
+    shared: &[crate::shared_chat::Participant],
+) -> String {
     let mut title = String::new();
     if status.rerun {
         title.push_str(" (rerun)");
     } else if status.stream_type.is_empty() {
         // The C++ prints the (empty) type here.
         title.push_str(" ()");
-    } else {
+    } else if shared.is_empty() {
         title.push_str(" (live)");
+    } else {
+        let names: Vec<String> = shared
+            .iter()
+            .map(|p| crate::pinned::formatted_user(&p.login, &p.display_name, settings.name_mode))
+            .collect();
+        title.push_str(&format!(" (live with {})", names.join(", ")));
     }
     if settings.uptime {
         title.push_str(" - ");
@@ -110,7 +122,11 @@ pub fn header_text(channel: &Channel, settings: HeaderSettings) -> (String, Stri
     let mut title = channel.localized_name();
     let status = &channel.live.status;
     let tooltip = if status.live {
-        title.push_str(&format_title(status, settings));
+        title.push_str(&format_title(
+            status,
+            settings,
+            &channel.shared_chat.participants,
+        ));
         format_tooltip(status, settings.hide_viewer_count_and_duration)
     } else {
         format_offline_tooltip(status)
@@ -142,6 +158,7 @@ mod tests {
             game: true,
             stream_title: true,
             hide_viewer_count_and_duration: false,
+            name_mode: crate::pinned::NameMode::default(),
         };
         let (title, tooltip) = header_text(&channel, all);
         assert_eq!(

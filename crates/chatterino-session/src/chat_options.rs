@@ -99,7 +99,8 @@ impl BadgeOptions {
             BadgeSource::Bttv => self.bttv,
             BadgeSource::SevenTv => self.seventv,
             // Drawn in place of the Twitch badge, never on their own.
-            BadgeSource::FfzModerator | BadgeSource::FfzVip => false,
+            // Drawn in its own place, before the Twitch badges.
+            BadgeSource::FfzModerator | BadgeSource::FfzVip | BadgeSource::SharedChat => false,
         }
     }
 }
